@@ -1,0 +1,53 @@
+--- /tmp/orig-pkg/app/services/blacklist_service.py	2026-11-26 09:28:20.000000000 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/services/blacklist_service.py	2026-11-26 07:28:34.049285306 +0000
+@@ -15,6 +15,7 @@
+ from sqlalchemy import select, update
+ 
+ from app.services.r70_db import r70_session_maker
++from app.services.r70_boot_lock import catalog_write_lock
+ from app.envelope import AppError
+ from app.models.radar_models import RadarBlacklist, RadarBlacklistAudit
+ 
+@@ -119,9 +120,19 @@
+     result = await session.execute(select(RadarBlacklist).limit(1))
+     if result.scalars().first() is not None:
+         return 0
++    try:
++        dialect_name = session.get_bind().dialect.name
++    except Exception:  # noqa: BLE001
++        dialect_name = "sqlite"
++    if dialect_name == "postgresql":
++        from sqlalchemy.dialects.postgresql import insert as dialect_insert
++    else:
++        from sqlalchemy.dialects.sqlite import insert as dialect_insert
++    inserted = 0
+     for symbol, info in BLACKLIST_SEED.items():
+-        session.add(
+-            RadarBlacklist(
++        stmt = (
++            dialect_insert(RadarBlacklist.__table__)
++            .values(
+                 symbol=symbol,
+                 category=info["category"],
+                 reason=info["reason"],
+@@ -129,7 +140,10 @@
+                 active=True,
+                 updated_by="seed",
+             )
++            .on_conflict_do_nothing(index_elements=[RadarBlacklist.__table__.c.symbol])
+         )
++        result = await session.execute(stmt)
++        inserted += getattr(result, "rowcount", 0) or 0
+     session.add(
+         RadarBlacklistAudit(
+             action="import",
+@@ -297,7 +311,8 @@
+     try:
+         maker = r70_session_maker()
+         async with maker() as session:
+-            await seed_blacklist_if_empty(session)
++            async with catalog_write_lock(session):
++                await seed_blacklist_if_empty(session)
+     except Exception:  # noqa: BLE001
+         logger.exception("R70 blacklist seed failed (non-fatal)")
+ 

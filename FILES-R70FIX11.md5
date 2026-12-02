@@ -1,0 +1,12 @@
+a9bb3bb506c876ccb77f20289458f652  app/services/indicators/overlay_columns.py
+bbd109dcce6cff77053e952fa17db4e3  app/services/indicators/overlays.py
+fe6e18745b7d4f260a074bf3fb1b0501  app/services/indicators/overlays_zlf_e2e_trendy_quantum_ema.py
+02e62eb3d35574a38913dce5258ff4cf  app/services/indicators/overlays_zone_exit_mtf.py
+3000a37f1ffd2386ee586234026463ba  diffs/overlay_columns.R70FIX11.diff
+33625ae733e8bbb18de64e779725cec7  diffs/overlays.R70FIX11.diff
+84b85eb52411b1983d21ba6dcfe49827  diffs/overlays_zlf_e2e_trendy_quantum_ema.R70FIX11.diff
+f95927651a9af3a74c8530988327ae41  diffs/overlays_zone_exit_mtf.R70FIX11.diff
+e9d49e5c2b2525839635b4731bc94810  payload/PAYLOAD-A-1855-BASELINE.json
+7669c0443bff821d8339309b313444f0  payload/PAYLOAD-NEW-1855-ZZ5PREPEAK.json
+ed52a56367a4b3a33cf7520cd18a37cf  reports/REPORT-R70FIX11-AR.md
+78abf7e9c6c1e5598ce6280160fbeb9d  MANIFEST-R70FIX11.json

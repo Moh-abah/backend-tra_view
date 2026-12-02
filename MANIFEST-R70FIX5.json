@@ -1,0 +1,128 @@
+{
+  "round": "R70FIX5",
+  "generated": "2026-11-26",
+  "purpose": "التحكم الكامل بالحساب (طلب المالك): بيانات الحساب مع نقاط النهاية · الصفقات المفتوحة · الأرصدة المفتوحة · إغلاق بيتكوين/سولانا وغيرها عادي · التحكم بالحساب · تاريخ الدخول (كل البيانات المهمة) · تقرير وكيل الفرونت للإضافات والشاشات الجديدة",
+  "base": "R70FIX4-PACKAGE (المطبق والمختبر 62/62 سابقاً)",
+  "added_endpoints": [
+    {
+      "id": "X35",
+      "method": "POST",
+      "path": "/api/v1/exec/positions/{position_id}/close",
+      "body": {"percent": "float 0<x<=100 (افتراضي 100)"},
+      "purpose": "إغلاق مركز مفتوح — بيع MARKET جزئي أو كامل بكمية المركز",
+      "status_codes": {"201": "أمر إغلاق أُنشئ", "404": "EXEC_POSITION_NOT_FOUND", "422": "EXEC_POSITION_STATE_INVALID", "400": "EXEC_CLOSE_QTY_INVALID"}
+    },
+    {
+      "id": "X36",
+      "method": "POST",
+      "path": "/api/v1/exec/accounts/{account_id}/close-asset",
+      "body": {"asset": "BTC|SOL|...", "percent": "float 0<x<=100 (افتراضي 100)"},
+      "purpose": "تصريف أصل كامل من المحفظة إلى الأصل المقتبس (USDT)",
+      "status_codes": {"201": "أمر تصريف", "400": "MALFORMED/EXEC_SYMBOL_UNKNOWN/EXEC_CLOSE_QTY_INVALID", "422": "EXEC_ASSET_BALANCE_EMPTY (صفر أو غبار)"}
+    },
+    {
+      "id": "X37",
+      "method": "GET",
+      "path": "/api/v1/exec/accounts/{account_id}/open-orders",
+      "query": {"symbol": "اختياري"},
+      "purpose": "الأوامر القائمة الحية من البورصة مباشرة (بما فيها أوامر خارج النظام)"
+    },
+    {
+      "id": "X38",
+      "method": "POST",
+      "path": "/api/v1/exec/accounts/{account_id}/orders/cancel-exchange",
+      "body": {"symbol": "مع الإلغاء المعيّن", "order_id": "رقم أمر البورصة", "all": "boolean — جماعي (رمزاً إن رمز أو الكل)"},
+      "purpose": "إلغاء أمر قائم على البورصة — معيّن أو جماعي",
+      "note": "الجماعي بلا رمز يُنفَّذ رمزاً رمزاً داخلياً (بايننس يطلب رمزاً لكل نداء)"
+    },
+    {
+      "id": "X39",
+      "method": "GET",
+      "path": "/api/v1/exec/accounts/{account_id}/history",
+      "query": {"page": 1, "page_size": 50, "event_type": "فلترة", "order_id": "فلترة"},
+      "purpose": "تاريخ الحساب الكامل — سجل الدخول/النشاط (exec_events الدائم) + إحصاءات",
+      "event_types": [
+        "account_created", "account_updated", "account_deleted", "account_tested",
+        "account_enabled", "account_disabled", "account_mode_switched",
+        "account_credentials_updated", "account_balances_refreshed", "account_wallet_imported",
+        "position_close_requested", "asset_close_requested",
+        "exchange_order_canceled", "exchange_orders_canceled",
+        "order_created", "order_blocked", "order_submitted", "order_status_change",
+        "order_filled", "order_canceled", "order_rejected",
+        "position_opened", "position_reduced", "position_closed",
+        "killswitch_activated", "killswitch_rearmed"
+      ]
+    }
+  ],
+  "modified": [
+    {
+      "path": "app/routers/exec.py",
+      "changes": [
+        "5 نقاط نهاية جديدة (X35-X39) — الراوتر 39 نقطة بعد 34",
+        "أحداث مستوى الحساب في 10 نقاط قائمة (X02-X12): created/updated/deleted/tested/enabled/disabled/mode/credentials/balances/wallet",
+        "دالة _account_event — كتابة أحداث الحساب في exec_events",
+        "حالة الغبار في close-asset: رصيد تحت الحد الأدنى → EXEC_ASSET_BALANCE_EMPTY 422"
+      ]
+    },
+    {
+      "path": "app/engines/exec_supervisor.py",
+      "changes": [
+        "وضع الإغلاق في risk_gate: closing=True معفي من kill_switch/max_quote/max_open_positions/daily_loss/duplicate — تبقى account_status/symbol_policy/lot_size/min_notional",
+        "تمرير closing من order_spec إلى البوابة",
+        "تقريب سعر LIMIT إلى شبكة tickSize (round_price_to_tick) قبل الإيداع"
+      ]
+    },
+    {
+      "path": "app/exchanges/binance_client.py",
+      "changes": [
+        "get_ticker_price — GET /api/v3/ticker/price (عام غير موقَّع)",
+        "cancel_all_open_orders — DELETE /api/v3/openOrders",
+        "get_exchange_symbol — exchangeInfo برمز",
+        "استخراج price_filter في كاش الفلاتر",
+        "round_price_to_tick — تقريب السعر إلى tickSize (floor)"
+      ]
+    },
+    {
+      "path": "app/schemas/exec_dto.py",
+      "changes": ["ClosePositionRequest · CloseAssetRequest · CancelExchangeOrderRequest"]
+    },
+    {
+      "path": "app/envelope.py",
+      "changes": [
+        "EXEC_SYMBOL_UNKNOWN: 400 · EXEC_CLOSE_QTY_INVALID: 400",
+        "EXEC_POSITION_STATE_INVALID: 422 · EXEC_ASSET_BALANCE_EMPTY: 422"
+      ]
+    }
+  ],
+  "bug_fixed_during_battery": [
+    {
+      "title": "-1013 Filter failure: PRICE_FILTER على أوامر LIMIT",
+      "detail": "السعر خارج شبكة tickSize يُرفض من بايننس (مثال حي: 63.819 ورمز تيکه 0.01) — أُضيف round_price_to_tick في submit_order",
+      "live_proof": "قبل: rejected -1013 · بعد: 0.9x السعر مقبولة فوراً"
+    },
+    {
+      "title": "DELETE /api/v3/openOrders بلا رمز مرفوض",
+      "detail": "بايننس يتطلب رمزاً لكل إلغاء جماعي — all بلا رمز صار يُنفَّذ رمزاً رمزاً داخلياً",
+      "live_proof": "قبل: -1105 Mandatory parameter 'symbol' · بعد: cancelled_count>=1 وcount=0"
+    }
+  ],
+  "battery": {
+    "file": "tests/test_exec_battery_r70fix5.py",
+    "result": "68/68 ✓",
+    "environment": "uvicorn محلي 8100 · SQLite · Binance Testnet بمفاتيح المالك الحقيقية",
+    "flows": [
+      "إنشاء+تفعيل حساب بمفاتيح حقيقية",
+      "شراء BTCUSDT 20 USDT → مركز مفتوح",
+      "إغلاق جزئي 50% → تخفيض · إغلاق كامل 100% → closed",
+      "جرعة محفظة BTC → تصريف أصل كامل → رصيد ≈ 0 (غبار فقط)",
+      "تصريف الغبار → 422 EXEC_ASSET_BALANCE_EMPTY",
+      "LIMIT بعيد SOL/BNB على شبكة السعر → ظهور في open-orders → إلغاء معيّن → جماعي all=true → count=0",
+      "killswitch ON: شراء جديد 409 محجوب · تصريف BTC يعمل (الإعفاء) · rearm",
+      "تاريخ الحساب: كل أنواع الأحداث + الإحصاءات + الفلترة",
+      "مسارات الأخطاء: 404/400/409/422",
+      "استمرارية إعادة الإقلاع: كل الأحداث والبيانات ثابتة"
+    ]
+  },
+  "frontend_agent_report": "reports/REPORT-R70FIX5-FRONTEND-AR.md",
+  "production_readiness": "كل النقاط الخمس تعمل بنفس الكود على api.binance.com عند mode=live — العنوان والفلاتر من عنوان الوضع (C13) وبوابات الحي قائمة (عبارة الاعتماد + يولد معطلاً)"
+}

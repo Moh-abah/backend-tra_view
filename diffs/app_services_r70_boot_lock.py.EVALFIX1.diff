@@ -1,0 +1,39 @@
+--- /home/z/my-project/download/backend-new/extracted/app/services/r70_boot_lock.py	2026-11-26 10:32:16.000000000 +0000
++++ package/app/services/r70_boot_lock.py	2026-11-26 17:29:10.791427869 +0000
+@@ -35,6 +35,8 @@
+ CATALOG_LOCK_KEY = 47071      # كتابة سجل السوق/بذر البلاك ليست
+ RADAR_ENGINE_LOCK_KEY = 47072 # إقلاع محرك الماسح — مرة واحدة عبر كل العمال
+ EXEC_ENGINE_LOCK_KEY = 47073  # إقلاع محرك التنفيذ — مرة واحدة عبر كل العمال
++# ✅ EVAL-FIX1 (E3) — استشفاء إقلاع التقييم: قلب اليتيمة إلى paused مرة واحدة
++EVAL_BOOT_LOCK_KEY = 47074    # عبر كل عمال uvicorn (خامس الأقفال)
+ 
+ _IS_SQLITE_URL = (settings.DATABASE_URL or "").startswith("sqlite")
+ 
+@@ -88,8 +90,9 @@
+                 await session.commit()
+     """
+ 
+-    def __init__(self, session=None) -> None:
++    def __init__(self, session=None, key: int = CATALOG_LOCK_KEY) -> None:
+         self.session = session
++        self.key = int(key)  # ✅ EVAL-FIX1 — مفتاح قابل للتخصيص (قفل إقلاع التقييم)
+         self._flock: Optional[_FlockHolder] = None
+         self._used_pg_advisory = False
+ 
+@@ -105,7 +108,7 @@
+ 
+                     await self.session.execute(
+                         text("SELECT pg_advisory_xact_lock(:k)"),
+-                        {"k": CATALOG_LOCK_KEY},
++                        {"k": self.key},
+                     )
+                     self._used_pg_advisory = True
+                     return self
+@@ -271,6 +274,7 @@
+     "CATALOG_LOCK_KEY",
+     "RADAR_ENGINE_LOCK_KEY",
+     "EXEC_ENGINE_LOCK_KEY",
++    "EVAL_BOOT_LOCK_KEY",
+     "catalog_write_lock",
+     "EngineBootGuard",
+ ]

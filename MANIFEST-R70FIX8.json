@@ -1,0 +1,35 @@
+{
+  "package": "R70FIX8",
+  "title": "سياق الشارت الكامل (chart_context) لكل الاستراتيجيات + تحكم التنفيذ (حد المراكز لكل عملة + حجم الصفقة)",
+  "date": "2026-11-30",
+  "base_version": "آخر إصدار (رفع Drive 2026-11-29)",
+  "files_changed": [
+    "app/services/indicators/overlay_columns.py",
+    "app/backtest/engine1.py",
+    "app/services/live_strategy_service.py",
+    "app/routers/radar.py",
+    "app/models/exec_models.py",
+    "app/engines/exec_supervisor.py",
+    "app/routers/exec.py",
+    "app/schemas/exec_dto.py",
+    "app/database/session.py"
+  ],
+  "md5": {
+    "app/services/indicators/overlay_columns.py": "b72c49887f57f6b2f67fbb32da5d2ba8",
+    "app/backtest/engine1.py": "fd1e0aecc300028e3401cdab53b268ab",
+    "app/services/live_strategy_service.py": "8a36d071d40e598a40a30ef39030bb16",
+    "app/routers/radar.py": "1f24b019797f6a3119d96964482c0702",
+    "app/models/exec_models.py": "45fc0f077b353c478d47bba5fe902f97",
+    "app/engines/exec_supervisor.py": "e0775a6b845cfa1c660411d0ecd4a719",
+    "app/routers/exec.py": "845b4d54084c187022b1478deb0cb1dc",
+    "app/schemas/exec_dto.py": "7fa4dbfce8861cf634f156f294bed6aa",
+    "app/database/session.py": "0f3dc9ded87341f7a0fce196c5e01969"
+  },
+  "new_endpoints_fields": [
+    "GET /api/v1/live/strategy/signal → chart_context (root, كل الاستراتيجيات, waiting أيضاً) + meta.source + params_applied الأصلية",
+    "GET /api/v1/radar/signals/live|history|marks → signal_code + sl/stop_loss/tp/take_profit + payload.chart_context",
+    "GET/PUT /api/v1/exec/risk → max_positions_per_symbol (default 1) + max_quote_per_order (default 100)"
+  ],
+  "db_migration": "idempotent ALTER TABLE exec_settings ADD COLUMN max_positions_per_symbol INTEGER NOT NULL DEFAULT 1 (تلقائي عند أول إقلاع)",
+  "acceptance": "تم اختبار كل معايير القبول محلياً — الأدلة في tests-r78/"
+}

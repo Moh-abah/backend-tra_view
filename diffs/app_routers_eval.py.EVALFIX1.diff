@@ -1,0 +1,43 @@
+--- /home/z/my-project/download/backend-new/extracted/app/routers/eval.py	2026-11-26 09:28:20.000000000 +0000
++++ app/routers/eval.py	2026-11-26 18:28:52.546582746 +0000
+@@ -253,14 +253,26 @@
+ 
+ @router.get("/runs/{run_id}")
+ async def get_run(run_id: int):
+-    """E03 — تفصيل التشغيلة + التقدم الحي (إلزامي العرض §3.2/§3.5)."""
++    """E03 — تفصيل التشغيلة + التقدم الحي (إلزامي العرض §3.2/§3.5).
++
++    ✅ EVAL-FIX1 (E4) — رؤية العمال من الذاكرة أو من صف النبض في القاعدة:
++    أي عامل uvicorn يجيب على الطلب يرى العمال الحقيقيين (برموزهم الجارية)
++    حتى لو كان سياق التشغيلة في ذاكرة عامل آخر — وعمر النبض يظهر أيضاً.
++    """
+     run = await _get_run(run_id)
+-    workers = coordinator.worker_statuses()
+-    return ok_data({
++    view = await coordinator.run_workers_view(int(run_id))
++    body = {
+         "run": _run_summary(run),
+-        "workers": workers,
++        "workers": view["workers"],
+         "plan": run.plan,
+-    })
++    }
++    if view.get("source"):
++        body["workers_source"] = view["source"]
++    if view.get("heartbeat_age_ms") is not None:
++        body["heartbeat_age_ms"] = view["heartbeat_age_ms"]
++    if view.get("owner_pid") is not None:
++        body["owner_pid"] = view["owner_pid"]
++    return ok_data(body)
+ 
+ 
+ @router.post("/runs/{run_id}/pause")
+@@ -887,7 +899,7 @@
+         "engine_core_version": coordinator.engine_core_version,
+         "workers_alive": len(coordinator.worker_statuses()),
+         "queue_depth": len(coordinator.active_runs()),
+-        "version": "r70-eval-1.0.0",
++        "version": "r70-eval-1.1.0-evalfix1",
+     })
+ 
+ 

@@ -1,0 +1,11 @@
+--- orig-extract/app/schemas/exec_dto.py	2026-11-26 16:49:02.000000000 +0000
++++ backend-src/app/schemas/exec_dto.py	2026-11-30 12:10:48.980817474 +0000
+@@ -301,6 +301,8 @@
+ class ExecRiskConfig(BaseModel):
+     max_quote_per_order: float = 100.0
+     max_open_positions: int = 10
++    # ✅ R70FIX8 — سقف المراكز لكل رمز واحد (default 1 — مركز واحد لكل عملة)
++    max_positions_per_symbol: int = 1
+     daily_loss_limit_pct: float = 5.0
+ 
+ 

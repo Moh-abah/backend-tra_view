@@ -1,0 +1,17 @@
+--- R70FIX5-PACKAGE/app/models/__init__.py      2026-11-26 15:25:00.000000000 +0000
++++ R70FIX6-PACKAGE/app/models/__init__.py      2026-11-26 16:53:57.335500381 +0000
+@@ -2,9 +2,13 @@
+ from app.models.user import User
+ from app.models.strategy import Strategy
+ from app.models.backtest_run import BacktestRun
++# ✅ R70FIX6 — تسجيل جدول سجل العمليات في البيانات الوصفية عند الإقلاع:
++# كان يُستورد كسولاً داخل task_registry فقط ⇒ على قاعدة جديدة يبقى الجدول
++# غير منشأ (no such table: backtest_tasks) ويكسر مسار الباك-تست كله.
++from app.models.backtest_task import BacktestTask, TaskIdCounter
+ from app.models.signal import Signal
+ 
+-__all__ = ["User", "Strategy", "BacktestRun", "Signal"]
++__all__ = ["User", "Strategy", "BacktestRun", "BacktestTask", "TaskIdCounter", "Signal"]
+ 
+ # ✅ R70 — جداول المحركات الجديدة (إضافات نقية — لا تمس أي جدول قائم)
+ from app.models.eval_models import (  # noqa: E402

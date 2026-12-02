@@ -1,0 +1,51 @@
+--- orig-extract/app/routers/exec.py	2026-11-27 21:14:20.000000000 +0000
++++ backend-src/app/routers/exec.py	2026-11-30 12:10:45.023807104 +0000
+@@ -1474,6 +1474,8 @@
+     return ok_data({
+         "max_quote_per_order": s.max_quote_per_order,
+         "max_open_positions": s.max_open_positions,
++        # ✅ R70FIX8 — سقف المراكز لكل رمز واحد (default 1 — قابل للتعديل من الواجهة)
++        "max_positions_per_symbol": int(getattr(s, "max_positions_per_symbol", 1) or 1),
+         "daily_loss_limit_pct": s.daily_loss_limit_pct,
+         "duplicate_protection": bool(s.duplicate_protection),
+     })
+@@ -1489,15 +1491,38 @@
+     except Exception as exc:  # noqa: BLE001
+         raise AppError("MALFORMED_REQUEST", f"جسم JSON غير صالح: {exc}")
+     allowed = {"max_quote_per_order", "max_open_positions",
+-               "daily_loss_limit_pct", "duplicate_protection"}
++               "daily_loss_limit_pct", "duplicate_protection",
++               # ✅ R70FIX8 — سقف المراكز لكل رمز (مركز واحد لكل عملة افتراضياً)
++               "max_positions_per_symbol"}
+     changes = {k: v for k, v in payload.items() if k in allowed}
+     if not changes:
+         raise AppError("MALFORMED_REQUEST", "لا حد معروف في الجسم")
++    # ✅ R70FIX8 — تحقق صريح لقيم الحدود الجديدة (لا تطبيق صامت لقيم شاذة)
++    if "max_positions_per_symbol" in changes:
++        try:
++            mps = int(changes["max_positions_per_symbol"])
++        except (TypeError, ValueError):
++            raise AppError("MALFORMED_REQUEST",
++                           "max_positions_per_symbol يجب أن يكون عدداً صحيحاً ≥ 1")
++        if mps < 1:
++            raise AppError("MALFORMED_REQUEST",
++                           "max_positions_per_symbol يجب أن يكون ≥ 1 "
++                           "(1 = مركز واحد لكل عملة — لا دخول ثانٍ بنفس العملة)")
++        changes["max_positions_per_symbol"] = mps
++    if "max_quote_per_order" in changes:
++        try:
++            q = float(changes["max_quote_per_order"])
++        except (TypeError, ValueError):
++            raise AppError("MALFORMED_REQUEST", "max_quote_per_order يجب أن يكون رقماً")
++        if q <= 0:
++            raise AppError("MALFORMED_REQUEST", "max_quote_per_order يجب أن يكون موجباً")
++        changes["max_quote_per_order"] = q
+     await exec_engine.update_settings(**changes)
+     s = await exec_engine.get_settings()
+     return ok_data({
+         "max_quote_per_order": s.max_quote_per_order,
+         "max_open_positions": s.max_open_positions,
++        "max_positions_per_symbol": int(getattr(s, "max_positions_per_symbol", 1) or 1),
+         "daily_loss_limit_pct": s.daily_loss_limit_pct,
+         "duplicate_protection": bool(s.duplicate_protection),
+         "applies_at": "immediate",

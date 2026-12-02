@@ -1,0 +1,43 @@
+--- /tmp/orig-pkg/app/engines/exec_supervisor.py	2026-11-26 09:28:20.000000000 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/engines/exec_supervisor.py	2026-11-26 07:28:47.278362984 +0000
+@@ -29,6 +29,7 @@
+ 
+ from sqlalchemy import func, select
+ 
++from app.services.r70_boot_lock import EngineBootGuard, EXEC_ENGINE_LOCK_KEY
+ from app.envelope import AppError
+ from app.exchanges.binance_client import (
+     BinanceAPIError,
+@@ -184,6 +185,8 @@
+         self.running = False
+         self.last_beat = 0.0
+         self.revives = 0
++        # ✅ R70FIX1 — حارس إقلاع عابر للعمليات (محرك واحد عبر كل عمال uvicorn)
++        self._boot_guard = EngineBootGuard("exec", EXEC_ENGINE_LOCK_KEY)
+         self.started_at: Optional[datetime] = None
+         self._clients: Dict[int, BinanceClient] = {}
+         self.last_binance_call: Optional[datetime] = None
+@@ -193,6 +196,12 @@
+     def start(self) -> bool:
+         if self._thread is not None and self._thread.is_alive():
+             return False
++        # ✅ R70FIX1 — محرك واحد فقط عبر كل العمال؛ الآخر API فقط (لا ازدواج أوامر)
++        if not self._boot_guard.try_acquire():
++            logger.info(
++                "⚡ R70 محرك التنفيذ يعمل في عامل آخر — هذا العامل API فقط (لا ازدواج)"
++            )
++            return True
+         self._stop_flag.clear()
+         self.running = True
+         if self.started_at is None:
+@@ -206,6 +215,10 @@
+ 
+     def stop(self) -> bool:
+         self.running = False
++        try:
++            self._boot_guard.release()
++        except Exception:  # noqa: BLE001
++            pass
+         self._stop_flag.set()
+         if self._loop is not None:
+             try:

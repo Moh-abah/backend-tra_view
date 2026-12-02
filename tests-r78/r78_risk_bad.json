@@ -1,0 +1,1 @@
+{"ok":false,"error":{"code":"MALFORMED_REQUEST","message":"max_positions_per_symbol يجب أن يكون ≥ 1 (1 = مركز واحد لكل عملة — لا دخول ثانٍ بنفس العملة)","detail":null}}

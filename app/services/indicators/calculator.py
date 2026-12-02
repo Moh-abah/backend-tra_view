@@ -264,6 +264,17 @@ class IndicatorCalculator:
             sub = parts[1].strip().lower() if len(parts) > 1 and parts[1].strip() else None
             params = dict((config or {}).get('params') or {})
 
+            # ✅ LIVE-SYNC1-CHART — الأسماء البديلة tv_* (التي ترسلها الواجهة)
+            # توحَّد مرة واحدة هنا على الأسماء الرسمية قبل كل الفروع (الاسم
+            # الصريح يفوز عند التعارض) — كانت تُسقط بصمت فلا تصل إلى أي محرك.
+            for _alias, _canon in (('tv_depth', 'depth'),
+                                   ('tv_deviation', 'deviation'),
+                                   ('tv_backstep', 'backstep')):
+                if _alias in params and _canon not in params:
+                    params[_canon] = params.pop(_alias)
+                elif _alias in params:
+                    del params[_alias]
+
             # استيراد مؤجل — compute_overlays نقية 100% وتقبل DataFrame مباشرة،
             # والأعمدة تُشتق من الوحدة المركزية overlay_columns (مصدر حقيقة واحد
             # للمحرك + الحاسبة + chart-data — مطابقة بايت-ببايت).
@@ -279,6 +290,29 @@ class IndicatorCalculator:
                 kw = {}
                 if 'length' in params:
                     kw['length'] = max(2, int(float(params['length'])))
+                # ✅ LIVE-SYNC1-CHART — وضع الزقزاق الموحد للقنوات (إصلاح جذر
+                # BLUR الحي): mode="tradingview" + معاملاته كانت تُدفن فتعمل
+                # القنوات LuxAlgo دائماً بينما zzfib يعمل TV(12) افتراضياً.
+                if 'mode' in params:
+                    kw['mode'] = str(params['mode']).strip().lower()
+                _v = params.get('depth')
+                if _v is not None:
+                    try:
+                        kw['depth'] = max(2, int(float(_v)))
+                    except (TypeError, ValueError):
+                        pass
+                _v = params.get('deviation')
+                if _v is not None:
+                    try:
+                        kw['deviation'] = float(_v)
+                    except (TypeError, ValueError):
+                        pass
+                _v = params.get('backstep')
+                if _v is not None:
+                    try:
+                        kw['backstep'] = max(1, int(float(_v)))
+                    except (TypeError, ValueError):
+                        pass
             elif base == 'fib':
                 kw = {}
                 if 'depth' in params:

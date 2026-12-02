@@ -1,0 +1,82 @@
+--- orig-extract/app/routers/radar.py	2026-11-29 15:08:16.000000000 +0000
++++ backend-src/app/routers/radar.py	2026-11-30 12:13:22.214208518 +0000
+@@ -541,6 +541,9 @@
+     first = r.first_seen_at if r.first_seen_at else now
+     age = int((now - first).total_seconds() // 60) if first else 0
+     return {
++        # ✅ R78-CHART (المهمة 2) — signal_id في صف البث الحي أيضاً (عقد
++        # الواجهة للربط مع X18 — كان في التاريخ والعلامات فقط)
++        "signal_id": int(r.id),
+         "symbol": r.symbol, "strategy": r.strategy, "timeframe": r.timeframe,
+         "type": r.type, "price": r.price, "state": r.state,
+         "signal_candle_time": int(r.signal_candle_time),
+@@ -550,6 +553,40 @@
+     }
+ 
+ 
++def _enrich_signal_row(row: Dict) -> Dict:
++    """✅ R78-CHART (المهمة 2) — إثراء صف إشارة الرادار بعقد الواجهة.
++
++    signal_code (s1/s2/s3 — من payload.signal.label) + sl/stop_loss/tp/
++    take_profit في جذر الصف وفي جذر payload — والوضع الحرفي (payload.signal
++    يحمل sl/tp أصلاً) يجد كل الحقول جاهزة فلا يتغير شيء. القيم الموجودة
++    لا تُمس أبداً (setdefault خالص) — عقد إضافي صرف فوق صفوف قائمة.
++    """
++    try:
++        p = row.get("payload") if isinstance(row.get("payload"), dict) else {}
++        sig = p.get("signal") if isinstance(p.get("signal"), dict) else {}
++        label = str(sig.get("label") or "").strip().lower()
++        if label:
++            row.setdefault("signal_code", label)
++            p.setdefault("signal_code", label)
++        sl = sig.get("sl") if sig.get("sl") is not None else p.get("sl")
++        tp = sig.get("tp") if sig.get("tp") is not None else p.get("tp")
++        if sl is not None:
++            row.setdefault("sl", float(sl))
++            row.setdefault("stop_loss", float(sl))
++            p.setdefault("sl", float(sl))
++            p.setdefault("stop_loss", float(sl))
++        if tp is not None:
++            row.setdefault("tp", float(tp))
++            row.setdefault("take_profit", float(tp))
++            p.setdefault("tp", float(tp))
++            p.setdefault("take_profit", float(tp))
++        if row.get("signal_id") is not None:
++            p.setdefault("signal_id", int(row["signal_id"]))
++    except Exception:  # noqa: BLE001 — إثراء صرف: لا يكسر الجواب
++        pass
++    return row
++
++
+ @router.get("/signals/live")
+ async def radar_signals_live(
+     age_minutes: Optional[int] = Query(None),
+@@ -568,7 +605,7 @@
+         if symbol:
+             q = q.where(RadarSignal.symbol == symbol.upper())
+         rows = (await session.execute(q)).scalars().all()
+-    items = [_live_signal_row(r, now) for r in rows]
++    items = [_enrich_signal_row(_live_signal_row(r, now)) for r in rows]
+     applied = None
+     if age_minutes is not None:
+         applied = age_minutes
+@@ -606,6 +643,8 @@
+         "last_evaluated_at": _iso(r.last_evaluated_at),
+         "age_minutes": max(0, int((now - (r.first_seen_at or now)).total_seconds() // 60)),
+     } for r in rows]
++    # ✅ R78-CHART (المهمة 2) — نفس الإثراء في التاريخ (signal_code + sl/tp)
++    items = [_enrich_signal_row(i) for i in items]
+     items = _apply(items, filters)
+     total = len(items)
+     start = (page - 1) * page_size
+@@ -646,6 +685,10 @@
+         "last_evaluated_at": _iso(r.last_evaluated_at),
+         "age_minutes": max(0, int((now - (r.first_seen_at or now)).total_seconds() // 60)),
+     } for r in rows]
++    # ✅ R78-CHART (المهمة 2) — العلامات أيضاً: signal_code + sl/stop_loss/
++    # tp/take_profit في جذر الصف وجذر payload (عقد الواجهة — بلا مسّ القيم
++    # المخزونة، وكلها setdefault فوق ما يحمل payload أصلاً)
++    marks = [_enrich_signal_row(m) for m in marks]
+     return ok_data({"symbol": symbol.upper(), "timeframe": tf, "marks": marks})
+ 
+ 

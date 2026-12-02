@@ -329,7 +329,41 @@ async def init_db():
     import app.models  # noqa: F401
 
     async with engine.begin() as conn:
+        # ✅ R70FIX1 — تسلسل إنشاء الجداول عبر عمال uvicorn المتزامنين:
+        # قفل استشاري بمعاملة postgres يمنع سباق pg_type_typname_nsp_index
+        # (عاملان يُنشئان CREATE TABLE نفسه في اللحظة نفسها).
+        if not _IS_SQLITE:
+            from sqlalchemy import text
+
+            await conn.execute(
+                text("SELECT pg_advisory_xact_lock(:k)"), {"k": 47070}
+            )
         await conn.run_sync(Base.metadata.create_all)
+        # ✅ R70FIX8 — ترحيل عمود واحد idempotent: exec_settings.
+        # max_positions_per_symbol (سقف المراكز لكل رمز — default 1).
+        # create_all لا يعدّل جداول قائمة — هذا يضيف العمود الجديد بأمان
+        # على قواعد الإنتاج القائمة (ويتخطى نفسه على القواعد الجديدة/المحدثة).
+        try:
+            from sqlalchemy import text as _text
+
+            if _IS_SQLITE:
+                _res = await conn.execute(_text("PRAGMA table_info(exec_settings)"))
+                _cols = {str(_r[1]) for _r in _res.fetchall()}
+            else:
+                _res = await conn.execute(_text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'exec_settings'"))
+                _cols = {str(_r[0]) for _r in _res.fetchall()}
+            if _cols and "max_positions_per_symbol" not in _cols:
+                await conn.execute(_text(
+                    "ALTER TABLE exec_settings ADD COLUMN "
+                    "max_positions_per_symbol INTEGER NOT NULL DEFAULT 1"))
+        except Exception:  # noqa: BLE001 — ترحيل استكشافي: لا يوقف الإقلاع
+            import logging as _logging
+
+            _logging.getLogger(__name__).exception(
+                "R70FIX8 migration exec_settings.max_positions_per_symbol "
+                "failed (non-fatal — العمود سيُقرأ بلافتراضي 1)")
 
 
 async def close_db():

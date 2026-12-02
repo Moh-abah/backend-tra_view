@@ -1,0 +1,28 @@
+--- /tmp/r70fix10/pristine/app/services/indicators/overlay_columns.py	2026-12-01 09:03:16.880315975 +0000
++++ app/services/indicators/overlay_columns.py	2026-12-01 08:26:21.734366083 +0000
+@@ -327,6 +327,9 @@
+         # النسخة الأصلية على فريم الشارت + أحداث/حالة HTF المسقطة سببياً.
+         "ind_zzfetqe_zone_exit_base", "ind_zzfetqe_zone_exit_htf_enter",
+         "ind_zzfetqe_zone_exit_htf_on",
++        # ✅ ZZ5-PEAK-EXIT1 — قاطع القمة (إغلاق شمعة الفريم المستقل تحت قمة
++        # آخر زقزاق): علم الحدث المسقط سببياً + قيمة القمة المرجعية.
++        "ind_zzfetqe_peak_break_exit", "ind_zzfetqe_lzz_peak",
+         # ✅ STRUCT1 — أعمدة الهيكل الكبير (صرامة حرفية: القمة>القمة ∧
+         # القاع>القاع على المحاور الكبرى المتبادلة المؤكدة سببياً) — العلم
+         # struct_hh_hl = 1.0 فقط عند تحقق الشرطين معاً عند الشمعة نفسها.
+@@ -861,6 +864,15 @@
+         srp = _num(("struct_reversal_pct", "macro_reversal_pct"), float)
+         if srp is not None:
+             out["struct_reversal_pct"] = max(2.0, srp)
++        # ✅ ZZ5-PEAK-EXIT1 — قاطع القمة على فريم مستقل: إغلاق شمعة الفريم
++        # المستقل تحت قمة آخر زقزاق (فريم/طول مستقلان) ⇒ خروج وبيع. مرادفات
++        # peak_break_resolution/peak_break_length مقبولة كذلك.
++        pkr = p.get("peak_exit_resolution", p.get("peak_break_resolution"))
++        if pkr is not None:
++            out["peak_exit_resolution"] = pkr
++        pkl_ = _num(("peak_exit_length", "peak_break_length"), int)
++        if pkl_ is not None:
++            out["peak_exit_length"] = max(2, pkl_)
+     elif base == "zzfib_e2e_trendy_quantum_ema_mom":
+         # QMOM1 — "quantum momentum first" (كموميه الزخم الاولى): same
+         # quantum-EMA params verbatim (all of them) + the flexible conditions

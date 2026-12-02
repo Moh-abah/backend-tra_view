@@ -1,0 +1,21 @@
+--- /tmp/project_v2/app/models/__init__.py	2026-11-26 21:39:20.000000000 +0000
++++ app/models/__init__.py	2026-12-02 13:35:29.867164919 +0000
+@@ -45,6 +45,12 @@
+     TradingAccount,
+ )
+ 
++# ✅ R72 — جداول ماسح السيولة الخام (إضافة نقية — لا تمس أي جدول قائم)
++from app.models.liquidity_models import (  # noqa: E402
++    LiquidityRadarEvent,
++    LiquidityRadarSettings,
++)
++
+ __all__ += [
+     "EvalRun", "EvalResult", "EvalRunHeartbeat",
+     "StrategyBinding", "StrategyBindingCoin",
+@@ -53,4 +59,5 @@
+     "MarketSymbol", "Candle", "StoreResyncLog", "StoreStitchRejected",
+     "TradingAccount", "ExecSettings", "ExecOrder", "ExecPosition",
+     "ExecEvent", "ExecTrade", "SystemNotification", "NotificationConfig",
++    "LiquidityRadarEvent", "LiquidityRadarSettings",
+ ]

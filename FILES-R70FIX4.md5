@@ -1,0 +1,6 @@
+dafb3e8049a8b4c0a3cd25f2a5c0cfb0  app/exchanges/binance_client.py
+04073dfdb7cec6b3c540ac6764d3a2dd  app/engines/exec_supervisor.py
+a6892b1e58780694bfd6c1d748588e5f  app/routers/exec.py
+462f214267287e030ae5179a382a3275  app/schemas/exec_dto.py
+792fd9d68bbab746c63414a11eb82bf4  tests/test_exec_battery_r70fix4.py
+4664c55a8f806855542cda12d0571a8d  MANIFEST-R70FIX4.json

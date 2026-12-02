@@ -44,6 +44,17 @@ class _OverlayIndicatorBase(BaseIndicator):
         p = dict(self.params or {})
         out: Dict[str, Any] = {}
 
+        # ✅ LIVE-SYNC1-CHART — الأسماء البديلة tv_* (التي ترسلها الواجهة)
+        # توحَّد هنا على الأسماء الرسمية قبل كل الفروع (الاسم الصريح يفوز
+        # عند التعارض) — كانت تُسقط بصمت فلا تصل إلى أي محرك.
+        for _alias, _canon in (("tv_depth", "depth"),
+                               ("tv_deviation", "deviation"),
+                               ("tv_backstep", "backstep")):
+            if _alias in p and _canon not in p:
+                p[_canon] = p.pop(_alias)
+            elif _alias in p:
+                del p[_alias]
+
         def _num(aliases, cast=float):
             for k in aliases:
                 if k in p:
@@ -57,6 +68,19 @@ class _OverlayIndicatorBase(BaseIndicator):
             v = _num(("length",), int)
             if v is not None:
                 out["length"] = max(2, v)
+            # ✅ LIVE-SYNC1-CHART — وضع الزقزاق الموحد للقنوات (إصلاح جذر
+            # BLUR الحي): mode="tradingview" + معاملاته كانت تُدفن هنا أيضاً.
+            if "mode" in p:
+                out["mode"] = str(p["mode"]).strip().lower()
+            v = _num(("depth",), int)
+            if v is not None:
+                out["depth"] = max(2, v)
+            v = _num(("deviation",))
+            if v is not None:
+                out["deviation"] = v
+            v = _num(("backstep",), int)
+            if v is not None:
+                out["backstep"] = max(1, v)
         elif self.BASE == "fib":
             v = _num(("depth",), int)
             if v is not None:

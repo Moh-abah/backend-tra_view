@@ -1,0 +1,58 @@
+{
+  "package": "R75-CHART-MERGE-PACKAGE",
+  "version": "r75-chart-1.0.0",
+  "date": "2026-11-27",
+  "purpose": "تكافؤ الشارت المركزي — تنفيذ الإصلاحات الخمسة المطلوبة في تقرير وكيل الفرونت R75 (الشارت المركزي ?lab=chart)",
+  "base": {
+    "note": "مبنية حرفياً فوق backend_PRO128.zip — القاعدة المنشورة حياً (مع رقع EVAL-FIX3 الأربعة التي لا تتقاطع مع هذه الملفات إطلاقاً)",
+    "verified_live_version": "r70-eval-1.1.2-evalfix3",
+    "compatibility": "قابلة للتطبيق فوق pro128 مباشرة أو فوق pro128+EVAL-FIX3 — الملفات الثلاثة مستقلة تماماً عن ملفات evalfix3 (eval_coordinator/fetch_engines/candle_store/eval.py)"
+  },
+  "files": [
+    {
+      "path": "app/models/radar_models.py",
+      "change": "إضافة extract_signal_code() — دالة نقية مشتركة تستخرج كود مصفوفة الإشارة (s1/s2/s3/…) من حِمل RadarSignal (المصدر: payload.signal.label ثم مفاتيح بديلة). الملف مشترك بين راوتري exec وradar أصلاً (لا انتهاك لقاعدة العزل §12.2). لا أي تغيير في الجداول أو النماذج.",
+      "patch_id": "R75-5"
+    },
+    {
+      "path": "app/routers/exec.py",
+      "change": "إعادة بناء exec_chart فقط (X34/§14.5): (1) تجميع شموع متعدد المصادر — متجر ← حلقات الماسح ← جلب حي من بايننس (BinanceEngine بمثال واحد لكل عملية، قراءة خالصة بلا كتابة في المتجر، عزل ميزانية C5) عند نقص التغطية → كل الفريمات تعمل؛ (2) قصّ النافذة على أقدم بيانات متاحة + window_clipped/available_from في meta بدل الفراغ الكامل؛ (3) إحماء EMA قبل from (max_period شمعة إضافية) ثم قصّ القيم خارج النافذة — نفس سلوك /indicators/apply؛ (4) فيبو 8 مستويات (0 · 0.236 · 0.382 · 0.5 · 0.618 · 0.786 · 0.85415 · 1)؛ (5) signal_code في signal_marks؛ (6) سقف نافذة 5000 شمعة (window_capped) لحماية الخادم؛ (7) meta موسّع: window_from/available_from/window_clipped/window_capped/max_bars/warmup_bars/data_sources/live_fetch_error/supported_tfs. باقي نقاط الراوتر (1659 سطراً) لم تُمَس بحرف.",
+      "patch_id": "R75-1/2/3/4/5"
+    },
+    {
+      "path": "app/routers/radar.py",
+      "change": "إضافة signal_code فقط في ثلاثة مواضع إخراج: _live_signal_row (R17 live) و signals/history (R18) و signals/marks (R19) — عبر extract_signal_code المشتركة. لا أي تغيير آخر.",
+      "patch_id": "R75-5"
+    }
+  ],
+  "report_reconciliation": {
+    "R75-1_all_timeframes": "منفذ — جلب حي عند نقص المتجر/الحلقات + supported_tfs في meta",
+    "R75-2_window_clip": "منفذ — window_clipped + available_from + إرجاع المتاح بدل الفراغ",
+    "R75-3_ema_warmup": "منفذ — إحماء كامل قبل from (نفس apply) + warmup_bars في meta",
+    "R75-4_fibo_8_levels": "منفذ — المستويات الثمانية الحرفية",
+    "R75-5_signal_code": "منفذ — في signal_marks (exec/chart) و radar live/history/marks",
+    "R75-6_zigzag_length_confirm": "مؤكد بالقياس — المعامل يسري فعلاً على المحاور المعادة (len=5 → 4 محاور · len=226 → 0 على نفس البيانات في الاختبار المحلي) — لا تغيير كود مطلوب (كما خلص التقرير)"
+  },
+  "testing": {
+    "functional": "36/36 اختباراً ناجحاً (test_fix_r75.py) — جلب حي حقيقي من بايننس لـ BTCUSDT على 5m/1h/1d + قص النافذة + إحماء EMA500 من أول شمعة عرض + فيبو 8 + signal_code + السقف + متانة الرمز المزيف + النطاق المعكوس",
+    "syntax": "ast.parse سليم للملفات الثلاثة",
+    "live_before": "قياسات ما قبل الإصلاح موثقة: 15m فقط يعمل، 5 مستويات فيبو، EMA بلا إحماء، from الأقدم فراغ أحياناً (سلوك متذبذب مرصود)"
+  },
+  "deploy": {
+    "steps": [
+      "1) انسخ محتويات app/ فوق بنية المشروع (استبدال الملفات الثلاثة)",
+      "2) أعد تشغيل الحاوية/الخدمة (لا ترحيل قواعد — لا تغيير مخطط إطلاقاً)",
+      "3) تحقق: GET /api/v1/exec/chart/BTCUSDT/1h?from=<now-7d>&to=<now> → candles > 0 و meta.data_sources يتضمن live_fetch",
+      "4) تحقق: GET /api/v1/radar/signals/marks/<symbol>/15m → signal_code في كل علامة",
+      "5) تحقق: fibo.levels بطول 8 و ema قيمه من أول شمعة نافذة"
+    ],
+    "rollback": "استبدال الملفات الثلاثة بنسخ pro128 الأصلية وإعادة التشغيل — لا آثار جانبية (لا كتابة، لا مخطط، لا هجرة)"
+  },
+  "invariants_kept": [
+    "قراءة خالصة — لا كتابة في أي جدول (C7/C16)",
+    "لا استيراد بين راوتري exec وradar (§12.2) — الدالة المشتركة في app/models/radar_models.py المستوردة أصلاً من كليهما",
+    "عزل ميزانية الجلب (C5) — محرك شارت مستقل 90rpm",
+    "عقد X34 كما هو: نفس المعاملات + نفس الحقول القائمة + حقول meta جديدة فقط (إضافية)",
+    "لا تغيير في النماذج أو الجداول أو الهجرات"
+  ]
+}

@@ -1,0 +1,252 @@
+{
+  "round": "R70",
+  "generated": "2026-11-25",
+  "new": [
+    {
+      "path": "app/envelope.py",
+      "bytes": 9921,
+      "lines": 259,
+      "md5": "95e45570d2ee00da2248b21e1477f568"
+    },
+    {
+      "path": "app/schemas/eval_dto.py",
+      "bytes": 12225,
+      "lines": 364,
+      "md5": "96c319953688766c6e38f48dd95dd63d"
+    },
+    {
+      "path": "app/schemas/radar_dto.py",
+      "bytes": 9082,
+      "lines": 326,
+      "md5": "83bcbce575b55e10af9eb8b036ad7a12"
+    },
+    {
+      "path": "app/schemas/exec_dto.py",
+      "bytes": 12417,
+      "lines": 415,
+      "md5": "a2be90afb2bdd207259669655f9c6287"
+    },
+    {
+      "path": "app/schemas/r70_common.py",
+      "bytes": 2325,
+      "lines": 60,
+      "md5": "ab30c48199967afaa68669efef651464"
+    },
+    {
+      "path": "app/models/eval_models.py",
+      "bytes": 7725,
+      "lines": 182,
+      "md5": "9b83e50d83b5bff8e0589a17dc4f4ecf"
+    },
+    {
+      "path": "app/models/radar_models.py",
+      "bytes": 7119,
+      "lines": 170,
+      "md5": "020142b125b5324a5f0c7c44e5b25237"
+    },
+    {
+      "path": "app/models/store_models.py",
+      "bytes": 4744,
+      "lines": 114,
+      "md5": "b3831500e6436c369284eb54064ca6c2"
+    },
+    {
+      "path": "app/models/exec_models.py",
+      "bytes": 10308,
+      "lines": 232,
+      "md5": "5bb68636ba4eb9b3d1983fe349d2a632"
+    },
+    {
+      "path": "app/engines/radar_supervisor.py",
+      "bytes": 39326,
+      "lines": 856,
+      "md5": "ec97096d7a6f78ec959ff9992be86c83"
+    },
+    {
+      "path": "app/engines/exec_supervisor.py",
+      "bytes": 44838,
+      "lines": 936,
+      "md5": "258f70b3a4e839e2593c5fad9bab9bee"
+    },
+    {
+      "path": "app/exchanges/binance_client.py",
+      "bytes": 11958,
+      "lines": 274,
+      "md5": "d6fcac366131bb33d7ed8c953631205b"
+    },
+    {
+      "path": "app/security/keys.py",
+      "bytes": 3628,
+      "lines": 89,
+      "md5": "de69945d86e0cbf01a270210307c3faf"
+    },
+    {
+      "path": "app/workers/eval_worker.py",
+      "bytes": 12329,
+      "lines": 288,
+      "md5": "9c224ddead32e16104f460cb12c74364"
+    },
+    {
+      "path": "app/services/r70_db.py",
+      "bytes": 2247,
+      "lines": 52,
+      "md5": "efcefda42b51633fb65834fa25cc8ad2"
+    },
+    {
+      "path": "app/services/notifications_service.py",
+      "bytes": 5227,
+      "lines": 143,
+      "md5": "7f8ebe4737bcc6289b16a86eae751dc3"
+    },
+    {
+      "path": "app/services/market_catalog.py",
+      "bytes": 10218,
+      "lines": 241,
+      "md5": "2fbabf65dba5d083ee99cdebcaaf1c6b"
+    },
+    {
+      "path": "app/services/candle_store.py",
+      "bytes": 17519,
+      "lines": 386,
+      "md5": "3aad83782998c91c61649bdc6bcc2b83"
+    },
+    {
+      "path": "app/services/fetch_engines.py",
+      "bytes": 16671,
+      "lines": 394,
+      "md5": "3f95192964ba0cd69e6854ae66977c8b"
+    },
+    {
+      "path": "app/services/eval_coordinator.py",
+      "bytes": 53920,
+      "lines": 1161,
+      "md5": "ba80ddc512c6217a199496a3409e2a2e"
+    },
+    {
+      "path": "app/services/blacklist_service.py",
+      "bytes": 21850,
+      "lines": 399,
+      "md5": "2514cbd164eff9846b55de83d386e2b4"
+    },
+    {
+      "path": "app/services/radar_gates.py",
+      "bytes": 8252,
+      "lines": 186,
+      "md5": "20a658dc4f75696d0b064b5d7247fc21"
+    },
+    {
+      "path": "app/routers/eval.py",
+      "bytes": 46560,
+      "lines": 1139,
+      "md5": "e06701a9cb25effdbed9a86ca4cd4c9f"
+    },
+    {
+      "path": "app/routers/radar.py",
+      "bytes": 33493,
+      "lines": 866,
+      "md5": "d5aa7caf425940732654481076c5228b"
+    },
+    {
+      "path": "app/routers/exec.py",
+      "bytes": 56788,
+      "lines": 1317,
+      "md5": "1450b1eaf230badf4ef16d6e557914b1"
+    },
+    {
+      "path": "app/routers/notifications_router.py",
+      "bytes": 3685,
+      "lines": 91,
+      "md5": "bf1584e8fd14513b4169d5def2cf2e38"
+    },
+    {
+      "path": "app/engines/__init__.py",
+      "bytes": 0,
+      "lines": 0,
+      "md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    {
+      "path": "app/exchanges/__init__.py",
+      "bytes": 0,
+      "lines": 0,
+      "md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    {
+      "path": "app/security/__init__.py",
+      "bytes": 0,
+      "lines": 0,
+      "md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    {
+      "path": "app/workers/__init__.py",
+      "bytes": 0,
+      "lines": 0,
+      "md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    {
+      "path": "golden/REF-10001706-config-snapshot.json",
+      "bytes": 10964,
+      "lines": 246,
+      "md5": "de19acbe9b8b962b2d760f51efa2d93e"
+    }
+  ],
+  "modified": [
+    {
+      "path": "app/main.py",
+      "bytes": 19455,
+      "lines": 367,
+      "md5": "87252a5c02e368a76e1ac272e8f92851"
+    },
+    {
+      "path": "app/models/__init__.py",
+      "bytes": 1444,
+      "lines": 49,
+      "md5": "3695aa688522d70c54bd96ee7f2553e4"
+    }
+  ],
+  "docs": [
+    {
+      "path": "reports/BACKEND-REPORT-R70-AR.md",
+      "bytes": 14240,
+      "lines": 127,
+      "md5": "f88a6201d91e048feb6ae83d4e48321c"
+    },
+    {
+      "path": "reports/FRONTEND-AGENT-REPORT-R70-AR.md",
+      "bytes": 15019,
+      "lines": 132,
+      "md5": "2df1b4ee1e71ca300d7f31bc034b0f8a"
+    }
+  ],
+  "excluded": [
+    {
+      "path": "golden/REF-10001706-full.json",
+      "bytes": 97007965,
+      "reason": "fixture ساندبوكس للتحقق الذهبي P1 — مهمتك #10001706 موجودة أصلًا في قاعدة بياناتك (المصدر عند إنشاء تشغيلة التقييم هو task_id من قاعدتك) — لا يحتاجها الإنتاج"
+    },
+    {
+      "path": ".env",
+      "reason": "تهيئة تشغيل الساندبوكس المحلي (SQLite) — سيرفرك لديه .env خاصه به. ملاحظة: حدد EXEC_MASTER_KEY صراحة في الإنتاج (وإلا يُشتق من SECRET_KEY مع تحذير في السجل)"
+    },
+    {
+      "path": [
+        "trading.db",
+        "chart_*.db",
+        "logs/",
+        "data/history/*.parquet",
+        "__pycache__/"
+      ],
+      "reason": "حالة تشغيل الساندبوكس — ليست كودًا"
+    }
+  ],
+  "untouched_proof": {
+    "requirements.txt": {
+      "md5": "841b33cd2a17c0d7aa2878a8db35451e",
+      "note": "بت-بت مطابق للإصدار — صفر اعتماديات جديدة (cryptography==46.0.3 موجود أصلًا)"
+    },
+    "Dockerfile": {
+      "md5": "1d4eca7ad00d41f53037300d3dee9004",
+      "note": "بت-بت مطابق للإصدار"
+    },
+    "rule": "كل ملف آخر في المستودع لم يُمس (متحقق بمسح شامل كامل للشجرة + فرق موحد: صفر حذف في المعدَّلين)"
+  }
+}

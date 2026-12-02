@@ -327,6 +327,13 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         # النسخة الأصلية على فريم الشارت + أحداث/حالة HTF المسقطة سببياً.
         "ind_zzfetqe_zone_exit_base", "ind_zzfetqe_zone_exit_htf_enter",
         "ind_zzfetqe_zone_exit_htf_on",
+        # ✅ ZZ5-PEAK-EXIT1 — قاطع القمة (إغلاق شمعة الفريم المستقل تحت قمة
+        # آخر زقزاق): علم الحدث المسقط سببياً + قيمة القمة المرجعية.
+        "ind_zzfetqe_peak_break_exit", "ind_zzfetqe_lzz_peak",
+        # ✅ FIX11 — ZZ5-PREPEAK-EXIT1 — قاطع القمة قبل الأخيرة (إغلاق شمعة
+        # الفريم المستقل تحت قمة الزقزاق قبل الأخير — use_prev=true): علم
+        # الحدث المسقط سببياً + قيمة القمة قبل الأخيرة المرجعية.
+        "ind_zzfetqe_peak_break_prev", "ind_zzfetqe_lzz_prev_peak",
         # ✅ STRUCT1 — أعمدة الهيكل الكبير (صرامة حرفية: القمة>القمة ∧
         # القاع>القاع على المحاور الكبرى المتبادلة المؤكدة سببياً) — العلم
         # struct_hh_hl = 1.0 فقط عند تحقق الشرطين معاً عند الشمعة نفسها.
@@ -336,6 +343,8 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         # الخطوط الستة (رصة EMA — محسوبة على فريم الساعة «60» افتراضياً)
         "ind_zzfetqe_ema_21", "ind_zzfetqe_ema_50", "ind_zzfetqe_ema_100",
         "ind_zzfetqe_ema_200", "ind_zzfetqe_ema_350", "ind_zzfetqe_ema_500",
+        # ✅ UNIV-EXHAUST1 — أعمدة قياس التشبّع فوق EMA500 واتساع مروحة 50/500
+        "ind_zzfetqe_ema500_dist_pct", "ind_zzfetqe_ema_spread_50_500_pct",
         # حالة الرصة وأحداثها وجاهزيتها
         "ind_zzfetqe_ema_stack_ok", "ind_zzfetqe_ema_stack_ready",
         "ind_zzfetqe_ema_stack_enter", "ind_zzfetqe_ema_stack_exit",
@@ -861,6 +870,25 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         srp = _num(("struct_reversal_pct", "macro_reversal_pct"), float)
         if srp is not None:
             out["struct_reversal_pct"] = max(2.0, srp)
+        # ✅ ZZ5-PEAK-EXIT1 — قاطع القمة على فريم مستقل: إغلاق شمعة الفريم
+        # المستقل تحت قمة آخر زقزاق (فريم/طول مستقلان) ⇒ خروج وبيع. مرادفات
+        # peak_break_resolution/peak_break_length مقبولة كذلك.
+        pkr = p.get("peak_exit_resolution", p.get("peak_break_resolution"))
+        if pkr is not None:
+            out["peak_exit_resolution"] = pkr
+        pkl_ = _num(("peak_exit_length", "peak_break_length"), int)
+        if pkl_ is not None:
+            out["peak_exit_length"] = max(2, pkl_)
+        # ✅ FIX11 — ZZ5-PREPEAK-EXIT1: علم المرجع «قمة الزقزاق قبل الأخير»
+        # (طلب صاحب القرار: «نقصد برسالتنا زقزاق قبل الاخير وليس الاخير»)
+        # — true فقط (bool أو سلسلة صادقة).
+        pup = p.get("peak_exit_use_prev")
+        if pup is not None:
+            if isinstance(pup, bool):
+                out["peak_exit_use_prev"] = pup
+            else:
+                out["peak_exit_use_prev"] = str(pup).strip().lower() in (
+                    "true", "1", "yes", "on")
     elif base == "zzfib_e2e_trendy_quantum_ema_mom":
         # QMOM1 — "quantum momentum first" (كموميه الزخم الاولى): same
         # quantum-EMA params verbatim (all of them) + the flexible conditions

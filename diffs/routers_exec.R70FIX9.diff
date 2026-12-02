@@ -1,0 +1,80 @@
+--- a/app/routers/exec.py
++++ b/app/routers/exec.py
+@@ -18,6 +18,7 @@
+ from __future__ import annotations
+ 
+ import math
++import time
+ from datetime import datetime, timezone
+ from typing import Any, Dict, List, Optional
+ 
+@@ -39,6 +40,7 @@
+ )
+ from app.security.keys import encrypt_pair, mask_key
+ from app.services.r70_db import r70_session_maker
++from app.services.signal_freshness import signal_is_fresh
+ from app.schemas.exec_dto import (
+     AccountCreateRequest,
+     AccountUpdateRequest,
+@@ -1236,9 +1238,20 @@
+             for sid, aid, st in rows:
+                 executed_map.setdefault(str(sid), {})[int(aid)] = st
+     out = []
++    stale_excluded = 0
++    now_ms = int(time.time() * 1000)
+     for s in signals:
+-        age = max(0, int((now - (s.first_seen_at or now)).total_seconds() // 60))
+-        if age_minutes is not None and age > age_minutes:
++        # ✅ R70FIX9 — العمر من شمعة الإشارة نفسها (لا من لحظة الاكتشاف):
++        # كانت PDDBUSDT تظهر «العمر 81 د» وعمّرها الحقيقي 8.6 يوم. + حارس
++        # قِدَم الإشارة: المتقادمة (تأخر شمعتين+) ليست «قابلة للتنفيذ» فتُستبعد
++        # من قائمة المعلقة أصلاً — النظام لا يعود ينظر إليها.
++        fresh, sig_age = signal_is_fresh(int(s.signal_candle_time), s.timeframe, now_ms)
++        candle_min = max(0, (now_ms - int(s.signal_candle_time or now_ms)) // 60000)
++        disc_min = max(0, int((now - (s.first_seen_at or now)).total_seconds() // 60))
++        if not fresh:
++            stale_excluded += 1
++            continue
++        if age_minutes is not None and candle_min > age_minutes:
+             continue
+         per_account = {}
+         for a in accounts:
+@@ -1254,11 +1267,18 @@
+             "strategy": s.strategy, "timeframe": s.timeframe,
+             "type": s.type, "price": s.price,
+             "signal_candle_time": int(s.signal_candle_time),
+-            "age_minutes": age, "first_seen_at": _iso(s.first_seen_at),
++            "age_minutes": candle_min,
++            "candle_age_minutes": candle_min,
++            "candle_age": sig_age,
++            "discovery_age_minutes": disc_min,
++            "first_seen_at": _iso(s.first_seen_at),
+             "execution_per_account": per_account,
+         })
+     return ok_data({"rows": out, "generated_at": _iso(now),
+-                    "accounts_count": len(accounts)})
++                    "accounts_count": len(accounts),
++                    "stale_excluded": stale_excluded,
++                    "freshness_rule": "شمعة الإشارة + الشمعة التالية فقط "
++                                      "(تأخر شمعتين = استبعاد نهائي — R70FIX9)"})
+ 
+ 
+ @router.post("/signals/{signal_id}/execute", status_code=201)
+@@ -1285,6 +1305,17 @@
+     if signal.state != "live":
+         raise AppError("EXEC_SIGNAL_NOT_VALID",
+                        f"الإشارة {signal.state} — لا تنفيذ (حالات §4.7)")
++    # ✅ R70FIX9 — حارس قِدَم الإشارة: نافذة الشمعة التالية فقط — رفض
++    # صريح قبل إنشاء أي صف أمر (المتقادمة لا تُنفّذ حتى يدوياً).
++    fresh, sig_age = signal_is_fresh(int(signal.signal_candle_time),
++                                    signal.timeframe)
++    if not fresh:
++        raise AppError(
++            "EXEC_SIGNAL_STALE",
++            "الإشارة متقادمة — عمر شمعتها "
++            f"{sig_age if sig_age is not None else '؟'} شمعة (بفريم "
++            f"{signal.timeframe}): نافذة الشمعة التالية انقضت — إبطال نهائي "
++            "لا تنفيذ مهما كان (قرار المالك R70FIX9)")
+     acc = await _get_account(payload.account_id)
+     from app.engines.exec_supervisor import exec_engine
+ 

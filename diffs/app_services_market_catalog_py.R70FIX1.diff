@@ -1,0 +1,141 @@
+--- /tmp/orig-pkg/app/services/market_catalog.py	2026-11-26 09:28:20.000000000 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/services/market_catalog.py	2026-11-26 07:28:24.511229249 +0000
+@@ -21,6 +21,7 @@
+ from sqlalchemy import delete, func, select
+ 
+ from app.services.r70_db import r70_session_maker
++from app.services.r70_boot_lock import catalog_write_lock
+ from app.models.store_models import MarketSymbol
+ 
+ logger = logging.getLogger(__name__)
+@@ -90,49 +91,96 @@
+     return []
+ 
+ 
++async def _catalog_is_fresh(session) -> bool:
++    """حداثة السجل من قاعدة البيانات نفسها — عبر العمليات (لا ذاكرة العامل)."""
++    try:
++        result = await session.execute(select(func.max(MarketSymbol.updated_at)))
++        newest = result.scalar()
++        if newest is None:
++            return False
++        if hasattr(newest, "tzinfo") and newest.tzinfo is not None:
++            newest = newest.replace(tzinfo=None)
++        return (_utcnow() - newest).total_seconds() < _REFRESH_INTERVAL_S
++    except Exception:  # noqa: BLE001
++        return False
++
++
++def _upsert_symbol_stmt(dialect_name: str, values: dict):
++    """INSERT ... ON CONFLICT (symbol) DO UPDATE — idempotent عبر اللهجتين."""
++    if dialect_name == "postgresql":
++        from sqlalchemy.dialects.postgresql import insert as dialect_insert
++    else:
++        from sqlalchemy.dialects.sqlite import insert as dialect_insert
++    ins = dialect_insert(MarketSymbol.__table__).values(**values)
++    return ins.on_conflict_do_update(
++        index_elements=[MarketSymbol.__table__.c.symbol],
++        set_={
++            "status": ins.excluded.status,
++            "onboard_date": ins.excluded.onboard_date,
++            "onboard_ms": ins.excluded.onboard_ms,
++            "is_trading": ins.excluded.is_trading,
++            "updated_at": ins.excluded.updated_at,
++        },
++    )
++
++
+ async def refresh_market_symbols(quote_asset: str = "USDT", force: bool = False) -> int:
+-    """تحديث سجل السوق (الإقلاع + كل 24 ساعة) — إضافة/تحديث بلا حذف (الأرشيف يبقى)."""
++    """تحديث سجل السوق (الإقلاع + كل 24 ساعة) — إضافة/تحديث بلا حذف (الأرشيف يبقى).
++
++    R70FIX1 — ثلاث دروع ضد سباقات العمال المتعددين:
++      1) قفل عابر للعمليات (advisory/flock) حول الكتابة كلها.
++      2) حداثة تُقرأ من قاعدة البيانات (لا _last_refresh_ts الذاكرة) — العامل
++         الثاني يرى تحديث الأول ويتخطى النداء على بايننس كلياً.
++      3) upsert ON CONFLICT DO UPDATE — حتى لو تسابقت كتابتان تبقيان سليمتين.
++    """
+     global _last_refresh_ts
+-    async with _refresh_lock:
+-        if not force and (time.time() - _last_refresh_ts) < _REFRESH_INTERVAL_S:
+-            return -1  # حديث بما يكفي
+-        rows = await fetch_exchange_info(quote_asset)
+-        # جلب التسعير الآخر أيضاً حتى يكتمل السجل (USDT + USDC معاً)
+-        if quote_asset.upper() == "USDT":
+-            rows += await fetch_exchange_info("USDC")
+-        elif quote_asset.upper() == "USDC":
+-            rows += await fetch_exchange_info("USDT")
+-        if not rows:
+-            logger.warning("market_catalog: exchangeInfo فارغ — يبقى السجل كما هو")
+-            return 0
+-        maker = r70_session_maker()
+-        async with maker() as session:
++    # تخطٍّ سريع داخل العملية (بلا شبكة ولا قاعدة)
++    if not force and (time.time() - _last_refresh_ts) < _REFRESH_INTERVAL_S:
++        return -1
++    maker = r70_session_maker()
++    async with maker() as session:
++        dialect_name = ""
++        try:
++            dialect_name = session.get_bind().dialect.name
++        except Exception:  # noqa: BLE001
++            dialect_name = "sqlite"
++        async with catalog_write_lock(session):
++            # حداثة عبر العمليات: عامل آخر حدّث السجل للتو → تخطٍّ كامل (وفّرنا نداء الشبكة)
++            if not force and await _catalog_is_fresh(session):
++                _last_refresh_ts = time.time()
++                logger.info("↷ market_symbols: حديث بما يكفي (حدّثه عامل آخر) — تخطٍّ")
++                return -2
++            rows = await fetch_exchange_info(quote_asset)
++            # جلب التسعير الآخر أيضاً حتى يكتمل السجل (USDT + USDC معاً)
++            if quote_asset.upper() == "USDT":
++                rows += await fetch_exchange_info("USDC")
++            elif quote_asset.upper() == "USDC":
++                rows += await fetch_exchange_info("USDT")
++            if not rows:
++                logger.warning("market_catalog: exchangeInfo فارغ — يبقى السجل كما هو")
++                return 0
++            now = _utcnow()
+             for r in rows:
+                 onboard_ms = r["onboard_ms"]
+                 onboard_date = (
+                     datetime.fromtimestamp(onboard_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+                     if onboard_ms else None
+                 )
+-                existing = await session.get(MarketSymbol, r["symbol"])
+-                if existing is None:
+-                    session.add(
+-                        MarketSymbol(
+-                            symbol=r["symbol"], base=r["base"], quote=r["quote"],
+-                            status=r["status"], onboard_date=onboard_date,
+-                            onboard_ms=onboard_ms or None,
+-                            is_trading=1 if r["status"] == "TRADING" else 0,
+-                        )
+-                    )
+-                else:
+-                    existing.status = r["status"]
+-                    existing.onboard_date = onboard_date
+-                    existing.onboard_ms = onboard_ms or None
+-                    existing.is_trading = 1 if r["status"] == "TRADING" else 0
+-                    existing.updated_at = _utcnow()
++                values = {
++                    "symbol": r["symbol"],
++                    "base": r["base"],
++                    "quote": r["quote"],
++                    "status": r["status"],
++                    "onboard_date": onboard_date,
++                    "onboard_ms": onboard_ms or None,
++                    "is_trading": 1 if r["status"] == "TRADING" else 0,
++                    "updated_at": now,
++                }
++                await session.execute(_upsert_symbol_stmt(dialect_name, values))
+             await session.commit()
+-        _last_refresh_ts = time.time()
+-        logger.info("✅ market_symbols: حُدّث السجل (%d زوجاً)", len(rows))
+-        return len(rows)
++    _last_refresh_ts = time.time()
++    logger.info("✅ market_symbols: حُدّث السجل (%d زوجاً)", len(rows))
++    return len(rows)
+ 
+ 
+ async def get_market_preview(

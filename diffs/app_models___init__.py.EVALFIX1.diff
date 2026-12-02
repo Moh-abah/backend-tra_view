@@ -1,0 +1,20 @@
+--- /home/z/my-project/download/backend-new/extracted/app/models/__init__.py	2026-11-26 19:59:28.000000000 +0000
++++ package/app/models/__init__.py	2026-11-26 17:28:55.199456621 +0000
+@@ -14,6 +14,7 @@
+ from app.models.eval_models import (  # noqa: E402
+     EvalResult,
+     EvalRun,
++    EvalRunHeartbeat,
+     StrategyBinding,
+     StrategyBindingCoin,
+ )
+@@ -45,7 +46,8 @@
+ )
+ 
+ __all__ += [
+-    "EvalRun", "EvalResult", "StrategyBinding", "StrategyBindingCoin",
++    "EvalRun", "EvalResult", "EvalRunHeartbeat",
++    "StrategyBinding", "StrategyBindingCoin",
+     "RadarBlacklist", "RadarBlacklistAudit", "RadarSettings", "RadarCoinState",
+     "RadarHotLog", "RadarSignal", "RadarShadowLog",
+     "MarketSymbol", "Candle", "StoreResyncLog", "StoreStitchRejected",

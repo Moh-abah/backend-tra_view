@@ -1,0 +1,39 @@
+--- a/app/models/radar_models.py
++++ b/app/models/radar_models.py
+@@ -1,6 +1,7 @@
+ # app/models/radar_models.py
+ """✅ R70 §5.2 — جداول عالم الماسح (radar_* — معزولة تماماً عن عالم التقييم)."""
+ from datetime import datetime, timezone
++from typing import Optional
+ 
+ from sqlalchemy import (
+     JSON,
+@@ -170,6 +171,28 @@
+     payload = Column(JSON, nullable=True)
+ 
+ 
++def extract_signal_code(payload) -> Optional[str]:
++    """R75 — كود مصفوفة الإشارة (s1/s2/s3/…) من حِمل RadarSignal إن وُجد.
++
++    المصدر الأول: payload["signal"]["label"] (ناتج محرك الاستراتيجية
++    الحي — "S1"/"S2"/"S3"…) ثم مفاتيح بديلة أوسع. يعاد بصيغة صغيرة
++    ("s1") أو None إذا لا كود — الفرونت يعرض الكود الحقيقي متى توفر.
++    """
++    if not isinstance(payload, dict):
++        return None
++    candidates = []
++    sig = payload.get("signal")
++    if isinstance(sig, dict):
++        candidates += [sig.get("label"), sig.get("code"), sig.get("matrix_code")]
++    candidates += [payload.get("signal_code"), payload.get("matrix_code")]
++    for c in candidates:
++        if isinstance(c, str):
++            cc = c.strip().lower()
++            if 2 <= len(cc) <= 4 and cc[:1] == "s" and cc[1:].isdigit():
++                return cc
++    return None
++
++
+ class RadarCandleCache(Base):
+     """✅ R70FIX2 — كاش شموع الماسح الخاص (معزول عن متجر الإنتاج — C7/C9).
+ 

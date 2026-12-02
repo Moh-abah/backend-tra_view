@@ -1,0 +1,15 @@
+{
+ "entries": 216,
+ "exits": 216,
+ "phantom_entries": 0,
+ "real_entries": 216,
+ "phantom_with_same_candle_exit": 0,
+ "linked_entry_exit": 216,
+ "unlinked_exits": 0,
+ "total_trades": 216,
+ "winning": 49,
+ "losing": 167,
+ "final_capital": 222.680028,
+ "total_pnl": -77.319972,
+ "total_pnl_percent": -25.773324
+}

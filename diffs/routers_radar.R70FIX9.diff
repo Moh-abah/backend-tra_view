@@ -1,0 +1,50 @@
+--- a/app/routers/radar.py
++++ b/app/routers/radar.py
+@@ -6,6 +6,7 @@
+ """
+ from __future__ import annotations
+ 
++import time
+ from datetime import datetime, timezone
+ from typing import Any, Dict, List, Optional
+ 
+@@ -30,6 +31,7 @@
+ )
+ from app.services import blacklist_service
+ from app.services.r70_db import r70_session_maker
++from app.services.signal_freshness import signal_is_fresh
+ from app.schemas.radar_dto import (
+     BlacklistAddRequest,
+     BlacklistImportRequest,
+@@ -538,8 +540,15 @@
+ 
+ 
+ def _live_signal_row(r: RadarSignal, now: datetime) -> Dict:
++    # ✅ R70FIX9 — العمر من شمعة الإشارة نفسها (لا من لحظة الاكتشاف):
++    # كانت PDDBUSDT تظهر «العمر 81 د» بينما عمر شمعتها الحقيقي 8.6 يوم.
++    # يُضاف: عمر الاكتشاف صريحاً + عمر الشموع + علم التقادم — الماسح
++    # يُبطِل المتقادمة من المصدر كل 10 ثوان فتسقط من الحي تلقائياً.
++    fresh, sig_age = signal_is_fresh(r.signal_candle_time, r.timeframe)
++    now_ms = int(time.time() * 1000)
++    candle_min = max(0, (now_ms - int(r.signal_candle_time or now_ms)) // 60000)
+     first = r.first_seen_at if r.first_seen_at else now
+-    age = int((now - first).total_seconds() // 60) if first else 0
++    disc_min = int((now - first).total_seconds() // 60) if first else 0
+     return {
+         # ✅ R78-CHART (المهمة 2) — signal_id في صف البث الحي أيضاً (عقد
+         # الواجهة للربط مع X18 — كان في التاريخ والعلامات فقط)
+@@ -548,7 +557,13 @@
+         "type": r.type, "price": r.price, "state": r.state,
+         "signal_candle_time": int(r.signal_candle_time),
+         "discovered_at": _iso(r.first_seen_at),
+-        "age_minutes": max(0, age),
++        "age_minutes": candle_min,
++        "candle_age_minutes": candle_min,
++        "candle_age": sig_age,
++        "discovery_age_minutes": max(0, disc_min),
++        "stale": not fresh,
++        "stale_rule": "شمعة الإشارة + الشمعة التالية فقط (تأخر شمعتين = "
++                      "إبطال — R70FIX9)",
+         "payload": r.payload or {},
+     }
+ 

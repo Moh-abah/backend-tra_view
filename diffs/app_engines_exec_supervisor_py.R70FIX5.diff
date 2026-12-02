@@ -1,0 +1,167 @@
+--- R70FIX4-PACKAGE/app/engines/exec_supervisor.py	2026-11-26 11:44:40.000000000 +0000
++++ R70FIX5-PACKAGE/app/engines/exec_supervisor.py	2026-11-26 13:44:39.821180431 +0000
+@@ -38,6 +38,7 @@
+     notional_valid,
+     qty_min_valid,
+     refresh_symbol_filters,
++    round_price_to_tick,
+     round_qty_to_step,
+ )
+ from app.models.exec_models import (
+@@ -82,17 +83,29 @@
+ # ---------------------------------------------------------------------------
+ async def risk_gate(order: Dict[str, Any], account: TradingAccount,
+                     settings: ExecSettings) -> Dict[str, Any]:
+-    """فحص كل البوابات — تعيد {passed, checks: [{gate, passed, limit, actual, reason}]}."""
++    """فحص كل البوابات — تعيد {passed, checks: [{gate, passed, limit, actual, reason}]}.
++
++    R70FIX5 — وضع الإغلاق (order["closing"]=True): الأوامر **المخفِّضة للمخاطر**
++    (بيع لإغلاق مركز/أصل) تُفرض عليها بوابات سلامة التنفيذ فقط (حالة الحساب ·
++    سياسة الرمز · فلاتر LOT_SIZE/NOTIONAL) وتُعفى من بوابات **زيادة** المخاطر
++    (مفتاح الإيقاف · سقف المبلغ · سقف المراكز · حد الخسارة · مضاد التكرار) —
++    حجب زر الخروج وقت الطوارئ يضاعف الخسارة (رأي مالي راسخ في عقود R70).
++    """
+     checks: List[Dict[str, Any]] = []
++    closing = bool(order.get("closing"))
+ 
+     def add(gate: str, passed: bool, limit=None, actual=None, reason: str = ""):
+         checks.append({"gate": gate, "passed": bool(passed), "limit": limit,
+                        "actual": actual, "reason": reason})
+ 
+-    # 1) مفتاح الإيقاف (C17)
+-    add("kill_switch", not settings.kill_switch_active,
+-        reason="مفتاح الإيقاف نشط — كل جديد مجمَّد" if settings.kill_switch_active else "")
+-    # 2) حالة الحساب
++    # 1) مفتاح الإيقاف (C17) — معفي عنه أمر الإغلاق (مخفِّض للمخاطر)
++    if closing:
++        add("kill_switch", True,
++            reason="وضع الإغلاق — مسموح تحت مفتاح الإيقاف (تخفيض مخاطر)")
++    else:
++        add("kill_switch", not settings.kill_switch_active,
++            reason="مفتاح الإيقاف نشط — كل جديد مجمَّد" if settings.kill_switch_active else "")
++    # 2) حالة الحساب — تُفرض دائماً (سلامة التنفيذ)
+     add("account_status", account.status == "enabled",
+         reason=f"الحساب {account.status} — لن يُنفَّذ عليه"
+         if account.status != "enabled" else "")
+@@ -102,48 +115,61 @@
+     sym_ok = (not allow or order["symbol"] in allow) and order["symbol"] not in block
+     add("symbol_policy", sym_ok,
+         reason="الرمز خارج سياسة الحساب" if not sym_ok else "")
+-    # 4) سقف المبلغ للأمر الواحد
++    # 4) سقف المبلغ للأمر الواحد — معفي عنه أمر الإغلاق
+     q = float(order.get("quote_amount") or 0.0)
+-    add("max_quote_per_order", q <= float(settings.max_quote_per_order),
+-        limit=float(settings.max_quote_per_order), actual=q,
+-        reason="المبلغ فوق السقف" if q > float(settings.max_quote_per_order) else "")
+-    # 5) سقف المراكز المفتوحة
+-    maker = r70_session_maker()
+-    async with maker() as session:
+-        open_positions = (await session.execute(
+-            select(func.count(ExecPosition.id)).where(
+-                ExecPosition.account_id == int(account.id),
+-                ExecPosition.status == "open",
+-            )
+-        )).scalar() or 0
+-    add("max_open_positions", open_positions < int(settings.max_open_positions),
+-        limit=int(settings.max_open_positions), actual=int(open_positions),
+-        reason="المراكز المفتوحة على السقف"
+-        if open_positions >= int(settings.max_open_positions) else "")
+-    # 6) حد الخسارة اليومي (نسبة من رأس المال)
+-    daily_loss_ok = True
+-    daily_loss_value = 0.0
+-    maker = r70_session_maker()
+-    async with maker() as session:
+-        today_start = datetime.now(timezone.utc).replace(
+-            hour=0, minute=0, second=0, microsecond=0, tzinfo=None
+-        )
+-        today_pnl = (await session.execute(
+-            select(func.coalesce(func.sum(ExecPosition.realized_pnl), 0.0)).where(
+-                ExecPosition.account_id == int(account.id),
+-                ExecPosition.closed_at >= today_start,
++    if closing:
++        add("max_quote_per_order", True,
++            reason="وضع الإغلاق — لا سقف مبلغ على تصريف موجود")
++    else:
++        add("max_quote_per_order", q <= float(settings.max_quote_per_order),
++            limit=float(settings.max_quote_per_order), actual=q,
++            reason="المبلغ فوق السقف" if q > float(settings.max_quote_per_order) else "")
++    # 5) سقف المراكز المفتوحة — معفي عنه أمر الإغلاق (البيع يخفض المراكز لا يزيدها)
++    if closing:
++        add("max_open_positions", True,
++            reason="وضع الإغلاق — تصريف موجود لا يفتح مركزاً")
++    else:
++        maker = r70_session_maker()
++        async with maker() as session:
++            open_positions = (await session.execute(
++                select(func.count(ExecPosition.id)).where(
++                    ExecPosition.account_id == int(account.id),
++                    ExecPosition.status == "open",
++                )
++            )).scalar() or 0
++        add("max_open_positions", open_positions < int(settings.max_open_positions),
++            limit=int(settings.max_open_positions), actual=int(open_positions),
++            reason="المراكز المفتوحة على السقف"
++            if open_positions >= int(settings.max_open_positions) else "")
++    # 6) حد الخسارة اليومي (نسبة من رأس المال) — معفي عنه أمر الإغلاق
++    if closing:
++        add("daily_loss_limit", True,
++            reason="وضع الإغلاق — لا حد خسارة على تخفيض تعرض قائم")
++    else:
++        daily_loss_ok = True
++        daily_loss_value = 0.0
++        maker = r70_session_maker()
++        async with maker() as session:
++            today_start = datetime.now(timezone.utc).replace(
++                hour=0, minute=0, second=0, microsecond=0, tzinfo=None
+             )
+-        )).scalar() or 0.0
+-    snapshot = account.balance_snapshot or {}
+-    capital = float(snapshot.get("quote_free") or snapshot.get("capital")
+-                    or float("inf"))
+-    if today_pnl < 0 and capital not in (float("inf"),):
+-        daily_loss_value = abs(today_pnl) / max(capital, 1e-9) * 100.0
+-        daily_loss_ok = daily_loss_value < float(settings.daily_loss_limit_pct)
+-    add("daily_loss_limit", daily_loss_ok,
+-        limit=float(settings.daily_loss_limit_pct), actual=round(daily_loss_value, 4),
+-        reason="تجاوز حد الخسارة اليومي" if not daily_loss_ok else "")
+-    # 7) حماية التكرار (إشارة واحدة = تنفيذ واحد لكل حساب — UNIQUE)
++            today_pnl = (await session.execute(
++                select(func.coalesce(func.sum(ExecPosition.realized_pnl), 0.0)).where(
++                    ExecPosition.account_id == int(account.id),
++                    ExecPosition.closed_at >= today_start,
++                )
++            )).scalar() or 0.0
++        snapshot = account.balance_snapshot or {}
++        capital = float(snapshot.get("quote_free") or snapshot.get("capital")
++                        or float("inf"))
++        if today_pnl < 0 and capital not in (float("inf"),):
++            daily_loss_value = abs(today_pnl) / max(capital, 1e-9) * 100.0
++            daily_loss_ok = daily_loss_value < float(settings.daily_loss_limit_pct)
++        add("daily_loss_limit", daily_loss_ok,
++            limit=float(settings.daily_loss_limit_pct), actual=round(daily_loss_value, 4),
++            reason="تجاوز حد الخسارة اليومي" if not daily_loss_ok else "")
++    # 7) حماية التكرار (إشارة واحدة = تنفيذ واحد لكل حساب — UNIQUE) —
++    #    أوامر الإغلاق ليست مصدرها إشارة أصلاً فالبوابة لا تنطبق عليها
+     if order.get("source") == "signal" and order.get("signal_id"):
+         maker = r70_session_maker()
+         async with maker() as session:
+@@ -529,6 +555,10 @@
+         filters = get_symbol_filters(order_spec["symbol"],
+                                      getattr(account, "mode", "live"))
+         price = order_spec.get("price")
++        # R70FIX5 — سعر LIMIT على شبكة tickSize (PRICE_FILTER): بايننس يرفض
++        # أي سعر خارج الشبكة برمز -1013 — نقرب دائماً قبل الإيداع
++        if price is not None and order_spec.get("type") == "LIMIT" and filters:
++            price = round_price_to_tick(float(price), filters.get("price_filter"))
+         quote_amount = float(order_spec["quote_amount"])
+         qty = order_spec.get("quantity")
+         if qty is None:
+@@ -568,6 +598,8 @@
+             "quote_amount": quote_amount, "quantity": qty,
+             "source": order_spec.get("source", "manual"),
+             "signal_id": order_spec.get("signal_id"),
++            # R70FIX5 — وضع الإغلاق: تخفيض مخاطر (يُعفي من بوابات زيادة المخاطرة)
++            "closing": bool(order_spec.get("closing")),
+         }
+         gate = await risk_gate(gate_payload, account, settings)
+         maker = r70_session_maker()

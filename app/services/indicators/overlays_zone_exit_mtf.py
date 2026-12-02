@@ -71,10 +71,25 @@ __all__ = [
     # ✅ SPLIT-ZZ1 — انعكاس هيكل الزقزاق على فريم الشارت نفسه (نفس الآلة)
     "compute_zone_exit_same",
     "SPLIT_ZZ_SPEC",
+    # ✅ ZZ5-PEAK-EXIT1 — قاطع القمة على فريم مستقل (إغلاق شمعة تحت قمة
+    # آخر زقزاق ⇒ خروج وبيع) — طلب صاحب القرار.
+    "compute_peak_break_exit",
+    "PEAK_BREAK_SPEC",
+    # ✅ ZZ5-PREPEAK-EXIT1 — قاطع القمة قبل الأخيرة (إغلاق شمعة تحت قمة
+    # زقزاق قبل الأخير ⇒ خروج وبيع) — طلب صاحب القرار (جولة FIX11).
+    "PEAK_PREV_BREAK_SPEC",
 ]
 
 ZONE_EXIT_TF_SPEC = "ZONE-EXIT-TF1-choch-exit-timeframe"
 SPLIT_ZZ_SPEC = "SPLIT-ZZ1-structure-split-exit"
+# ✅ ZZ5-PEAK-EXIT1 — قاطع القمة: إغلاق شمعة الفريم المستقل تحت قمة آخر
+# زقزاق (فريم مستقل + طول مستقل) ⇒ علم حدث مسقوط سببياً على شموع الشارت.
+PEAK_BREAK_SPEC = "ZZ5-PEAK-EXIT1-ltf-peak-break"
+# ✅ ZZ5-PREPEAK-EXIT1 — قاطع القمة قبل الأخيرة: إغلاق شمعة الفريم المستقل
+# تحت قيمة قمة زقزاق قبل الأخير (use_prev=true) ⇒ علم حدث مسقوط سببياً
+# على شموع الشارت — جولة FIX11 (طلب صاحب القرار: «زقزاق قبل الاخير
+# وليس الاخير»).
+PEAK_PREV_BREAK_SPEC = "ZZ5-PREPEAK-EXIT1-ltf-prepeak-break"
 
 # ✅ ZONE-EXIT-LTF1 — سياق بيانات الفريم الأدق الحقيقية (طلب صاحب القرار:
 # «نجرب نفعل الخروج ع فريم 5 دقائق» — الشارت 15m). فريم أدق لا يمكن
@@ -522,5 +537,381 @@ def compute_zone_exit_mtf(
         "zone_enter": z_enter_base,
         "zone_on": zone_on_base,
         "events": mapped_events,
+        "meta": meta,
+    }
+
+
+# =============================================================================
+# ✅ ZZ5-PEAK-EXIT1 — قاطع القمة على فريم مستقل (طلب صاحب القرار الحرفي)
+# =============================================================================
+# «اذا اغلقت الشمعه تحت قمه اخر زقزاق 5 دقائق (لينث 100) يتم الخروج
+#  والبيع للصفقه».
+#
+# الفرق الجوهري عن ZONE-EXIT-TF1/LTF1: ذاك يقيس انعكاس البنية (CHoCH —
+# محوران LH+LL مؤكدان معاً) وهذا يقيس كسر مستوى سعري مباشر: إغلاق شمعة
+# الفريم المستقل تحت قيمة قمة آخر زقزاق المؤكدة.
+#
+# البنية (نفس أنماط ZONE-EXIT-LTF1 المثبتة — بلا أي استشراف):
+#   1) شموع الفريم المستقل: أدق من فريم الشارت («5m» والشارت 15m) ⇒
+#      شموع حقيقية من السياق الذي يسجّله محرك الباك-تست من طبقة البيانات
+#      (set_zone_exit_ltf_context). أعلى من الشارت ⇒ تُبنى من شموع الشارت
+#      (نفس نواة رصة EMA). غياب السياق ⇒ التقييد الدفاعي لفريم الشارت.
+#   2) زقزاق ترندي بطول length على شموع الفريم المستقل ⇒ محاور مؤكدة
+#      (قمة عند شمعة تأكيدها confirmed_at_bar — بلا repaint).
+#   3) القيمة المرجعية لكل شمعة مستقلة: قمة آخر زقزاق المؤكدة قبلها
+#      صراحةً (محور قمة أكّدته شمعة سابقة — عند شمعة التأكيد نفسها تبقى
+#      القيمة القديمة: نفس دلالات عمود ind_zz_prev_pivot_historic
+#      «القمة المؤكدة السابقة تبقى حتى القمة التالية» على فريم الشارت).
+#   4) الحدث: شمعة الفريم المستقل تُغلق تحت قيمتها المرجعية ⇒ علم عند
+#      الشمعة نفسها (شرط حالة: «أي إغلاق تحت القمة» — لا يُشترط عبور
+#      حديث؛ ما دام الإغلاق تحت القمة المرجعية يتحقق الخروج).
+#   5) الإسقاط السببي على شموع القاعدة: حدث الشمعة j يُعلم عند closes[j]
+#      = t[j]+step ⇒ أول شمعة شارت إغلاقها ≥ closes[j] تحمل العلم مرة
+#      واحدة (نفس إسقاط أحداث zone_exit بت-بت — الشريط النامي لا يُرى).
+#
+# العقد (أعمدة جديدة — لا تداخل مع أي عقد قائم):
+#   zzfetqe_peak_break_exit : علم حدث كسر القمة مسقوطاً سببياً على شموع
+#                              الشارت — الباب الذي تقرأه قاعدة الخروج
+#                              (يُفعَّل من الحمولة بقاعدة signal_exit بلا
+#                              only_losing_positions ⇒ تغلق كل الصفقات).
+#   zzfetqe_lzz_peak        : قيمة قمة آخر زقزاق as-of إغلاق كل شمعة شارت
+#                              (آخر قمة أكّدها شمعة مستقلة أُغلقت عند
+#                              لحظة ≤ إغلاق شمعة الشارت) — شفافية/رسم/A-B.
+#
+# التعطيل الآمن: peak_exit_resolution فارغة/«none»/«base»/«chart» ⇒
+# الدالة ترجع None ولا يتغير أي عمود بت-بت (السلوك التاريخي).
+#
+# ✅ FIX11 — ZZ5-PREPEAK-EXIT1 (المُحسَّن): نفس الآلة نفسها بمعامل
+# use_prev=true يُبدّل المرجع من «قمة آخر زقزاق» إلى «قمة الزقزاق قبل
+# الأخير» (طلب صاحب القرار الحرفي بعد جولة FIX10: «نقصد برسالتنا
+# السابقه زقزاق قبل الاخير وليس الاخير»). المخرجات الجديدة (إضافات صرفة
+# فوق عقد FIX10 — لا تداخل):
+#   peak_break_prev : علم حدث كسر القمة قبل الأخيرة (المرجع prev_top —
+#                       القمة الأقدم درجةً) مسقوطاً سببياً على شموع الشارت
+#   lzz_prev_peak   : قيمة قمة الزقزاق قبل الأخير as-of إغلاق كل شمعة شارت
+#   events_prev     : أحداث كسر القمة قبل الأخيرة بمواقعها وقيمها
+#
+# دلالات «قبل الأخير»: عند تأكيد قمة جديدة P تصبح القيمة المرجعية = آخر
+# قمة قبلها مباشرة (سلفها في التأكيد). بلا قمتين مؤكدتين بعد ⇒ مرجع
+# None ⇒ لا حدث (القاعدة بلا مستوى تقيسه بعد — أمان تام). عند use_prev=
+# false (الافتراضي) تُحسب المخرجات الجديدة داخل الآلة لكن لا تُصدَّر إلى
+# الإطار إلا عند طلبها — عقد FIX10 بت-بت حرفياً.
+# =============================================================================
+
+def compute_peak_break_exit(
+    candles: Any,
+    resolution: Any,
+    length: int,
+    reverse: bool = False,
+    levels: Optional[Any] = None,
+    extend_right: bool = True,
+    extend_leg_to_live: bool = True,
+    mode: str = "luxalgo",
+    depth: int = 12,
+    deviation: float = 20.0,
+    backstep: int = 3,
+    launch_touch_ticks: float = 1.0,
+    use_prev: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """✅ ZZ5-PEAK-EXIT1 — قاطع القمة: إغلاق شمعة الفريم المستقل تحت قمة
+    آخر زقزاق (فريم مستقل + طول مستقل) ⇒ علم حدث مسقوط سببياً.
+
+    ✅ FIX11 — ZZ5-PREPEAK-EXIT1: use_prev=true يُبدّل المرجع إلى قمة
+    الزقزاق قبل الأخير (القمة الأقدم درجةً — سلف آخر قمة في التأكيد):
+    إغلاق شمعة الفريم المستقل تحت تلك القيمة ⇒ علم حدث مسقوط سببياً.
+
+    يرجع قاموساً بأطوال شموع القاعدة:
+      peak_break      : أعلام حدث كسر القمة (آخر قمة) على شموع القاعدة
+      peak_break_prev : أعلام حدث كسر القمة قبل الأخيرة (FIX11)
+      lzz_peak        : قيمة القمة المرجعية as-of كل شمعة قاعدة (شفافية)
+      lzz_prev_peak   : قيمة القمة قبل الأخيرة as-of كل شمعة قاعدة (FIX11)
+      events / events_prev : أحداث الكسر بمواقعها (htf/base/الأزمنة/القيم)
+      meta            : {resolution, length, use_prev, htf_bars, htf_step_ms,
+                          base_step_ms, clamped, ltf_real_context, counts...}
+
+    يرجع None عند: التعطيل (resolution معطلة) أو بلا شموع أو فشل دفاعي
+    (السلوك التاريخي يسود — لا كسر أبداً).
+    """
+    res_raw = norm_zone_exit_resolution(resolution)
+    if res_raw is None:
+        return None
+
+    try:
+        t, o, h, l, c = _norm_candles_arrays(candles)
+    except Exception:
+        logger.exception("PEAK-BREAK-EXIT: فشل تطبيع الشموع — تعطيل قاطع القمة")
+        return None
+    N = int(t.size)
+    if N == 0:
+        return None
+
+    # خطوة شمعة القاعدة (نفس عقد MTFEMA1 — متين أمام فجوات البيانات)
+    if N > 1:
+        diffs = np.diff(t)
+        pos = diffs[diffs > 0]
+        base_step = int(pos.min()) if pos.size else 60_000
+    else:
+        base_step = 60_000
+
+    res_info = _parse_resolution(res_raw)
+
+    # ✅ ZONE-EXIT-LTF1 نفسها: فريم أدق من الشارت ⇒ شموع حقيقية من السياق؛
+    # غياب السياق ⇒ التقييد الدفاعي التاريخي بت-بت (فريم الشارت نفسه).
+    htf_step = res_info.get("step_ms")
+    clamped = False
+    ltf_ctx: Optional[Any] = None
+    if res_info["kind"] == "fixed" and htf_step is not None and htf_step < base_step:
+        ltf_ctx = _ltf_context_for(res_info["label"])
+        if ltf_ctx is None:
+            logger.warning(
+                "PEAK-BREAK-EXIT: resolution '%s' (%d ms) أدنى من فريم الشارت "
+                "(%d ms) ولا سياق بيانات أدق مسجل (ZONE-EXIT-LTF1) — استُخدم "
+                "فريم الشارت نفسه", res_info["label"], htf_step, base_step)
+            htf_step = base_step
+            res_info = dict(res_info, step_ms=base_step)
+            clamped = True
+
+    # 1) شموع الفريم المستقل (أدق ⇒ حقيقية من السياق · أعلى ⇒ مبنية من الشارت)
+    if ltf_ctx is not None:
+        try:
+            lt, lo, lh, llo, lc = _norm_candles_arrays(ltf_ctx)
+        except Exception:
+            logger.exception("PEAK-BREAK-EXIT: فشل تطبيع شموع الفريم الأدق — "
+                             "تعطيل قاطع القمة (السلوك التاريخي)")
+            return None
+        M = int(lt.size)
+        if M == 0:
+            return None
+        if M > 1:
+            ld = np.diff(lt)
+            lp = ld[ld > 0]
+            ltf_step_real = int(lp.min()) if lp.size else int(htf_step)
+        else:
+            ltf_step_real = int(htf_step)
+        starts = lt
+        # وقت إغلاق كل شمعة أدق = بدايتها + خطوتها الاسمية (معلوم عند الإغلاق)
+        closes = lt + ltf_step_real
+        b_o, b_h, b_l, b_c = lo, lh, llo, lc
+    else:
+        try:
+            starts, closes, b_o, b_h, b_l, b_c = _build_htf_bars(t, o, h, l, c, res_info)
+        except Exception:
+            logger.exception("PEAK-BREAK-EXIT: فشل بناء شموع الفريم المستقل — "
+                             "تعطيل قاطع القمة")
+            return None
+        M = int(starts.size)
+        if M == 0:
+            return None
+
+    # 2) الزقزاق الترندي على شموع الفريم المستقل (المحاور هي المطلوبة فقط)
+    htf_candles = [
+        {
+            "time": int(starts[j]),
+            "open": float(b_o[j]),
+            "high": float(b_h[j]),
+            "low": float(b_l[j]),
+            "close": float(b_c[j]),
+        }
+        for j in range(M)
+    ]
+    try:
+        _len = int(length)
+    except (TypeError, ValueError):
+        _len = 100
+    if _len < 2:
+        _len = 2
+    try:
+        trendy = zigzag_fib_e2e_trendy(
+            htf_candles,
+            length=_len,
+            reverse=reverse,
+            levels=levels,
+            extend_right=extend_right,
+            extend_leg_to_live=extend_leg_to_live,
+            mode=mode,
+            depth=depth,
+            deviation=deviation,
+            backstep=backstep,
+            launch_touch_ticks=launch_touch_ticks,
+        )
+    except Exception:
+        logger.exception("PEAK-BREAK-EXIT: فشل محرك الزقزاق على الفريم "
+                         "المستقل — تعطيل قاطع القمة")
+        return None
+    pivots = trendy.get("pivots") or []
+    # ترتيب دفاعي حسب شمعة التأكيد (المحرك يرجعها مرتبة أصلاً)
+    try:
+        pivots_sorted = sorted(
+            pivots, key=lambda p: int(p.get("confirmed_at_bar") or 0))
+    except Exception:
+        pivots_sorted = list(pivots)
+
+    # 3) القيمة المرجعية لكل شمعة مستقلة: قمة آخر زقزاق المؤكدة قبلها صراحةً
+    #    (المحور الذي يؤكد عند هذه الشمعة يصبح مرجعاً من الشمعة التالية —
+    #    نفس دلالات ind_zz_prev_pivot_high: عند شمعة التأكيد تبقى القيمة
+    #    القديمة، بلا أي استشراف).
+    #    ✅ FIX11 — نفس الآلة تُتبع أيضاً «قمة الزقزاق قبل الأخير» (prev_top):
+    #    عند تأكيد قمة جديدة تصبح قيمة «قبل الأخير» = آخر قمة قبلها مباشرة
+    #    (سلفها في التأكيد). عند شمعة التأكيد نفسها يبقى المرجعان (آخر/قبل
+    #    الأخير) القيمتين القديمتين — بلا أي استشراف.
+    peak_ref: List[Optional[float]] = [None] * M
+    peak_ref_prev: List[Optional[float]] = [None] * M
+    cur_top: Optional[float] = None
+    prev_top: Optional[float] = None
+    pi = 0
+    n_tops = 0
+    for j in range(M):
+        peak_ref[j] = cur_top
+        peak_ref_prev[j] = prev_top
+        while pi < len(pivots_sorted) and int(pivots_sorted[pi].get("confirmed_at_bar") or 0) <= j:
+            pv = pivots_sorted[pi]
+            pi += 1
+            kind = str(pv.get("kind") or "")
+            price = clean_float(pv.get("price"))
+            if kind in ("top", "high") and price is not None:
+                # آخر قمة تُسحب للأمام لتصبح «قبل الأخير» عند القمة الجديدة
+                prev_top = cur_top
+                cur_top = price
+                n_tops += 1
+
+    # 4) حدث كسر القمة: إغلاق شمعة الفريم المستقل تحت قيمتها المرجعية
+    pb: List[float] = [0.0] * M
+    n_breaks = 0
+    for j in range(M):
+        ref = peak_ref[j]
+        if ref is not None and float(b_c[j]) < float(ref):
+            pb[j] = 1.0
+            n_breaks += 1
+
+    # ✅ FIX11 — 4ب) حدث كسر القمة قبل الأخيرة (use_prev=true): إغلاق شمعة
+    #    الفريم المستقل تحت قيمة «قمة الزقزاق قبل الأخير». بلا قمتين
+    #    مؤكدتين بعد (مرجع None) لا يقع حدث — القاعدة بلا مستوى تقيسه.
+    pb_prev: List[float] = [0.0] * M
+    n_breaks_prev = 0
+    for j in range(M):
+        ref_p = peak_ref_prev[j]
+        if ref_p is not None and float(b_c[j]) < float(ref_p):
+            pb_prev[j] = 1.0
+            n_breaks_prev += 1
+
+    # 5) الإسقاط السببي على شموع القاعدة — نفس إسقاط أحداث zone_exit بت-بت
+    peak_break_base: List[float] = [0.0] * N
+    mapped_events: List[Dict[str, Any]] = []
+    for j in range(M):
+        if pb[j]:
+            i0 = int(np.searchsorted(t, closes[j] - base_step, side="left"))
+            if i0 >= N:
+                # الشمعة المستقلة لم تُغلق بعد ضمن نافذة البيانات (الشريط
+                # النامي الأخير) — الحدث لم يقع بعد: لا يُرى. (سببية كاملة.)
+                continue
+            peak_break_base[i0] = 1.0
+            mapped_events.append({
+                "kind": "peak_break",
+                "htf_bar": int(j),
+                "htf_close_time": int(closes[j]),
+                "base_bar": int(i0),
+                "base_time": int(t[i0]),
+                "ltf_close": float(b_c[j]),
+                "peak_ref": clean_float(peak_ref[j]),
+            })
+
+    # ✅ FIX11 — 5ب) الإسقاط السببي لأحداث كسر القمة قبل الأخيرة (نفس
+    #     الإسقاط بت-بت: حدث الشمعة j يُعلّم أول شمعة شارت إغلاقها ≥
+    #     إغلاقها — الشريط النامي لا يُرى).
+    peak_break_prev_base: List[float] = [0.0] * N
+    mapped_events_prev: List[Dict[str, Any]] = []
+    for j in range(M):
+        if pb_prev[j]:
+            i0 = int(np.searchsorted(t, closes[j] - base_step, side="left"))
+            if i0 >= N:
+                continue
+            peak_break_prev_base[i0] = 1.0
+            mapped_events_prev.append({
+                "kind": "peak_break_prev",
+                "htf_bar": int(j),
+                "htf_close_time": int(closes[j]),
+                "base_bar": int(i0),
+                "base_time": int(t[i0]),
+                "ltf_close": float(b_c[j]),
+                "peak_ref_prev": clean_float(peak_ref_prev[j]),
+            })
+
+    # 6) قيمة القمة as-of إغلاق كل شمعة شارت (شفافية/رسم): آخر قمة أكّدتها
+    #    شمعة مستقلة أُغلقت عند لحظة ≤ إغلاق شمعة الشارت (كلاهما يُعرف عند
+    #    الإغلاق نفسه — سببية كاملة، شاملةً شمعة التأكيد عند توافق اللحظة).
+    peak_incl: List[Optional[float]] = [None] * M
+    peak_incl_prev: List[Optional[float]] = [None] * M
+    cur_incl: Optional[float] = None
+    cur_incl_prev: Optional[float] = None
+    qi = 0
+    for j in range(M):
+        while qi < len(pivots_sorted) and int(pivots_sorted[qi].get("confirmed_at_bar") or 0) <= j:
+            pv = pivots_sorted[qi]
+            qi += 1
+            if str(pv.get("kind") or "") in ("top", "high"):
+                p_ = clean_float(pv.get("price"))
+                if p_ is not None:
+                    # آخر قيمة مضمّنة تصبح «قبل الأخيرة» عند القمة الجديدة
+                    cur_incl_prev = cur_incl
+                    cur_incl = p_
+        peak_incl[j] = cur_incl
+        peak_incl_prev[j] = cur_incl_prev
+    cutoff = t + base_step
+    jlast = np.searchsorted(closes, cutoff, side="right") - 1
+    lzz_peak_base: List[Optional[float]] = [None] * N
+    lzz_prev_peak_base: List[Optional[float]] = [None] * N
+    for i in range(N):
+        jj = int(jlast[i])
+        if jj >= 0:
+            lzz_peak_base[i] = peak_incl[jj]
+            lzz_prev_peak_base[i] = peak_incl_prev[jj]
+
+    meta: Dict[str, Any] = {
+        "resolution": res_info["label"],
+        "htf_kind": res_info["kind"],
+        "length": int(_len),
+        "use_prev": bool(use_prev),
+        "htf_bars": M,
+        "htf_step_ms": int(htf_step) if htf_step is not None else None,
+        "base_step_ms": int(base_step),
+        "resolution_clamped_to_chart_tf": clamped,
+        "ltf_real_context": bool(ltf_ctx is not None),
+        "counts": {
+            "pivot_tops": n_tops,
+            "peak_break_bars": n_breaks,
+            "mapped_break_bars": int(sum(peak_break_base)),
+            "prev_peak_break_bars": n_breaks_prev,
+            "mapped_prev_break_bars": int(sum(peak_break_prev_base)),
+        },
+    }
+    if ltf_ctx is not None:
+        meta["rule"] = (
+            "قاطع القمة محسوب على شموع الفريم الأدق الحقيقية "
+            f"({res_info['label']} · {M:,} شمعة أدق من طبقة البيانات) — "
+            f"زقزاق length={int(_len)}: عند إغلاق أي شمعة أدق تحت قمة آخر "
+            "زقزاق المؤكدة قبلها يُرفَع علم الحدث ويُسقط سببياً على أول شمعة "
+            "شارت إغلاقها ≥ إغلاق تلك الشمعة الأدق. القيمة المرجعية عند شمعة "
+            "التأكيد تبقى القمة السابقة (نفس دلالات القمة المؤكدة السابقة على "
+            "فريم الشارت — بلا أي استشراف). الدخول والمنطقة المسموحة على فريم "
+            "الشارت بلا أي تغيير."
+        )
+    if ltf_ctx is not None:
+        meta["rule_prev"] = (
+            "FIX11 · قاطع القمة قبل الأخيرة (use_prev): نفس القاطع نفسه لكن "
+            f"المرجع «قمة الزقزاق قبل الأخير» — عند إغلاق أي شمعة أدق "
+            f"({res_info['label']}) تحت القمة الأقدم درجةً (سلف آخر قمة مؤكدة "
+            "في التأكيد) يُرفَع علم peak_break_prev ويُسقط سببياً على شموع "
+            "الشارت. بلا قمتين مؤكدتين بعد لا يوجد مستوى مرجعي ⇒ لا حدث. "
+            "لا استشراف: مرجع الشمعة = قمة قبل الأخير المؤكدة قبلها صراحةً."
+        )
+    return {
+        "spec": PEAK_BREAK_SPEC,
+        "spec_prev": PEAK_PREV_BREAK_SPEC,
+        "peak_break": peak_break_base,
+        "peak_break_prev": peak_break_prev_base,
+        "lzz_peak": lzz_peak_base,
+        "lzz_prev_peak": lzz_prev_peak_base,
+        "events": mapped_events,
+        "events_prev": mapped_events_prev,
         "meta": meta,
     }

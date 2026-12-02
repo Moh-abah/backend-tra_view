@@ -1,0 +1,132 @@
+--- a/app/engines/exec_supervisor.py
++++ b/app/engines/exec_supervisor.py
+@@ -16,6 +16,12 @@
+ 
+ التتبّع: نبضة كل 5 ثوانٍ للأوامر submitted/partially_filled بمعرّفنا
+ client_order_id حتى الحسم (idempotency — قاعدة عدم التكرار §12.5).
++
++✅ R70FIX9 — حارس قِدَم الإشارة (قرار المالك — نافذة الشمعة التالية فقط):
++  أمر مصدره إشارة لا يُنفَّذ إلا داخل شمعة الإشارة أو الشمعة التالية لها —
++  تأخر شمعتين فأكثر = إبطال نهائي (لا تنفيذ ولا نظرة ثانية). الدافع
++  الموثّق: الأمر #33 (PDDBUSDT) نفّذ إشارة عمر شمعتها 8.60 يوم بسعر
++  +4.85% فوق مستواها — انظر app/services/signal_freshness.py.
+ """
+ from __future__ import annotations
+ 
+@@ -25,7 +31,7 @@
+ import time
+ import uuid
+ from datetime import datetime, timezone
+-from typing import Any, Dict, List, Optional
++from typing import Any, Dict, List, Optional, Set
+ 
+ from sqlalchemy import func, select
+ 
+@@ -51,6 +57,10 @@
+ )
+ from app.security.keys import decrypt_pair, encrypt_pair, mask_key
+ from app.services.notifications_service import notify
++from app.services.signal_freshness import (
++    SIGNAL_MAX_CANDLE_LAG,
++    signal_is_fresh,
++)
+ from app.services.r70_db import r70_session_maker
+ 
+ logger = logging.getLogger(__name__)
+@@ -98,6 +108,25 @@
+         checks.append({"gate": gate, "passed": bool(passed), "limit": limit,
+                        "actual": actual, "reason": reason})
+ 
++    # 0) ✅ R70FIX9 — حارس قِدَم الإشارة: نافذة الشمعة التالية فقط.
++    #    أمر مصدره إشارة يُقيَّد بشمعة الإشارة نفسها (age=0) أو الشمعة
++    #    التالية لها (age=1) — تأخر شمعتين فأكثر = إبطال نهائي مهما كان
++    #    السعر أو الحساب (المصدر الوحيد للحمولة: signal_candle_time +
++    #    timeframe من اللقطة المجمّدة). فشل حساب العمر (بيانات ناقصة) =
++    #    غير صالحة أيضاً (أبواب مغلقة احتياطاً). أوامر الإغلاق ليست
++    #    مصدرها إشارة أصلاً فالبوابة لا تنطبق عليها.
++    if (not closing) and order.get("source") == "signal":
++        sp = order.get("signal_payload") or {}
++        fresh, sig_age = signal_is_fresh(sp.get("signal_candle_time"),
++                                        sp.get("timeframe"))
++        add("signal_freshness", fresh,
++            limit=SIGNAL_MAX_CANDLE_LAG, actual=sig_age,
++            reason=("الإشارة متقادمة — عمر شمعتها "
++                    f"{sig_age if sig_age is not None else '؟'} شمعة "
++                    f"(بفريم {sp.get('timeframe') or '؟'}): نافذة الشمعة "
++                    "التالية انقضت — إبطال نهائي لا تنفيذ (R70FIX9)")
++            if not fresh else "")
++
+     # 1) مفتاح الإيقاف (C17) — معفي عنه أمر الإغلاق (مخفِّض للمخاطر)
+     if closing:
+         add("kill_switch", True,
+@@ -261,6 +290,9 @@
+         self._clients: Dict[int, BinanceClient] = {}
+         self.last_binance_call: Optional[datetime] = None
+         self.last_binance_latency_ms: Optional[int] = None
++        # ✅ R70FIX9 — إشارات متقادمة مرفوضة من المنفّذ التلقائي (منع
++        # تكرار التدوين في exec_events كل نبضة 10 ثوان لذات الإشارة)
++        self._stale_rejected: Set[str] = set()
+ 
+     # ------------------------------------------------------------------
+     def start(self) -> bool:
+@@ -674,6 +706,9 @@
+             "quote_amount": quote_amount, "quantity": qty,
+             "source": order_spec.get("source", "manual"),
+             "signal_id": order_spec.get("signal_id"),
++            # ✅ R70FIX9 — اللقطة المجمّدة لبابة قِدَم الإشارة
++            # (signal_candle_time + timeframe — البابة signal_freshness)
++            "signal_payload": order_spec.get("signal_payload"),
+             "order_id": order_id,
+             # R70FIX5 — وضع الإغلاق: تخفيض مخاطر (يُعفي من بوابات زيادة المخاطرة)
+             "closing": bool(order_spec.get("closing")),
+@@ -925,6 +960,38 @@
+             sig_id = str(int(signal.id))
+             if sig_id in executed_signals:
+                 continue
++            # ✅ R70FIX9 — حارس قِدَم الإشارة قبل أي أمر (نافذة الشمعة
++            # التالية فقط): المتقادمة (تأخر شمعتين+) تُرفض برسّ مسجّل
++            # في exec_events ولا يُنشأ لها أمر أصلاً. الرفض يُدوَّن مرة
++            # واحدة لكل إشارة (طالما المحرك حي) — والمنفّذ لا يلمس
++            # radar_* كتابةً قط (C16): التدوين في exec_events وحده.
++            fresh, sig_age = signal_is_fresh(signal.signal_candle_time,
++                                            signal.timeframe)
++            if not fresh:
++                if sig_id not in self._stale_rejected:
++                    self._stale_rejected.add(sig_id)
++                    maker = r70_session_maker()
++                    async with maker() as session:
++                        await _event(session, "signal_stale_rejected",
++                                     signal_id=sig_id,
++                                     payload={
++                                         "symbol": signal.symbol,
++                                         "strategy": signal.strategy,
++                                         "timeframe": signal.timeframe,
++                                         "signal_candle_time": int(signal.signal_candle_time),
++                                         "candle_age": sig_age,
++                                         "max_lag": SIGNAL_MAX_CANDLE_LAG,
++                                         "rule": "نافذة الشمعة التالية فقط — "
++                                                 "تأخر شمعتين = إبطال نهائي",
++                                     },
++                                     result="rejected")
++                        await session.commit()
++                    logger.warning(
++                        "auto-exec: إشارة %s (%s) مرفوضة — عمر شمعتها %s شمعة "
++                        "(بفريم %s) والحد %d شمعة: لا تنفيذ ولا إعادة نظر",
++                        sig_id, signal.symbol, sig_age, signal.timeframe,
++                        SIGNAL_MAX_CANDLE_LAG)
++                continue
+             for account in accounts:
+                 allow = account.symbol_allowlist or []
+                 block = account.symbol_blocklist or []
+@@ -938,8 +1005,10 @@
+                         "source": "signal", "signal_id": sig_id,
+                         "signal_payload": {
+                             "symbol": signal.symbol, "strategy": signal.strategy,
++                            "timeframe": signal.timeframe, "type": signal.type,
+                             "price": signal.price,
+-                            "signal_candle_time": signal.signal_candle_time,
++                            "signal_candle_time": int(signal.signal_candle_time),
++                            "state": signal.state,
+                         },
+                         "symbol": signal.symbol, "side": side,
+                         "type": "MARKET",

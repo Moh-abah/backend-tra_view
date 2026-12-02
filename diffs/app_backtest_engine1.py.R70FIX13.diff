@@ -1,0 +1,80 @@
+--- /tmp/engine1_ORIGINAL.py	2026-12-02 09:06:41.872246850 +0000
++++ engine1.py	2026-12-02 09:07:27.023536207 +0000
+@@ -3256,21 +3256,57 @@
+             
+                 # تسجيل صفقات الدخول
+                 if entering_trade:
+-                    visual_candle.trade_action = f"ENTRY_{current_state}"
+-                    visual_candle.trade_id = trade_id
+-                    visual_candle.trade_price = float(entry_price)
+-                    visual_candle.trade_size = float(position_size)
++                    # ✅ R70FIX13 — «الدخول الذي أُغلق في شمعة دخوله نفسها»:
++                    # عند إغلاق قوس SL/TP الصلب لمسة الشمعة الأولى (شائع جداً
++                    # مع الأقوار الصغيرة 1%/2% على فريم 15m)، كانت المرحلة 2
++                    # تُصفّر متغيرات المركز (trade_id=None · entry_price=0.0 ·
++                    # current_state='NEUTRAL') قبل وصول التنفيذ إلى هنا، فتُصدَر
++                    # نقطة دخول وهمية بلا بصمة (price=0.0 · neutral) لا يستطيع
++                    # الفرونت ربطها بنقطة إغلاقها → تُعرض صفوف «المركز مفتوح
++                    # حتى نهاية الباك-تست» بسعر 0.0000 وتُعدّ مراكز وهمية في
++                    # رأس الجدول (139 مركز مقابل 91 بصمة). الحل: نفس أسلوب نقطة
++                    # الخروج حرفياً — إعادة القيم المحفوظة قبل التصفير (closed_*)
++                    # فيصدر الدخول ببصمته وأُسّه الحقيقيين ويرتبط بإغلاقه.
++                    # (مسار الحالة السليمة — الدخول ما زال مفتوحاً — بت-بت: نفس
++                    # القيم الحية تماماً، لا فرق ولا أثر على أي حساب.)
++                    if trade_id is not None:
++                        _en_tid = trade_id
++                        _en_ptype = current_state
++                        _en_price = entry_price
++                        _en_size = position_size
++                        _en_sl = sl_price
++                        _en_tp = tp_price
++                    elif exiting_trade and closed_trade_id is not None:
++                        # دخول افتُتح وأُغلق في نفس الشمعة — القيم المحفوظة قبل التصفير
++                        _en_tid = closed_trade_id
++                        _en_ptype = (closed_position_type or current_state or 'long')
++                        _en_price = closed_entry_price if closed_entry_price else entry_price
++                        _en_size = closed_size if closed_size else position_size
++                        _en_sl = closed_sl if closed_sl else sl_price
++                        _en_tp = closed_tp if closed_tp else tp_price
++                    else:
++                        # احتياط نظري (لا يحدث عملياً): دخول بلا بصمة ولا إغلاق محفوظ
++                        _en_tid = trade_id
++                        _en_ptype = current_state
++                        _en_price = entry_price
++                        _en_size = position_size
++                        _en_sl = sl_price
++                        _en_tp = tp_price
++                    visual_candle.trade_action = f"ENTRY_{_en_ptype}"
++                    visual_candle.trade_id = _en_tid
++                    visual_candle.trade_price = float(_en_price)
++                    visual_candle.trade_size = float(_en_size)
+                 
+                     trade_points.append({
+                         "timestamp": current_time,
+                         "type": "entry",
+-                        "trade_id": trade_id,
+-                        "price": float(entry_price),
+-                        "position_type": current_state.lower(),
+-                        "position_size": float(position_size),
+-                        "entry_price": float(entry_price),
+-                        "stop_loss": float(sl_price),
+-                        "take_profit": float(tp_price),
++                        "trade_id": _en_tid,
++                        "price": float(_en_price),
++                        "position_type": str(_en_ptype).lower(),
++                        "position_size": float(_en_size),
++                        "entry_price": float(_en_price),
++                        "stop_loss": float(_en_sl),
++                        "take_profit": float(_en_tp),
+                         "indicators_snapshot": indicators,
+                         "decision_reason": executed_decision.reason if executed_decision else None,
+                         "confidence": executed_decision.confidence if executed_decision else None,
+@@ -3279,7 +3315,7 @@
+                         "commission": 0.0,
+                         # ✅ الجولة 12: الشفافية
+                         "fill_entry": fill_model_str,
+-                        "direction": current_state.lower(),
++                        "direction": str(_en_ptype).lower(),
+                         # ✅ الجولة 12 (بند 5-ب.3): رمز النقطة
+                         "symbol": symbol,
+                     })

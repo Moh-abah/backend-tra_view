@@ -1,0 +1,414 @@
+--- orig-extract/app/services/live_strategy_service.py	2026-11-29 09:06:40.000000000 +0000
++++ backend-src/app/services/live_strategy_service.py	2026-11-30 12:23:43.432826028 +0000
+@@ -178,6 +178,17 @@
+     "zlf_e2e_blazing_macd": "PRO73-Blazing-MACDized (الملتهبة الماكدية — بوابة الموشرات: 67 نسخة + الحالات)",
+ }
+ 
++# ✅ R78-CHART (المهمة 3) — الاسم العائلي الكامل لكل محرك مدمج (meta.source.
++# strategy_family): الواجهة يستنتج منه نوع الـoverlay الصحيح لاحتياط R77.
++_BUILTIN_FAMILY: Dict[str, str] = {
++    "zlf": "zigzag_fib",
++    "zlf_e2e": "zigzag_fib_e2e",
++    "zlf_e2e_trendy": "zigzag_fib_e2e_trendy",
++    "zlf_e2e_blazing": "zigzag_fib_e2e_blazing",
++    "zlf_e2e_trendy_macd": "zigzag_fib_e2e_trendy_macd",
++    "zlf_e2e_blazing_macd": "zigzag_fib_e2e_blazing_macd",
++}
++
+ WINDOW_CANDLES = 2000          # شموع مغلقة للتقييم
+ MIN_CANDLES_FOR_ENGINE = 50    # حد المحرك الأدنى (نفس شرط المحرك)
+ 
+@@ -952,24 +963,131 @@
+ 
+ 
+ # ---------------------------------------------------------------------------
+-# ✅ LIVE-SYNC1-CHART — سياق الشارت المركزي: إحداثيات مصدر الحقيقة مع الإشارة
++# ✅ R78-CHART — سياق الشارت بعقد الواجهة: المنطقة المسموحة/منطقة الصفقة
++# + النطاقات + أحداث السيولة + البوابات الست — من هندسة المحرك نفسها.
+ # ---------------------------------------------------------------------------
++def _zone_from_range(rng: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
++    """✅ R78-CHART — عقد Zone للواجهة من نطاق محرك e2e (range_public).
++
++    x1/t1 = الولادة (anchor) · x2/t2 = النهاية (death − شمعة أو آخر شمعة
++    للحي — نفس حدود x_to/t_to في مستويات النطاق) · y_hi/y_lo = سقف/أرضية
++    الساقين · is_live فقط عند غياب death.time. كل الأزمنة epoch-ms كما هي.
++    """
++    if not isinstance(rng, dict):
++        return None
++    try:
++        p1 = rng.get("p1") or {}
++        p2 = rng.get("p2") or {}
++        anchor = rng.get("anchor") or {}
++        death = rng.get("death") or {}
++        if not anchor or p1.get("price") is None or p2.get("price") is None:
++            return None
++        death_time = death.get("time") if isinstance(death, dict) else None
++        death_bar = death.get("bar") if isinstance(death, dict) else None
++        is_live = death_time is None
++        # حدود النهاية من مستويات النطاق نفسها (death−1 أو آخر شمعة للحي)
++        x2 = t2 = None
++        levels = rng.get("levels") or []
++        if isinstance(levels, list) and levels and isinstance(levels[-1], dict):
++            x2 = levels[-1].get("x_to")
++            t2 = levels[-1].get("t_to")
++        if x2 is None:
++            x2 = (int(death_bar) - 1) if (death_bar is not None and not is_live) else None
++        y_hi = max(float(p1["price"]), float(p2["price"]))
++        y_lo = min(float(p1["price"]), float(p2["price"]))
++        zone = {
++            "x1": int(anchor.get("bar") or 0),
++            "t1": anchor.get("time"),
++            "x2": x2,
++            "t2": t2,
++            "y_hi": y_hi,
++            "y_lo": y_lo,
++            "dir": rng.get("dir"),
++            "launch_line": rng.get("launch_line"),
++            "is_live": bool(is_live),
++            "extend_right": bool(is_live),
++            "range_index": rng.get("index"),
++            "p1": p1,
++            "p2": p2,
++        }
++        if rng.get("degenerate") is not None:
++            zone["degenerate"] = bool(rng.get("degenerate"))
++        return zone
++    except Exception:  # noqa: BLE001 — عقد إضافي صرف
++        return None
++
++
++def _zone_from_zzfib_current(cur: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
++    """✅ R78-CHART — منطقة بديلة لمحرك ZLF الافتراضي (zzfib بلا نطاقات):
++    الساق الحية الحالية (current) تحمل مستويات فيبو بحدود رسم كاملة —
++    نُشكل منها عقد Zone نفسه (x1/t1 = بداية الساق · x2/t2 = آخر شمعة).
++    launch_line = قيمة مستوى 0.382 بمقياس المحرك (= 0.618 بمقياس المستخدم
++    — نفس ZZF_LAUNCH_LEVEL في محرك zzfib)."""
++    if not isinstance(cur, dict):
++        return None
++    try:
++        levels = cur.get("levels") or []
++        if not levels or not isinstance(levels[0], dict):
++            return None
++        base = levels[0]
++        p1, p2 = cur.get("p1"), cur.get("p2")
++        if p1 is None or p2 is None:
++            return None
++        launch = None
++        for l in levels:
++            if isinstance(l, dict) and abs(float(l.get("ratio") or -1) - 0.382) < 1e-9:
++                launch = l.get("value")
++                break
++        le = cur.get("live_extension") or {}
++        zone = {
++            "x1": cur.get("i1"),
++            "t1": base.get("t_from"),
++            "x2": base.get("x_to"),
++            "t2": base.get("t_to"),
++            "y_hi": max(float(p1), float(p2)),
++            "y_lo": min(float(p1), float(p2)),
++            "dir": cur.get("dir"),
++            "launch_line": launch,
++            "is_live": True,
++            "extend_right": True,
++            "range_index": None,
++            "p1": {"bar": cur.get("i1"), "time": base.get("t_from"), "price": p1},
++            "p2": {"bar": cur.get("i2"),
++                   "time": le.get("t1") if isinstance(le, dict) else None,
++                   "price": p2},
++            "purpose": "المنطقة المسموحة — الساق الحية الحالية (محرك ZLF الافتراضي)",
++        }
++        return zone
++    except Exception:  # noqa: BLE001
++        return None
++
++
++def _active_zone_from_ranges(ranges: Optional[List[Any]]) -> Optional[Dict[str, Any]]:
++    """المنطقة المسموحة = آخر نطاق بلا death.time (منطقة ممتدة لليمين)."""
++    if not isinstance(ranges, list):
++        return None
++    for rng in reversed(ranges):
++        if not isinstance(rng, dict):
++            continue
++        death = rng.get("death") or {}
++        if not isinstance(death, dict) or death.get("time") is None:
++            zone = _zone_from_range(rng)
++            if zone is not None:
++                zone["purpose"] = "المنطقة المسموحة — النطاق الحي (بلا موت)"
++                return zone
++    return None
++
++
+ def _attach_signal_zone(ctx: Optional[Dict[str, Any]],
+                         signal_candle_time: Optional[int]) -> None:
+-    """✅ LIVE-SYNC1-ZONE — مكان تكوّن الإشارة (كما يرسل الباك-تست مكان
+-
+-    التكوّن ليوضع على الشارت): منطقة النطاق التي وُلدت فيها الإشارة —
+-    يحددها زمن شمعة الإشارة داخل عمر النطاق [anchor, death) — مع
+-    صندوقها الكامل (ولادة/نهاية/سقف/أرضية/خط الانطلاقة) ليرسم الشارت
+-    المركزي «المنطقة المسموحة» التي قام عليها قرار الدخول حصراً.
+-    عقد صرف: لا يكسر التقييم أبداً (أي استثناء يُبتلع بسجل debug).
++    """✅ R78-CHART — منطقة الصفقة/التكوّن بعقد Zone الكامل (وليست مجرد
++    p1/p2 كما كانت): منطقة النطاق الذي وُلدت فيه الإشارة — يحددها زمن شمعة
++    الإشارة داخل عمر النطاق [anchor, death). عقد صرف: لا يكسر التقييم أبداً.
+     """
+     if not isinstance(ctx, dict) or not signal_candle_time:
+         return
+     try:
+         _rngs = ctx.get("ranges") if isinstance(ctx.get("ranges"), list) else []
+-        if not _rngs:
+-            return
+         _st = int(signal_candle_time)
+         _hit: Optional[Dict[str, Any]] = None
+         for _r in _rngs:
+@@ -980,13 +1098,60 @@
+             if _a is not None and _a <= _st and (_d is None or _st < _d):
+                 _hit = _r  # عند التداخل النظري: الأحدث يفوز
+         if _hit is not None:
+-            _sz = dict(_hit.get("zone") or {})
+-            _sz["range_index"] = _hit.get("index")
+-            _sz.setdefault("p1", _hit.get("p1"))
+-            _sz.setdefault("p2", _hit.get("p2"))
+-            ctx["signal_zone"] = _sz
++            _sz = _zone_from_range(_hit)
++            if _sz is not None:
++                _sz["purpose"] = "منطقة الصفقة — النطاق الذي تكوّنت فيه الإشارة"
++                ctx["signal_zone"] = _sz
++        # ✅ R78-CHART — احتياط محرك ZLF الافتراضي (لا نطاقات): إذا كانت
++        # شمعة الإشارة داخل عمر المنطقة النشطة (الساق الحية) فهي منطقة الصفقة
++        if not isinstance(ctx.get("signal_zone"), dict):
++            _az = ctx.get("active_zone")
++            if isinstance(_az, dict):
++                _a1, _a2 = _az.get("t1"), _az.get("t2")
++                if _a1 is not None and _a1 <= _st and (_a2 is None or _st <= _a2):
++                    _sz2 = dict(_az)
++                    _sz2["purpose"] = "منطقة الصفقة — الساق الحية التي تكوّنت فيها الإشارة"
++                    ctx["signal_zone"] = _sz2
+     except Exception:  # noqa: BLE001
+-        logger.debug("LIVE-SYNC1-ZONE: فشل تحديد منطقة الإشارة", exc_info=True)
++        logger.debug("R78-CHART: فشل تحديد منطقة الإشارة", exc_info=True)
++
++
++def _liquidity_events_from_signals(signals: Any) -> List[Dict[str, Any]]:
++    """✅ R78-CHART — أحداث السيولة R/G بعقد الواجهة من قائمة إشارات المحرك.
++
++    تمرير حرفي لكل حقول الحدث (bar/time/side/signal/engine/states/state/
++    range_index/ref_*/g_*/launch_line/trend_ok/zone_on/ema_stack_ok...) مع
++    إسنادين إضافيين فقط: ref_high_time (زمن شمعة المرجع — عند قمته تُرسم
++    نقطة R الحمراء) و gated (هل الحدث محجوب بوابات؟ عند غياب البوابات =
++    False). الأحداث المحجوبة (side="blocked") تُعلن gated=true صراحة.
++    """
++    if not isinstance(signals, list):
++        return []
++    out: List[Dict[str, Any]] = []
++    for s in signals:
++        if not isinstance(s, dict):
++            continue
++        ev = dict(s)
++        try:
++            if ev.get("ref_time") is not None and ev.get("ref_high_time") is None:
++                ev["ref_high_time"] = ev.get("ref_time")
++            if ev.get("ref_high") is not None and ev.get("ref_high_bar") is None \
++                    and ev.get("ref_bar") is not None:
++                ev["ref_high_bar"] = ev.get("ref_bar")
++            if ev.get("side") == "blocked":
++                ev["gated"] = True
++            elif ("trend_ok" in ev) or ("zone_on" in ev) or ("ema_stack_ok" in ev):
++                _trend_ok = float(ev.get("trend_ok") if ev.get("trend_ok") is not None else 1)
++                _zone_on = float(ev.get("zone_on") if ev.get("zone_on") is not None else 1)
++                _ema_ok = float(ev.get("ema_stack_ok")
++                                if ev.get("ema_stack_ok") is not None else 1)
++                ev["gated"] = not (_trend_ok > 0 and _zone_on > 0 and _ema_ok > 0)
++            else:
++                ev.setdefault("gated", False)
++        except Exception:  # noqa: BLE001 — حقول إضافية صرفة
++            pass
++        out.append(ev)
++    return out
+ 
+ 
+ def _build_chart_context(
+@@ -996,22 +1161,18 @@
+     strategy_cfg: Optional[Dict[str, Any]] = None,
+     signal_candle_time: Optional[int] = None,
+ ) -> Optional[Dict[str, Any]]:
+-    """✅ LIVE-SYNC1-CHART — إحداثيات الرسم التي رآها المحرك فعلاً عند القرار.
++    """✅ R78-CHART — سياق الشارت الكامل بعقد الواجهة، من هندسة المحرك نفسها.
+ 
+-    أمر صاحب القرار (جلسة LIVE-SYNC1-CHART): «طالما النظام يرى زقزاقاً آخر
+-    وفيبو آخر فيجب أن يرسل الإحداثيات مع البيانات والمكان الذي يرسل منها إلى
+-    الشارت المركزي الذي يعرضه الفرونت اند عشان تظهر الإشارة والإحداثيات حق
+-    الزقزاق والفيبوناتشيات وكل شيء» — ولأن الفيبو الذي كان يصل الشارت غير
+-    مكتمل وغير متكامل مع مصدر الحقيقة والإشارة.
+-
+-    المصدر (صفر إعادة حساب — verbatim): محرك الباك-تست يلتقط قسم geometry
+-    من نفس استدعاء compute_overlays الذي اشتق منه أعمدة قرار الإشارة
+-    (indicator_sections["geometry"] — نمط R77/B9)، ونقرأه هنا من خاصية
+-    المحرك بعد التشغيل: pivots (bar/time/price/kind/confirmed_at) ·
+-    legs (x/t/y للطرفين) · ranges (نطاقات الفيبو بولادة/نهاية ومستويات
+-    كاملة بحدود رسم) + current/zone/struct/zone_exit/zone_entry/ema/trend.
++    أمر المالك + مواصفة وكيل الفرونت (R78): «المنطقة المسموحة» (active_zone —
++    teal) و«منطقة الصفقة/التكوّن» (signal_zone — amber) والنطاقات وأحداث
++    السيولة R/G والبوابات الست — لكل الاستراتيجيات (المدمجة + المستخدم +
++    تكوينات task_id)، حتى مع waiting (المنطقة النشطة موجودة بلا إشارة دخول).
++
++    المصدر (صفر إعادة حساب — verbatim): أقسام geometry من نفس استدعاء
++    compute_overlays الذي أنتج أعمدة قرار الإشارة — التُقطت في engine1 عبر
++    capture_overlay_geometry=True وقراءت هنا من _overlay_geometry_by_symbol.
+ 
+-    يعاد None إذا لا geometry (استراتيجيات بلا محركات بنية — بت-بت سابق).
++    يعاد None إذا لا geometry (محركات بلا بنية نطاقات — بت-بت سابق).
+     """
+     try:
+         geo_by_base = (getattr(engine, "_overlay_geometry_by_symbol", None) or {}).get(symbol)
+@@ -1035,26 +1196,60 @@
+             block = next(iter(geo_by_base.values()))
+         if not isinstance(block, dict):
+             return None
+-        ctx: Dict[str, Any] = dict(block)
+-        ctx["spec"] = "LIVE-SYNC1-CHART-CONTEXT-1"
+-        ctx["source"] = ("engine-overlay-geometry — same compute_overlays call "
+-                         "that produced the decision columns (verbatim)")
+-        ctx["base"] = base_name
+-        ctx["symbol"] = symbol
+-        ctx["timeframe"] = timeframe
+-        if signal_candle_time:
+-            ctx["signal_candle_time"] = int(signal_candle_time)
+-        params = ctx.get("params") if isinstance(ctx.get("params"), dict) else {}
++
++        ranges = block.get("ranges") if isinstance(block.get("ranges"), list) else []
++        ctx: Dict[str, Any] = {
++            "spec": "R78-CHART-CONTEXT-1",
++            "source": ("engine-overlay-geometry — same compute_overlays call "
++                       "that produced the decision columns (verbatim)"),
++            "base": base_name,
++            "symbol": symbol,
++            "timeframe": timeframe,
++            # ✅ عقد الواجهة: active_zone دائماً (حتى waiting) · signal_zone
++            # فقط عند إشارة نشطة (تُرفق لاحقاً من _attach_signal_zone)
++            "active_zone": _active_zone_from_ranges(ranges),
++            "signal_zone": None,
++            "ranges": ranges,
++            "liquidity_events": _liquidity_events_from_signals(block.get("signals")),
++            "pivots": block.get("pivots"),
++            "legs": block.get("legs"),
++            "current": block.get("current"),
++            # البوابات الست لدرج التشريح — تمرير حرفي (غياب أي باب = null
++            # والواجهة تعرضها «غير مفعلة» دفاعياً)
++            "struct": block.get("struct"),
++            "trend": block.get("trend"),
++            "zone": block.get("zone"),
++            "zone_entry": block.get("zone_entry"),
++            "zone_exit": block.get("zone_exit"),
++            "ema_break": block.get("ema_break"),
++            "ema": block.get("ema"),
++            "quality_gate": block.get("quality_gate"),
++            "window": block.get("window"),
++            "volume_available": block.get("volume_available"),
++        }
++        # ✅ R78-CHART — محرك ZLF الافتراضي (zzfib) لا نطاقات له: المنطقة
++        # المسموحة من الساق الحية الحالية (current) — نفس مستويات المحرك
++        # بحدود رسمها الكاملة. عائلات e2e تحكمها ranges أعلاه مباشرة.
++        if ctx["active_zone"] is None and not ranges:
++            _fbz = _zone_from_zzfib_current(block.get("current"))
++            if _fbz is not None:
++                ctx["active_zone"] = _fbz
++        params = block.get("params") if isinstance(block.get("params"), dict) else {}
+         ctx["zigzag_mode"] = params.get("mode")
+         ctx["zigzag_length"] = params.get("length")
+-        # ✅ LIVE-SYNC1-ZONE — مكان تكوّن الإشارة (إن عُرفت لحظة البناء)
++        if params.get("ema_lengths") is not None:
++            ctx["ema_lengths"] = params.get("ema_lengths")
++        if signal_candle_time:
++            ctx["signal_candle_time"] = int(signal_candle_time)
++        # ✅ R78-CHART — مكان تكوّن الإشارة (إن عُرفت لحظة البناء)
+         _attach_signal_zone(ctx, signal_candle_time)
+         return ctx
+     except Exception:  # noqa: BLE001 — عقد إضافي صرف: لا يكسر التقييم أبداً
+-        logger.debug("LIVE-SYNC1-CHART: فشل بناء chart_context", exc_info=True)
++        logger.debug("R78-CHART: فشل بناء chart_context", exc_info=True)
+         return None
+ 
+ 
++
+ def _evaluate_compute(
+     df_raw: Optional[pd.DataFrame],
+     symbol: str,
+@@ -1160,6 +1355,15 @@
+         )
+ 
+         engine = BacktestEngine(engine_provider)
++        # ✅ R78-CHART — طلب التقاط هندسة الرسم لهذا التشغيل (opt-in): المحرك
++        # يخزّن indicator_sections (أقسام geometry لكل base) على
++        # _overlay_geometry_by_symbol كي يبني chart_context منها بعد التشغيل —
++        # نفس استدعاء compute_overlays الذي أنتج أعمدة قرار الإشارة (صفر
++        # إعادة حساب). الباك-تست العادي لا يطلبها بت-بت (صفر فرق ذاكرة).
++        try:
++            engine.capture_overlay_geometry = True
++        except Exception:  # noqa: BLE001 — opt-in صرف: لا يكسر التقييم
++            pass
+         result = await engine.run_backtest(config)
+ 
+         # ✅ LIVE-SYNC1-CHART — إحداثيات مصدر الحقيقة من نفس تشغيل المحرك:
+@@ -1202,6 +1406,47 @@
+         # (يظهر فقط عند تمرير تجاوزات — الأوفّلود الافتراضي بلا تغيير في شكل الجواب)
+         if params_applied:
+             base_meta["params_applied"] = dict(params_applied)
++        # ✅ R78-CHART (المهمة 3) — مرآة أسماء أصلية في meta.params_applied:
++        # الواجهة (احتياط R77) يستنتج نوع الـoverlay من mode/length/ema_lengths
++        # وليس zz_mode/zz_depth — نضيف المفاتيح الأصلية من تكوين الاستراتيجية
++        # نفسه (الوضع الحرفي أصلاً بأسماء أصلية — المرآة له هوية خالصة).
++        try:
++            _native_mirror: Dict[str, Any] = {}
++            _inds_m = (strategy_cfg or {}).get("indicators") or []
++            if _inds_m and isinstance(_inds_m[0], dict):
++                _pm = _inds_m[0].get("params") or {}
++                for _nk in ("mode", "length", "ema_lengths", "ema_resolution",
++                            "trend_periods", "zone_exit_resolution", "zone_exit_length"):
++                    if _nk in _pm:
++                        _native_mirror[_nk] = _pm[_nk]
++            if _native_mirror:
++                _pa = dict(base_meta.get("params_applied") or {})
++                _pa.update(_native_mirror)
++                base_meta["params_applied"] = _pa
++        except Exception:  # noqa: BLE001 — شفافية إضافية صرفة
++            pass
++        # ✅ R78-CHART (المهمة 3) — هوية المصدر في كل جواب (حتى بلا task_id):
++        # strategy_family يعرّف الواجهة على المحرك/عائلة الزقزاق فيبني احتياط
++        # R77 ويختار نوع الـoverlay الصحيح. (وضع task_id يُغلفه الموجه فوق هذا).
++        try:
++            if strategy_config_full is not None:
++                _fam = None
++                _inds_f = (strategy_cfg or {}).get("indicators") or []
++                if _inds_f and isinstance(_inds_f[0], dict):
++                    _fam = str(_inds_f[0].get("name") or "").split(".")[0].strip().lower()
++                base_meta["source"] = {
++                    "strategy_family": _fam or strategy_key,
++                    "strategy_key": strategy_key,
++                    "mode": "verbatim",
++                }
++            else:
++                base_meta["source"] = {
++                    "strategy_family": _BUILTIN_FAMILY.get(strategy_key, strategy_key),
++                    "strategy_key": strategy_key,
++                    "mode": "builtin",
++                }
++        except Exception:  # noqa: BLE001
++            pass
+ 
+         if not trades:
+             wp = _waiting_payload(symbol, market, timeframe, strategy_key,
+@@ -1235,8 +1480,13 @@
+             }
+             if chart_context is not None and signal.get("candle_time"):
+                 chart_context["signal_candle_time"] = int(signal["candle_time"])
+-                # ✅ LIVE-SYNC1-ZONE — منطقة تكوّن هذه الإشارة بالذات
++                # ✅ R78-CHART — منطقة تكوّن هذه الإشارة بالذات + صندوق الصفقة
++                # (sl/tp في جذر السياق — عقد الواجهة لرسم Entry/TP/SL مع R:R)
+                 _attach_signal_zone(chart_context, int(signal["candle_time"]))
++                if signal.get("sl") is not None:
++                    chart_context["sl"] = float(signal["sl"])
++                if signal.get("tp") is not None:
++                    chart_context["tp"] = float(signal["tp"])
+             return {
+                 "symbol": symbol, "market": market, "timeframe": timeframe,
+                 "strategy": strategy_key,

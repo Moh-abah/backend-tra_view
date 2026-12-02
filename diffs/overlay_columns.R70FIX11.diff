@@ -1,0 +1,30 @@
+--- pristine-fix10/R70FIX10-PACKAGE/app/services/indicators/overlay_columns.py	2026-12-01 09:04:13.000000000 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/services/indicators/overlay_columns.py	2026-12-01 10:18:52.001496279 +0000
+@@ -330,6 +330,10 @@
+         # ✅ ZZ5-PEAK-EXIT1 — قاطع القمة (إغلاق شمعة الفريم المستقل تحت قمة
+         # آخر زقزاق): علم الحدث المسقط سببياً + قيمة القمة المرجعية.
+         "ind_zzfetqe_peak_break_exit", "ind_zzfetqe_lzz_peak",
++        # ✅ FIX11 — ZZ5-PREPEAK-EXIT1 — قاطع القمة قبل الأخيرة (إغلاق شمعة
++        # الفريم المستقل تحت قمة الزقزاق قبل الأخير — use_prev=true): علم
++        # الحدث المسقط سببياً + قيمة القمة قبل الأخيرة المرجعية.
++        "ind_zzfetqe_peak_break_prev", "ind_zzfetqe_lzz_prev_peak",
+         # ✅ STRUCT1 — أعمدة الهيكل الكبير (صرامة حرفية: القمة>القمة ∧
+         # القاع>القاع على المحاور الكبرى المتبادلة المؤكدة سببياً) — العلم
+         # struct_hh_hl = 1.0 فقط عند تحقق الشرطين معاً عند الشمعة نفسها.
+@@ -873,6 +877,16 @@
+         pkl_ = _num(("peak_exit_length", "peak_break_length"), int)
+         if pkl_ is not None:
+             out["peak_exit_length"] = max(2, pkl_)
++        # ✅ FIX11 — ZZ5-PREPEAK-EXIT1: علم المرجع «قمة الزقزاق قبل الأخير»
++        # (طلب صاحب القرار: «نقصد برسالتنا زقزاق قبل الاخير وليس الاخير»)
++        # — true فقط (bool أو سلسلة صادقة).
++        pup = p.get("peak_exit_use_prev")
++        if pup is not None:
++            if isinstance(pup, bool):
++                out["peak_exit_use_prev"] = pup
++            else:
++                out["peak_exit_use_prev"] = str(pup).strip().lower() in (
++                    "true", "1", "yes", "on")
+     elif base == "zzfib_e2e_trendy_quantum_ema_mom":
+         # QMOM1 — "quantum momentum first" (كموميه الزخم الاولى): same
+         # quantum-EMA params verbatim (all of them) + the flexible conditions

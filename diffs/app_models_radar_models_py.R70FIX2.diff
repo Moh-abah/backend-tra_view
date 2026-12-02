@@ -1,0 +1,44 @@
+--- /home/z/my-project/tool-results/evalscan/r70fix2-work/baseline/radar_models.py	2026-11-26 07:58:02.953659227 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/models/radar_models.py	2026-11-26 07:45:55.862439022 +0000
+@@ -169,3 +169,41 @@
+     reason = Column(Text, nullable=True)
+     payload = Column(JSON, nullable=True)
+ 
++
++class RadarCandleCache(Base):
++    """✅ R70FIX2 — كاش شموع الماسح الخاص (معزول عن متجر الإنتاج — C7/C9).
++
++    المشكلة المُصلَحة (من سجل الإنتاج):
++      حلقات الماسح دوّارة في الذاكرة حصراً ولم تكن تُخزَّن أبداً، والمتجر
++      القائم لا يملك شموع كون الماسح على العزل (لا كتابة في كاش الإنتاج).
++      نتيجة ذلك: كل إعادة إقلاع = إعادة جلب كامل لكل العملات من بايننس
++      (~1500 طلب · 17+ دقيقة بميزانية 90/د) — «يعيد الكرة من أول وجديد».
++
++    الحل: جدول يملكه الماسح وحده يخزّن ما جلبه الماسح نفسه (15m/60m فقط)
++    ليُستأنف منه عند الإقلاع التالي بدل الجلب الكامل:
++      · لا يمس متجر الإنتاج (candles) قط — العزل C7/C9 قائم كما هو.
++      · مصدر بياناته بايننس (مسار الماسح المستقل بميزانيته الخاصة).
++      · قيد فريد (symbol, timeframe, open_time) + فهرس open_time للتقليم.
++      · التقليم: يُحذف الأقدم من 45 يوماً بعد كل دورة باردة (حجم محدود).
++    """
++
++    __tablename__ = "radar_candle_cache"
++    __table_args__ = (
++        Index(
++            "uq_radar_candle",
++            "symbol", "timeframe", "open_time",
++            unique=True,
++        ),
++        Index("ix_radar_candle_time", "open_time"),
++    )
++
++    id = _pk()
++    symbol = Column(String(32), nullable=False)
++    timeframe = Column(String(8), nullable=False)
++    open_time = Column(BigInteger, nullable=False)  # epoch-ms
++    open = Column(Float, nullable=False)
++    high = Column(Float, nullable=False)
++    low = Column(Float, nullable=False)
++    close = Column(Float, nullable=False)
++    volume = Column(Float, nullable=False, default=0.0)
++    stored_at = Column(DateTime, nullable=False, default=_utcnow)

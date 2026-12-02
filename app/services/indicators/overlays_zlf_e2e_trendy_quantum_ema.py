@@ -83,7 +83,10 @@ from app.services.indicators.overlays_mtf_ema import (
 # على شموع HTF + الإسقاط السببي على شموع القاعدة (الدخول والمنطقة
 # المسموحة يبقيان على فريم الشارت كما هما بلا أي كسر).
 from app.services.indicators.overlays_zone_exit_mtf import (
+    PEAK_BREAK_SPEC,
+    PEAK_PREV_BREAK_SPEC,
     ZONE_EXIT_TF_SPEC,
+    compute_peak_break_exit,
     compute_zone_exit_mtf,
     norm_zone_exit_resolution,
 )
@@ -566,6 +569,13 @@ def zigzag_fib_e2e_trendy_quantum_ema(
     ema_gate: Any = None,
     zone_exit_resolution: Any = None,
     zone_exit_length: Any = None,
+    # ✅ ZZ5-PEAK-EXIT1 — قاطع القمة على فريم مستقل: إغلاق شمعة الفريم
+    # المستقل تحت قمة آخر زقزاق (فريم مستقل + طول مستقل) ⇒ خروج وبيع.
+    # ✅ FIX11 — ZZ5-PREPEAK-EXIT1: use_prev=true يُبدّل المرجع إلى قمة
+    # الزقزاق قبل الأخير (طلب صاحب القرار: «زقزاق قبل الاخير وليس الاخير»).
+    peak_exit_resolution: Any = None,
+    peak_exit_length: Any = None,
+    peak_exit_use_prev: Any = None,
     # ✅ ZONE-ENTRY-MTF1 — فريم المنطقة المسموحة للدخول (HH+HL على أي فريم)
     zone_resolution: Any = None,
     zone_length: Any = None,
@@ -610,6 +620,22 @@ def zigzag_fib_e2e_trendy_quantum_ema(
       zone_exit_length      : طول زقزاق هيكل الخروج على HTF (اختياري —
                      افتراضياً نفس length). يتيح ضبط حساسية بنية الخروج
                      مستقلة عن حساسية الدخول.
+      peak_exit_resolution   : ✅ ZZ5-PEAK-EXIT1 — فريم قاطع القمة (طل صاحب
+                     القرار: «اذا اغلقت الشمعه تحت قمه اخر زقزاق 5 دقائق
+                     (لينث 100) يتم الخروج والبيع للصفقه»). فارغ/"none"/
+                     "base"/"chart" = معطل (السلوك التاريخي بت-بت). يقبل
+                     كل صيغ الفريمات؛ فريم أدق («5m» والشارت 15m) يستخدم
+                     شموع الفريم الأدق الحقيقية من طبقة البيانات (ZONE-
+                     EXIT-LTF1 نفسها) — فريم أعلى يُبنى من شموع الشارت.
+      peak_exit_length       : طول زقزاق قاطع القمة على الفريم المستقل
+                     (اختياري — افتراضياً نفس length).
+      peak_exit_use_prev     : ✅ FIX11 — ZZ5-PREPEAK-EXIT1 — true = المرجع
+                     «قمة الزقزاق قبل الأخير» (طلب صاحب القرار: «نقصد
+                     برسالتنا زقزاق قبل الاخير وليس الاخير») بدل قمة آخر
+                     زقزاق — عمودا zzfetqe_peak_break_prev (علم الحدث
+                     المسقوط سببياً) وzzfetqe_lzz_prev_peak (قيمة القمة
+                     قبل الأخيرة) يُصدَّران عند true فقط؛ غيابه = عقد
+                     FIX10 بت-بت حرفياً.
       ema_break_length      : ✅ EBREAK1 — طول خط EMA الذي تُدار عليه آلة
                      الدخول الثاني (كسره → نزول → استرداد) — افتراضياً 100
                      (من رصة الساعة نفسها؛ وإن لم يكن ضمن الأطوال حُسب خط
@@ -800,6 +826,26 @@ def zigzag_fib_e2e_trendy_quantum_ema(
         quantum_ema_series[
             f"zzfetqe_ema_stack_pair_ok_{int(pr['a'])}_{int(pr['b'])}"] = pr["ok"]
 
+    # (د-1) ✅ UNIV-EXHAUST1 — أعمدة قياس التشبّع / الإنهاك فوق رصة EMA:
+    #   • zzfetqe_ema500_dist_pct       = 100 * (close - ema_500) / ema_500
+    #   • zzfetqe_ema_spread_50_500_pct = 100 * (ema_50 - ema_500) / ema_500
+    # إضافية بالكامل ولا تعدّل أي عمود تاريخي.
+    _e500_arr = ema_cols.get("ema_500")
+    _e50_arr = ema_cols.get("ema_50")
+    _dist_500: List[Optional[float]] = [None] * N
+    _spread_50_500: List[Optional[float]] = [None] * N
+    if _e500_arr is not None:
+        for _i in range(N):
+            _v500 = _e500_arr[_i]
+            if _v500 is not None and _v500 > 0:
+                _cl = c[_i]
+                if _cl is not None:
+                    _dist_500[_i] = 100.0 * (float(_cl) - float(_v500)) / float(_v500)
+                if _e50_arr is not None and _e50_arr[_i] is not None:
+                    _spread_50_500[_i] = 100.0 * (float(_e50_arr[_i]) - float(_v500)) / float(_v500)
+    quantum_ema_series["zzfetqe_ema500_dist_pct"] = _dist_500
+    quantum_ema_series["zzfetqe_ema_spread_50_500_pct"] = _spread_50_500
+
     # (د-2) ✅ ZONE-EXIT-TF1 — فريم هيكل الخروج (CHoCH على أي فريم):
     #      حساب حدث إغلاق المنطقة (LL+LH) على فريم HTF مستقل وإسقاطه
     #      سببياً على شموع القاعدة. الدخول والمنطقة المسموحة (zone_enter/
@@ -875,6 +921,97 @@ def zigzag_fib_e2e_trendy_quantum_ema(
                 "spec": ZONE_EXIT_TF_SPEC,
                 "requested_resolution": zx_res_raw,
                 "rule": "تعطّل هيكل الخروج HTF دفاعياً (بيانات غير كافية أو فشل "
+                        "داخلي) — السلوك التاريخي يسود بت-بت.",
+            }
+
+    # (د-2.5) ✅ ZZ5-PEAK-EXIT1 — قاطع القمة على فريم مستقل: إغلاق شمعة
+    #      الفريم المستقل (شموع 5 دقائق الحقيقية عند طلب "5m") تحت قمة
+    #      آخر زقزاق المؤكدة على ذلك الفريم ⇒ علم حدث مسقوط سببياً على شموع
+    #      القاعدة يقرأه قاعدة الخروج من الحمولة (signal_exit بلا only_losing
+    #      ⇒ تغلق كل الصفقات: الخروج والبيع). عند التعطيل (الافتراضي) لا
+    #      يتغير أي عمود بت-بت — إضافة صرفة فوق ZONE-EXIT الحالي.
+    #      ✅ FIX11 — ZZ5-PREPEAK-EXIT1: peak_exit_use_prev=true يُبدّل المرجع
+    #      إلى «قمة الزقزاق قبل الأخير» (القمة الأقدم درجةً — سلف آخر قمة
+    #      في التأكيد): عمودا zzfetqe_peak_break_prev/zzfetqe_lzz_prev_peak
+    #      يُصدَّران عند true فقط — غياب المعامل = عقد FIX10 بت-بت حرفياً.
+    peak_exit_section: Dict[str, Any] = {
+        "enabled": False,
+        "spec": PEAK_BREAK_SPEC,
+        "rule": "قاطع القمة (إغلاق شمعة الفريم المستقل تحت قمة آخر زقزاق) "
+                "غير مفعّل — peak_exit_resolution فارغ/معطل.",
+    }
+    pk_res_raw = norm_zone_exit_resolution(peak_exit_resolution)
+    if pk_res_raw is not None:
+        try:
+            pk_len = int(peak_exit_length) if peak_exit_length is not None else int(length)
+        except (TypeError, ValueError):
+            pk_len = int(length)
+        if pk_len < 2:
+            pk_len = 2
+        # ✅ FIX11 — علم «قمة الزقزاق قبل الأخير» (bool أو سلسلة صادقة)
+        pk_use_prev = False
+        if peak_exit_use_prev is not None:
+            if isinstance(peak_exit_use_prev, bool):
+                pk_use_prev = peak_exit_use_prev
+            else:
+                pk_use_prev = str(peak_exit_use_prev).strip().lower() in (
+                    "true", "1", "yes", "on")
+        pk = compute_peak_break_exit(
+            candles,
+            resolution=pk_res_raw,
+            length=pk_len,
+            reverse=reverse,
+            levels=levels,
+            extend_right=extend_right,
+            extend_leg_to_live=extend_leg_to_live,
+            mode=mode,
+            depth=depth,
+            deviation=deviation,
+            backstep=backstep,
+            launch_touch_ticks=launch_touch_ticks,
+            use_prev=pk_use_prev,
+        )
+        if pk is not None:
+            quantum_ema_series["zzfetqe_peak_break_exit"] = pk["peak_break"]
+            quantum_ema_series["zzfetqe_lzz_peak"] = pk["lzz_peak"]
+            # ✅ FIX11 — قمة الزقزاق قبل الأخير: تُصدَّر عند الطلب فقط
+            #    (use_prev=true) — غياب المعامل = عقد FIX10 بت-بت حرفياً.
+            if pk_use_prev:
+                quantum_ema_series["zzfetqe_peak_break_prev"] = pk["peak_break_prev"]
+                quantum_ema_series["zzfetqe_lzz_prev_peak"] = pk["lzz_prev_peak"]
+            pk_meta = dict(pk["meta"])
+            peak_exit_section = {
+                "enabled": True,
+                "spec": PEAK_PREV_BREAK_SPEC if pk_use_prev else PEAK_BREAK_SPEC,
+                "use_prev": bool(pk_use_prev),
+                "resolution": pk_meta.get("resolution"),
+                "length": pk_meta.get("length"),
+                "htf_bars": pk_meta.get("htf_bars"),
+                "htf_step_ms": pk_meta.get("htf_step_ms"),
+                "base_step_ms": pk_meta.get("base_step_ms"),
+                "resolution_clamped_to_chart_tf": pk_meta.get(
+                    "resolution_clamped_to_chart_tf", False),
+                "ltf_real_context": pk_meta.get("ltf_real_context", False),
+                "counts": pk_meta.get("counts") or {},
+                "events": (pk["events_prev"] if pk_use_prev else pk["events"]),
+                "rule": ((pk_meta.get("rule_prev") or
+                          "قاطع القمة قبل الأخير: إغلاق شمعة الفريم المستقل "
+                          "تحت قمة الزقزاق قبل الأخير ⇒ علم حدث مسقوط سببياً — "
+                          "عمود الخروج zzfetqe_peak_break_prev · قيمة القمة "
+                          "قبل الأخيرة المرجعية في zzfetqe_lzz_prev_peak.")
+                         if pk_use_prev else
+                         (pk_meta.get("rule") or
+                          "قاطع القمة: إغلاق شمعة الفريم المستقل تحت قمة آخر "
+                          "زقزاق (length={length}) ⇒ علم حدث مسقوط سببياً — "
+                          "عمود الخروج zzfetqe_peak_break_exit · قيمة القمة "
+                          "المرجعية في zzfetqe_lzz_peak للشفافية والرسم.")),
+            }
+        else:
+            peak_exit_section = {
+                "enabled": False,
+                "spec": PEAK_BREAK_SPEC,
+                "requested_resolution": pk_res_raw,
+                "rule": "تعطّل قاطع القمة دفاعياً (بيانات غير كافية أو فشل "
                         "داخلي) — السلوك التاريخي يسود بت-بت.",
             }
 
@@ -1119,6 +1256,18 @@ def zigzag_fib_e2e_trendy_quantum_ema(
             int(zone_exit_section.get("length")) if zone_exit_section.get("enabled") else None)
     except (TypeError, ValueError):
         params_echo["zone_exit_length"] = None
+    # ✅ ZZ5-PEAK-EXIT1 — صدى فريم/طول قاطع القمة (None = معطل — فريم الشارت)
+    params_echo["peak_exit_resolution"] = (
+        peak_exit_section.get("resolution") if peak_exit_section.get("enabled") else None)
+    try:
+        params_echo["peak_exit_length"] = (
+            int(peak_exit_section.get("length")) if peak_exit_section.get("enabled") else None)
+    except (TypeError, ValueError):
+        params_echo["peak_exit_length"] = None
+    # ✅ FIX11 — صدى علم «قمة الزقزاق قبل الأخير» (يُصدّ فقط عند طلبه —
+    #    غياب المعامل = صدى FIX10 بت-بت حرفياً بلا مفتاح زائد).
+    if peak_exit_section.get("use_prev"):
+        params_echo["peak_exit_use_prev"] = True
     # ✅ STRUCT1 — صدى نسبة انعكاس الهيكل الكبير الفعلية بعد التطبيع
     params_echo["struct_reversal_pct"] = float(struct_r)
     # ✅ EBREAK1 — صدى آلة الدخول الثاني (خط الكسر ونسبة النزول) بعد التطبيع
@@ -1152,6 +1301,9 @@ def zigzag_fib_e2e_trendy_quantum_ema(
         "zone_entry": base.get("zone_entry") or {"enabled": False},
         # ✅ ZONE-EXIT-TF1 — قسم فريم هيكل الخروج (CHoCH على أي فريم):
         "zone_exit": zone_exit_section,
+        # ✅ ZZ5-PEAK-EXIT1 — قسم قاطع القمة (إغلاق شمعة الفريم المستقل تحت
+        # قمة آخر زقزاق ⇒ خروج وبيع):
+        "peak_exit": peak_exit_section,
         # ✅ STRUCT1 — قسم الهيكل الكبير (صرامة القمة>القمة ∧ القاع>القاع):
         "struct": struct_section,
         # ✅ EBREAK1 — قسم آلة الدخول الثاني (كسر EMA-N → نزول X% → استرداد):

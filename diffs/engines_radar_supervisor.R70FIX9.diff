@@ -1,0 +1,133 @@
+--- a/app/engines/radar_supervisor.py
++++ b/app/engines/radar_supervisor.py
+@@ -38,6 +38,10 @@
+ from app.services.market_catalog import _is_technically_clean
+ from app.services.radar_gates import evaluate_gate1, evaluate_gate2
+ from app.services.r70_db import r70_session_maker
++from app.services.signal_freshness import (
++    SIGNAL_MAX_CANDLE_LAG,
++    signal_candle_age,
++)
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -302,6 +306,15 @@
+             await asyncio.sleep(10.0)
+             self.last_beat = time.time()
+             beat += 1
++            # ✅ R70FIX9 — إبطال الإشارات المتقادمة كل نبضة (10 ثوان):
++            # نافذة الشمعة التالية فقط — المتقادمة تُبطَل من المصدر فلا
++            # يبقى أحد (منفّذ/واجهة/بث) ينظر إليها. نبض صيانة خفيف لا
++            # يتوقف على تفعيل المحرك ولا على جدولة المسح الحار (بقاء
++            # الإشارة الحية مجدولة حتى بعد مغادرة العملة الحارة — §4.5).
++            try:
++                await self._sweep_stale_signals()
++            except Exception:  # noqa: BLE001 — نبض صيانة: لا يوقف المشرف
++                logger.warning("🛰️ R70 نبضة إبطال المتقادم فشلت (تُعاد المحاولة)")
+             if beat % 3 == 0:
+                 # انعكاس الإعدادات حياً (الدورة التالية §4.10)
+                 fresh = await self.get_settings()
+@@ -1082,15 +1095,37 @@
+                 r.state = "superseded"
+                 r.ended_at = now
+                 r.last_evaluated_at = now
++            # ✅ R70FIX9 — إشارة وُلدت متقادمة (اكتشاف متأخر بشمعتين+ —
++            # حادثة PDDBUSDT بالضبط: لمسة 0.618 عمرها 8.6 يوم عبرت بوابة
++            # السيولة متأخرة فخُزنت كأنها جديدة): تُخزَّن للتوثيق بحالة
++            # invalidated منذ ولادتها — لا تُبث، ولا تُعرض صالحة، ولا
++            # ينظر إليها أحد، ولا تفتح صفحة إشعارات أمر جديدة.
++            birth_age = signal_candle_age(candle_time, spec["timeframe"])
++            born_stale = birth_age is not None and birth_age > SIGNAL_MAX_CANDLE_LAG
+             session.add(RadarSignal(
+                 symbol=symbol, strategy=strategy_label,
+                 timeframe=spec["timeframe"],
+                 signal_candle_time=candle_time,
+                 type=str(signal.get("side") or "entry"),
+-                price=price, state="live", payload=result,
++                price=price,
++                state="invalidated" if born_stale else "live",
++                payload=({**result, "invalidation": {
++                    "reason": "stale_at_birth",
++                    "candle_age": birth_age,
++                    "max_lag": SIGNAL_MAX_CANDLE_LAG,
++                    "rule": "اكتشاف متأخر — نافذة الشمعة التالية كانت منقضية "
++                           "قبل التخزين (R70FIX9 — قرار المالك)",
++                }} if born_stale else result),
+                 first_seen_at=now, last_evaluated_at=now,
++                ended_at=now if born_stale else None,
+             ))
+             await session.commit()
++            if born_stale:
++                logger.warning(
++                    "🛰️ R70 إشارة متقادمة عند الولادة: %s · %s — شمعتها قبل "
++                    "%d شمعة (اكتشاف متأخر): خُزنت invalidated ولا تُبث",
++                    symbol, strategy_label, birth_age)
++                return 0
+         # آخر إشارة حية للعملة — للعرض بجوارها (§4.5 إلزامي)
+         live_sig = {
+             "symbol": symbol, "strategy": strategy_label,
+@@ -1119,6 +1154,64 @@
+         )
+         return 1
+ 
++    async def _sweep_stale_signals(self) -> int:
++        """✅ R70FIX9 — إبطال الإشارات المتقادمة من المصدر (كل 10 ثوان).
++
++        أي إشارة live تجاوز عمر شمعتها نافذة الشمعة التالية (تأخر شمعتين+)
++        تُبطَل هنا نهائياً: state=invalidated + ended_at + سبب موثّق في
++        الحمولة. التنفيذ ممنوع أصلاً من جهة المنفّذ (البابة signal_freshness
++        في risk_gate — دفاع في عمق)، وهذا التنظيف يجعل الحقيقة ظاهرة لكل
++        القراء (البث الحي/المعلقة/الواجهة) فلا يبقى النظام ينظر إليها.
++        الإشارات التي تعذّر حساب عمرها (فريم غير مدعوم) تُترك لمصيرها
++        الأصلي (لا تُمس) — حارس المنفّذ يعاملها غير صالحة احتياطاً.
++        """
++        now_ms = int(time.time() * 1000)
++        now = _utcnow()
++        maker = r70_session_maker()
++        swept: List[Tuple[str, str, int]] = []
++        async with maker() as session:
++            rows = (await session.execute(
++                select(RadarSignal).where(RadarSignal.state == "live")
++            )).scalars().all()
++            for r in rows:
++                age = signal_candle_age(r.signal_candle_time, r.timeframe, now_ms)
++                if age is None or age <= SIGNAL_MAX_CANDLE_LAG:
++                    continue
++                r.state = "invalidated"
++                r.ended_at = now
++                r.last_evaluated_at = now
++                payload = dict(r.payload or {})
++                payload["invalidation"] = {
++                    "reason": "stale_candle_lag",
++                    "candle_age": age,
++                    "max_lag": SIGNAL_MAX_CANDLE_LAG,
++                    "invalidated_at": _iso(now),
++                    "rule": "نافذة الشمعة التالية فقط — تأخر شمعتين = "
++                            "إبطال نهائي (R70FIX9 — قرار المالك)",
++                }
++                r.payload = payload
++                swept.append((r.symbol, str(r.strategy), int(r.signal_candle_time)))
++            if swept:
++                await session.commit()
++        if not swept:
++            return 0
++        # نظافة العرض: آخر إشارة «حيّة» معروضة بجوار العملة تسقط إن كانت
++        # هي نفسها التي أُبطلت الآن (§4.5 — لا عرض لإشارة ميتة كحيّة)
++        async with maker() as session:
++            for sym, strat, ct in swept:
++                row = await session.get(RadarCoinState, sym)
++                if row is None or not row.last_signal:
++                    continue
++                ls = dict(row.last_signal or {})
++                if (ls.get("signal_candle_time") == ct
++                        and ls.get("strategy") == strat):
++                    row.last_signal = None
++            await session.commit()
++        logger.info(
++            "🛰️ R70 إبطال متقادم: %d إشارة (نافذة الشمعة التالية انقضت)",
++            len(swept))
++        return len(swept)
++
+     async def _clear_coin_last_signal(self, symbol: str) -> None:
+         maker = r70_session_maker()
+         async with maker() as session:

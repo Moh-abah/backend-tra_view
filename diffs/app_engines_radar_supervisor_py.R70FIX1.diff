@@ -1,0 +1,43 @@
+--- /tmp/orig-pkg/app/engines/radar_supervisor.py	2026-11-26 09:28:20.000000000 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/engines/radar_supervisor.py	2026-11-26 07:28:47.273362955 +0000
+@@ -33,6 +33,7 @@
+ )
+ from app.models.store_models import MarketSymbol
+ from app.services import blacklist_service, candle_store
++from app.services.r70_boot_lock import EngineBootGuard, RADAR_ENGINE_LOCK_KEY
+ from app.services.market_catalog import _is_technically_clean
+ from app.services.radar_gates import evaluate_gate1, evaluate_gate2
+ from app.services.r70_db import r70_session_maker
+@@ -154,6 +155,8 @@
+         self._fetcher = BinanceEngine(rpm=90)
+         # إحصاءات
+         self.staleness_ms: Optional[int] = None
++        # ✅ R70FIX1 — حارس إقلاع عابر للعمليات (محرك واحد عبر كل عمال uvicorn)
++        self._boot_guard = EngineBootGuard("radar", RADAR_ENGINE_LOCK_KEY)
+ 
+     # ------------------------------------------------------------------
+     # إدارة الخيط والكلب
+@@ -161,6 +164,12 @@
+     def start(self) -> bool:
+         if self._thread is not None and self._thread.is_alive():
+             return False
++        # ✅ R70FIX1 — محرك واحد فقط عبر كل العمال؛ الآخر API فقط (لا ازدواج مسح)
++        if not self._boot_guard.try_acquire():
++            logger.info(
++                "🛰️ R70 محرك الماسح يعمل في عامل آخر — هذا العامل API فقط (لا ازدواج)"
++            )
++            return True
+         self._stop_flag.clear()
+         self.running = True
+         if self.started_at is None:
+@@ -179,6 +188,10 @@
+ 
+     def stop(self) -> bool:
+         self.running = False
++        try:
++            self._boot_guard.release()
++        except Exception:  # noqa: BLE001
++            pass
+         self._stop_flag.set()
+         if self._loop is not None:
+             try:

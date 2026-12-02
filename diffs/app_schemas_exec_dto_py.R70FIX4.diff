@@ -1,0 +1,13 @@
+--- /home/z/tmp/r70fix4-baseline/exec_dto_pre.py	2026-11-26 11:44:34.943133037 +0000
++++ app/schemas/exec_dto.py	2026-11-26 11:33:02.847899431 +0000
+@@ -166,6 +166,10 @@
+     type: str = Field("MARKET", description="MARKET·LIMIT")
+     quote_amount: float = Field(..., gt=0)
+     price: Optional[float] = Field(None, gt=0)
++    quantity: Optional[float] = Field(
++        None, gt=0,
++        description="R70FIX4 — كمية صريحة (SELL من المركز؛ تتقدم على quote_amount)",
++    )
+ 
+ 
+ class SignalExecuteRequest(BaseModel):

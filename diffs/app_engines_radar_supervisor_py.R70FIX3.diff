@@ -1,0 +1,280 @@
+--- R70FIX2-PACKAGE/app/engines/radar_supervisor.py	2026-11-26 07:58:13.000000000 +0000
++++ r70-project/app/engines/radar_supervisor.py	2026-11-26 09:30:25.006921163 +0000
+@@ -41,7 +41,7 @@
+ 
+ logger = logging.getLogger(__name__)
+ 
+-VERSION = "r70-radar-1.1.0"
++VERSION = "r70-radar-1.3.0"
+ 
+ 
+ def _utcnow() -> datetime:
+@@ -160,6 +160,16 @@
+         self.busy_note: str = ""
+         self._revive_window_start: float = 0.0
+         self._revive_window_count: int = 0
++        # ✅ R70FIX3 — محاسبة جلب الدورة الجارية (كامل/فارق/كاش) + إحصاءات
++        # الكاش المرئية عبر health — الثبات لم يبقَ صامتاً بعد الآن: كل كتابة
++        # فاشلة تُعَدّ وتظهر في /api/v1/radar/health فوراً.
++        self.cycle_stats: Dict[str, int] = {
++            "full": 0, "delta": 0, "cache_hits": 0, "net_new": 0,
++        }
++        self._cycle_open: bool = False
++        self._cycle_net0: int = 0
++        self.cache_rows_estimate: int = -1
++        self._cache_write_failures: int = 0
+         # ✅ R70FIX1 — حارس إقلاع عابر للعمليات (محرك واحد عبر كل عمال uvicorn)
+         self._boot_guard = EngineBootGuard("radar", RADAR_ENGINE_LOCK_KEY)
+ 
+@@ -337,6 +347,34 @@
+             settings = await self.get_settings()
+             need_tfs = {settings.gate1_timeframe, settings.gate2_htf_timeframe}
+             maker = r70_session_maker()
++            # ✅ R70FIX3 — فحص ذاتي لكاش الماسح عند الإقلاع: الثبات مرئي
++            # في السجلات مبكراً (صفوف/عملات/عمر أحدث شمعة) — أو تحذير صريح
++            # إن تعذّرت القراءة (جدول مفقود = استئناف 0 دائماً بلا إنذار).
++            try:
++                async with maker() as session:
++                    row = (await session.execute(
++                        select(func.count(RadarCandleCache.id),
++                               func.count(func.distinct(RadarCandleCache.symbol)),
++                               func.max(RadarCandleCache.open_time))
++                    )).first()
++                if row is not None and row[0]:
++                    self.cache_rows_estimate = int(row[0])
++                    age_min = max(0.0, (time.time() * 1000 - int(row[2] or 0)) / 60000)
++                    logger.info(
++                        "🛰️ R70 كاش الماسح عند الإقلاع: %d شمعة عبر %d عملة "
++                        "(أحدث شمعة قبل %.0f دقيقة) — الاستئناف منها",
++                        int(row[0]), int(row[1]), age_min,
++                    )
++                else:
++                    logger.info(
++                        "🛰️ R70 كاش الماسح فارغ — دورة باردة كاملة متوقعة "
++                        "(تُخزَّن تباعاً ثم تُستأنف بعدها)"
++                    )
++            except Exception as exc:  # noqa: BLE001
++                logger.warning(
++                    "🛰️ R70 كاش الماسح غير قابل للقراءة عند الإقلاع (%s) — "
++                    "تحقق من إنشاء الجدول radar_candle_cache (init_db)", exc
++                )
+             async with maker() as session:
+                 rows = (await session.execute(
+                     select(RadarCoinState.symbol).order_by(RadarCoinState.symbol.asc())
+@@ -442,6 +480,9 @@
+             self._rings[key] = ring
+         step = candle_store.tf_ms(timeframe)
+         now_ms = int(time.time() * 1000)
++        # ✅ R70FIX3 — تصنيف الجلب قبل أي تعبئة: «كامل» إن لم تكن هناك شموع
++        # (بارد أول مرة) و«فارق» إن وُجدت — للمحاسبة المرئية في نهاية الدورة.
++        had_candles = bool(ring.candles)
+         # هل نحتاج تمديداً؟ (حلقة فارغة أو آخر شمعة أقدم من فريمين)
+         stale = (
+             not ring.candles
+@@ -489,8 +530,23 @@
+                     # ✅ R70FIX2 — خزّن الجديد في كاش الماسح (استئناف الإقلاع)
+                     if new_ones:
+                         await self._write_cache_batch(symbol, timeframe, new_ones)
++                    # ✅ R70FIX3 — محاسبة الجلب: كامل (بارد) أم فارق (استئناف)
++                    if self._cycle_open:
++                        if had_candles:
++                            self.cycle_stats["delta"] += 1
++                        else:
++                            self.cycle_stats["full"] += 1
++                        self.cycle_stats["net_new"] += len(new_ones)
++                elif ring.candles:
++                    # ✅ R70FIX3 — حلقة مُخدومة من المتجر/الكاش بلا شبكة
++                    if self._cycle_open:
++                        self.cycle_stats["cache_hits"] += 1
+             except Exception as exc:  # noqa: BLE001
+                 logger.debug("radar ring %s %s fetch: %s", symbol, timeframe, exc)
++        elif ring.candles and self._cycle_open:
++            # ✅ R70FIX3 — حلقة طازجة أصلاً (غير متقادمة): مُخدومة من الذاكرة/
++            # الكاش المستأنف بلا أي مسار جلب — تُحسب إصابة كاش كاملة.
++            self.cycle_stats["cache_hits"] += 1
+         return ring
+ 
+     def ring_read(self, symbol: str, timeframe: str,
+@@ -539,42 +595,83 @@
+ 
+     async def _write_cache_batch(self, symbol: str, timeframe: str,
+                                  candles: List[Dict]) -> None:
+-        """خزّن شموعاً جلبها الماسح في كاشه — إدخال الناقص فقط (idempotent)."""
++        """خزّن شموعاً جلبها الماسح في كاشه — upsert ذرّي idempotent.
++
++        ✅ R70FIX3:
++          · INSERT ... ON CONFLICT (symbol,timeframe,open_time) DO NOTHING
++            بلهجتي postgresql و sqlite — عملية واحدة ذرّية بلا «اقرأ ثم أدخل»:
++            لا نافذة سباق أصلاً (تزامن إحياء الكلب/حلقتان متداخلتان = آمن).
++          · فشل الكتابة لم يبقَ صامتاً: أول 3 إخفاقات تُسجَّل تحذيراً وكلها
++            تُعَدّ في _cache_write_failures الظاهرة في /api/v1/radar/health
++            (كانت debug — قد يُفقَد الثبات كله بلا أثر في السجل).
++          · لهجات أخرى: مسار احتياطي «اقرأ الناقص ثم أدخل» كما في FIX2.
++        """
+         try:
+             if not candles:
+                 return
+             maker = r70_session_maker()
+-            times = sorted({int(c["open_time"]) for c in candles})
++            rows = [
++                {"symbol": symbol, "timeframe": timeframe,
++                 "open_time": int(c["open_time"]),
++                 "open": float(c["open"]), "high": float(c["high"]),
++                 "low": float(c["low"]), "close": float(c["close"]),
++                 "volume": float(c.get("volume") or 0.0)}
++                for c in candles
++            ]
++            conflict = ("symbol", "timeframe", "open_time")
+             async with maker() as session:
+-                existing = set((await session.execute(
+-                    select(RadarCandleCache.open_time).where(
+-                        RadarCandleCache.symbol == symbol,
+-                        RadarCandleCache.timeframe == timeframe,
+-                        RadarCandleCache.open_time >= times[0],
+-                        RadarCandleCache.open_time <= times[-1],
+-                    )
+-                )).scalars().all())
+-                by_time = {int(c["open_time"]): c for c in candles}
+-                missing = [t for t in times if t not in existing]
+-                if missing:
+-                    session.add_all([
+-                        RadarCandleCache(
+-                            symbol=symbol, timeframe=timeframe, open_time=t,
+-                            open=float(by_time[t]["open"]),
+-                            high=float(by_time[t]["high"]),
+-                            low=float(by_time[t]["low"]),
+-                            close=float(by_time[t]["close"]),
+-                            volume=float(by_time[t].get("volume") or 0.0),
++                dialect_name = ""
++                try:
++                    dialect_name = session.get_bind().dialect.name
++                except Exception:  # noqa: BLE001
++                    dialect_name = ""
++                if dialect_name == "postgresql":
++                    from sqlalchemy.dialects.postgresql import insert as d_insert
++
++                    stmt = d_insert(RadarCandleCache).values(rows)
++                    stmt = stmt.on_conflict_do_nothing(
++                        index_elements=list(conflict))
++                    await session.execute(stmt)
++                elif dialect_name == "sqlite":
++                    from sqlalchemy.dialects.sqlite import insert as d_insert
++
++                    stmt = d_insert(RadarCandleCache).values(rows)
++                    stmt = stmt.on_conflict_do_nothing(
++                        index_elements=list(conflict))
++                    await session.execute(stmt)
++                else:
++                    times = sorted({r["open_time"] for r in rows})
++                    existing = set((await session.execute(
++                        select(RadarCandleCache.open_time).where(
++                            RadarCandleCache.symbol == symbol,
++                            RadarCandleCache.timeframe == timeframe,
++                            RadarCandleCache.open_time >= times[0],
++                            RadarCandleCache.open_time <= times[-1],
+                         )
+-                        for t in missing
+-                    ])
+-                    await session.commit()
+-        except Exception:  # noqa: BLE001
+-            logger.debug("radar cache write %s %s failed (non-fatal)",
+-                         symbol, timeframe)
++                    )).scalars().all())
++                    missing = [r for r in rows if r["open_time"] not in existing]
++                    if missing:
++                        session.add_all([RadarCandleCache(**r) for r in missing])
++                await session.commit()
++        except Exception as exc:  # noqa: BLE001
++            # ✅ R70FIX3 — فشل الكتابة مرئي ومعَدّ (لم يبقَ صامتاً)
++            self._cache_write_failures += 1
++            if self._cache_write_failures <= 3:
++                logger.warning(
++                    "🛰️ R70 كتابة كاش الماسح فشلت (%s %s): %s (non-fatal — "
++                    "تُعَدّ في health.cache.write_failures)",
++                    symbol, timeframe, exc,
++                )
++            else:
++                logger.debug("radar cache write %s %s failed (non-fatal)",
++                             symbol, timeframe)
+ 
+     async def _trim_candle_cache(self, days: int = 45) -> None:
+-        """تقليم كاش الماسح: الأقدم من N يوماً يُحذف (حجم محدود دائماً)."""
++        """تقليم كاش الماسح: الأقدم من N يوماً يُحذف (حجم محدود دائماً).
++
++        ✅ R70FIX3 — بعد التقليم يُحدَّث cache_rows_estimate (يُعرض في health)
++        ويُسجّل حجم الكاش النهائي في السجل — رؤية كاملة بلا تخمين.
++        """
+         try:
+             cutoff_ms = int(time.time() * 1000) - days * 86_400_000
+             maker = r70_session_maker()
+@@ -585,10 +682,21 @@
+                     )
+                 )
+                 await session.commit()
+-            deleted = int(getattr(result, "rowcount", 0) or 0)
++                deleted = int(getattr(result, "rowcount", 0) or 0)
++                # ✅ R70FIX3 — إحصاء الكاش بعد التقليم (مرئي في health)
++                try:
++                    total = (await session.execute(
++                        select(func.count(RadarCandleCache.id))
++                    )).scalar() or 0
++                    self.cache_rows_estimate = int(total)
++                except Exception:  # noqa: BLE001
++                    pass
+             if deleted:
+-                logger.info("🛰️ R70 قلّم %d شمعة من كاش الماسح (أقدم من %d يوماً)",
+-                            deleted, days)
++                logger.info(
++                    "🛰️ R70 قلّم %d شمعة من كاش الماسح (أقدم من %d يوماً) — "
++                    "الكاش الآن: %d شمعة",
++                    deleted, days, self.cache_rows_estimate,
++                )
+         except Exception:  # noqa: BLE001
+             logger.debug("radar cache trim failed (non-fatal)")
+ 
+@@ -613,6 +721,13 @@
+ 
+     async def _cold_cycle(self, s: RadarSettings) -> None:
+         t0 = time.monotonic()
++        # ✅ R70FIX3 — محاسبة دورة نظيفة: جلب كامل/فوارق/إصابات كاش/طلبات شبكة
++        # تُصفَّر هنا وتُعرض في سجل الإكمال وفي health — الثبات مرئي رقمياً.
++        self.cycle_stats = {
++            "full": 0, "delta": 0, "cache_hits": 0, "net_new": 0,
++        }
++        self._cycle_net0 = int(self._fetcher.chunks_fetched)
++        self._cycle_open = True
+         # 1) السوق + البلاك ليست (خدمات قراءة مشتركة — لا دمج)
+         from app.services import market_catalog
+ 
+@@ -734,11 +849,16 @@
+                 logger.info("🛰️ R70 دورة باردة جارية: %d/%d عملة · مؤهل %d · %.0fs",
+                             checked, len(universe), passed, time.monotonic() - t0)
+         logger.info(
+-            "🛰️ R70 دورة باردة اكتملت: %d عملة · مؤهل %d · حار %d · %.1fs",
++            "🛰️ R70 دورة باردة اكتملت: %d عملة · مؤهل %d · حار %d · %.1fs · "
++            "جلب كامل %d · فوارق %d · من الكاش %d · شبكة %d طلب",
+             checked, passed,
+             sum(1 for r in existing.values() if r.section == "hot"),
+             time.monotonic() - t0,
++            self.cycle_stats["full"], self.cycle_stats["delta"],
++            self.cycle_stats["cache_hits"],
++            int(self._fetcher.chunks_fetched) - self._cycle_net0,
+         )
++        self._cycle_open = False
+         # ✅ R70FIX2 — تقليم كاش الماسح بعد كل دورة (حجم محدود دائماً)
+         await self._trim_candle_cache()
+ 
+@@ -1018,6 +1138,13 @@
+                     "busy_note": self.busy_note or None,
+                 },
+             },
++            # ✅ R70FIX3 — ثبات الماسح مرئي رقمياً: حجم الكاش + فشل الكتابة +
++            # محاسبة آخر دورة (كامل/فوارق/كاش/شبكة) — تشخيص فوري من الواجهة.
++            "cache": {
++                "rows_estimate": self.cache_rows_estimate,
++                "write_failures": self._cache_write_failures,
++            },
++            "last_cycle": dict(self.cycle_stats),
+             "broadcast": {
+                 "mode": "rest",
+                 "last_frame_age_ms": self.ring_staleness_ms(

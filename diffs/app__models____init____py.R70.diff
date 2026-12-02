@@ -1,0 +1,48 @@
+--- a/app/models/__init__.py
++++ b/app/models/__init__.py
+@@ -5,3 +5,45 @@
+ from app.models.signal import Signal
+ 
+ __all__ = ["User", "Strategy", "BacktestRun", "Signal"]
++
++# ✅ R70 — جداول المحركات الجديدة (إضافات نقية — لا تمس أي جدول قائم)
++from app.models.eval_models import (  # noqa: E402
++    EvalResult,
++    EvalRun,
++    StrategyBinding,
++    StrategyBindingCoin,
++)
++from app.models.radar_models import (  # noqa: E402
++    RadarBlacklist,
++    RadarBlacklistAudit,
++    RadarCoinState,
++    RadarHotLog,
++    RadarSettings,
++    RadarShadowLog,
++    RadarSignal,
++)
++from app.models.store_models import (  # noqa: E402
++    Candle,
++    MarketSymbol,
++    StoreResyncLog,
++    StoreStitchRejected,
++)
++from app.models.exec_models import (  # noqa: E402
++    ExecEvent,
++    ExecOrder,
++    ExecPosition,
++    ExecSettings,
++    ExecTrade,
++    NotificationConfig,
++    SystemNotification,
++    TradingAccount,
++)
++
++__all__ += [
++    "EvalRun", "EvalResult", "StrategyBinding", "StrategyBindingCoin",
++    "RadarBlacklist", "RadarBlacklistAudit", "RadarSettings", "RadarCoinState",
++    "RadarHotLog", "RadarSignal", "RadarShadowLog",
++    "MarketSymbol", "Candle", "StoreResyncLog", "StoreStitchRejected",
++    "TradingAccount", "ExecSettings", "ExecOrder", "ExecPosition",
++    "ExecEvent", "ExecTrade", "SystemNotification", "NotificationConfig",
++]

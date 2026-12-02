@@ -1,0 +1,42 @@
+--- R70FIX5-PACKAGE/app/routers/exec.py      2026-11-26 15:25:00.000000000 +0000
++++ R70FIX6-PACKAGE/app/routers/exec.py      2026-11-26 16:53:57.335500381 +0000
+@@ -1276,6 +1276,7 @@
+             select(func.count(ExecOrder.id)).where(
+                 ExecOrder.signal_id == str(int(signal_id)),
+                 ExecOrder.account_id == int(payload.account_id),
++                ExecOrder.status != "blocked",  # ✅ R70FIX6 — المحجوبة لم تلمس البورصة
+             )
+         )).scalar() or 0
+     if dup > 0:
+@@ -1505,13 +1506,30 @@
+ 
+ @router.post("/killswitch", status_code=202)
+ async def exec_killswitch(request: Request):
+-    """X29 — مفتاح الإيقاف (C17): فوري · مسجَّل · شارته حمراء في كل الشاشات."""
++    """X29 — مفتاح الإيقاف (C17): فوري · مسجَّل · شارته حمراء في كل الشاشات.
++
++    ✅ R70FIX6 — إصلاح تناقض الواجهتين: كان النداء بجسم {"action":"rearm"}
++    يُفعّل المفتاح بدل إعادة تسليحه (يرجع kill_switch_active:true) — بينما
++    POST /exec/engine يفهم rearm. الآن نفس العقد هنا:
++      {"action":"rearm"} أو {"rearm":true} → إعادة تسليح
++      بلا action / action="trip"/"activate" → تفعيل المفتاح (السلوك الأصلي).
++    """
+     from app.engines.exec_supervisor import exec_engine
+ 
+     try:
+         payload = await request.json()
+     except Exception:  # noqa: BLE001
+         payload = {}
++    action = str(payload.get("action") or "").strip().lower()
++    if action in ("rearm",) or payload.get("rearm") is True:
++        result = await exec_engine.rearm()
++        return ok_data({**result, "applied": True}, status_code=202)
++    if action and action not in ("trip", "activate", "on", "activate_killswitch"):
++        raise AppError(
++            "MALFORMED_REQUEST",
++            f"action غير مدعوم: {action!r} — rearm (إعادة تسليح) أو trip/activate "
++            "أو بلا action لتفعيل المفتاح",
++        )
+     result = await exec_engine.killswitch(
+         reason=str(payload.get("reason") or "owner")
+     )

@@ -1,0 +1,18 @@
+--- /tmp/orig-pkg/app/database/session.py	2026-11-16 22:24:00.000000000 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/database/session.py	2026-11-26 07:28:34.049285306 +0000
+@@ -329,6 +329,15 @@
+     import app.models  # noqa: F401
+ 
+     async with engine.begin() as conn:
++        # ✅ R70FIX1 — تسلسل إنشاء الجداول عبر عمال uvicorn المتزامنين:
++        # قفل استشاري بمعاملة postgres يمنع سباق pg_type_typname_nsp_index
++        # (عاملان يُنشئان CREATE TABLE نفسه في اللحظة نفسها).
++        if not _IS_SQLITE:
++            from sqlalchemy import text
++
++            await conn.execute(
++                text("SELECT pg_advisory_xact_lock(:k)"), {"k": 47070}
++            )
+         await conn.run_sync(Base.metadata.create_all)
+ 
+ 

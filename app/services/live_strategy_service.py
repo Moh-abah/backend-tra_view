@@ -88,21 +88,29 @@
 """
 import asyncio
 import copy
+import hashlib
 import json
 import logging
+import math
 import os
 import random
 import re
 import threading
 import time as _time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pandas as pd
 
 from app.backtest.engine1 import BacktestEngine
 from app.backtest.schemas import BacktestConfig
 from app.services.data_service import DataService
+# ✅ MGO — سياسة بوابة الهيكل الكبير (أمر المالك 2026-11-28: الإسقاط من الحي)
+from app.services.struct_gate_policy import (
+    apply_struct_gate_policy as _mgo_apply_policy,
+    policy_echo as _mgo_policy_echo,
+    resolve_struct_gate_mode,
+)
 from app.services.strategy.presets import (
     ZLF_TRIPLE_SIGNAL,
     ZLF_E2E_TRIPLE_SIGNAL,
@@ -170,8 +178,32 @@ _ENGINE_META = {
     "zlf_e2e_blazing_macd": "PRO73-Blazing-MACDized (الملتهبة الماكدية — بوابة الموشرات: 67 نسخة + الحالات)",
 }
 
+# ✅ R78-CHART (المهمة 3) — الاسم العائلي الكامل لكل محرك مدمج (meta.source.
+# strategy_family): الواجهة يستنتج منه نوع الـoverlay الصحيح لاحتياط R77.
+_BUILTIN_FAMILY: Dict[str, str] = {
+    "zlf": "zigzag_fib",
+    "zlf_e2e": "zigzag_fib_e2e",
+    "zlf_e2e_trendy": "zigzag_fib_e2e_trendy",
+    "zlf_e2e_blazing": "zigzag_fib_e2e_blazing",
+    "zlf_e2e_trendy_macd": "zigzag_fib_e2e_trendy_macd",
+    "zlf_e2e_blazing_macd": "zigzag_fib_e2e_blazing_macd",
+}
+
 WINDOW_CANDLES = 2000          # شموع مغلقة للتقييم
 MIN_CANDLES_FOR_ENGINE = 50    # حد المحرك الأدنى (نفس شرط المحرك)
+
+# ✅ LIVE-SYNC1 — الوضع الحرفي (verbatim): تقييم تكوين المستخدم الكامل كما
+# نُفّذ في الباك-تست بت-بت (المؤشرات + القواعد + إدارة المخاطر). النافذة
+# تُحسب من متطلبات الإحماء الفعلية للتكوين (رصة EMA على فريم أعلى تحتاج
+# 3.5× أطول متوسط من شموع ذلك الفريم) بدلاً من 2000 الثابتة.
+VERBATIM_MAX_CANDLES = int(os.environ.get("LIVE_VERBATIM_MAX_CANDLES", "16000") or 16000)
+VERBATIM_TIMEOUT_SECONDS = float(os.environ.get("LIVE_VERBATIM_TIMEOUT_S", "150") or 150)
+# ✅ LIVE-SYNC1 — إحماء الهيكل الكبير: بوابة المحاور الكبرى (struct_reversal_pct)
+# آلة حالة سببية تبدأ من أول شمعة نافذة — قرارها يستقر فقط بتاريخ كافٍ
+# لمحورين كبريين مؤكدين على الأقل. القياس التجريبي (DODO 15m · R=22%):
+# 7,200 شمعة (75 يوماً) = قرار خاطئ · 10,000+ (104 أيام) = مطابقة للحي.
+# الافتراضي 120 يوماً من شموع فريم الشارت (0 = تعطيل المُعامِل).
+VERBATIM_STRUCT_DAYS = float(os.environ.get("LIVE_VERBATIM_STRUCT_DAYS", "120") or 0)
 
 # ---------------------------------------------------------------------------
 # ✅ ROUND21-v2 (2026-11-03) — تجاوزات معاملات zigzag_fib لنقطة الإشارة الحية
@@ -666,15 +698,20 @@ def _is_forming(last_open: datetime, timeframe: str, now: datetime) -> bool:
     return (last_open + delta) > now
 
 
-def _window_start(timeframe: str, now: datetime) -> datetime:
-    """بداية النافذة المطلوبة هيوريستيكياً — الاقتصّ النهائي يتم بعد الجلب."""
+def _window_start(timeframe: str, now: datetime,
+                  candles: int = WINDOW_CANDLES) -> datetime:
+    """بداية النافذة المطلوبة هيوريستيكياً — الاقتصّ النهائي يتم بعد الجلب.
+
+    ✅ LIVE-SYNC1: candles قابل للتمرير — الوضع الحرفي يحتاج نوافذ أطول
+    (إحماء EMA-500 على الساعة من فريم 15m ≈ 7000 شمعة).
+    """
     tf = str(timeframe).strip()
     if tf == "1M":
         return now - timedelta(days=3650)
     delta = _FIXED_TF.get(tf)
     if delta is None:
         return now - timedelta(days=3650)
-    return now - delta * (WINDOW_CANDLES + 10)
+    return now - delta * (int(candles) + 10)
 
 
 # ---------------------------------------------------------------------------
@@ -693,6 +730,167 @@ class _PreparedDataService:
     async def get_historicallastvirsion(self, **kwargs) -> pd.DataFrame:  # noqa: D401
         return self._df.copy()
 
+
+# ---------------------------------------------------------------------------
+# ✅ LIVE-SYNC1 — الوضع الحرفي: التكوين الكامل بت-بت كما في الباك-تست
+# ---------------------------------------------------------------------------
+def _verbatim_sig(strategy_config_full: Dict[str, Any]) -> str:
+    """بصمة مستقرة للتكييف الكامل (مفتاح الكاش) — md5 لـJSON مرتّب."""
+    try:
+        blob = json.dumps(strategy_config_full, sort_keys=True,
+                          separators=(",", ":"), default=str)
+    except Exception:  # noqa: BLE001
+        blob = repr(sorted(strategy_config_full.items(), key=str))
+    return hashlib.md5(blob.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _tf_step_ms(timeframe: str) -> Optional[int]:
+    """خطوة الفريم بالمللي ثانية — تسميات _FIXED_TF وصيغ Pine («60»=ساعة).
+
+    ✅ LIVE-SYNC1: تكوينات المستخدم تحمل ema_resolution بصيغة Pine الرقمية
+    («60» للساعة) — نفس محلل المحرك (_parse_resolution) هو مرجع التحويل
+    حتى تتطابق نافذة الإحماء مع فريم الرصة الفعلي بت-بت.
+    """
+    s = str(timeframe or "").strip()
+    if not s:
+        return None
+    delta = _FIXED_TF.get(s)
+    if delta is not None:
+        return int(delta.total_seconds() * 1000)
+    try:
+        from app.services.indicators.overlays_mtf_ema import _parse_resolution
+        info = _parse_resolution(s)
+        step = info.get("step_ms") if isinstance(info, dict) else None
+        return int(step) if step else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _required_window_candles(strategy_config_full: Dict[str, Any],
+                             timeframe: str) -> int:
+    """طول نافذة التقييم الذي يضمن إحماءً كاملاً لكل مكونات التكوين.
+
+    القاعدة (من عقود المحرك نفسها):
+      · الزقزاق: ≥ 5× الطول لمحاور كافية — + هامش.
+      · رصة EMA على فريم أعلى: 3.5× أطول متوسط (تقارب TV-style) بعدد شموع
+        الفريم الأعلى، محوّلة لشموع فريم الشارت.
+      · بوابة دخول على فريم أعلى (zone_resolution): 5× طولها محوّل.
+    السقف VERBATIM_MAX_CANDLES يحمي الخادم — وعنده تُقلّص النافذة ويعلن
+    عنها في meta (الإحماء الجزئي قد يقلب بوابة الرصة — مقصود بحذر).
+    """
+    chart_ms = _tf_step_ms(timeframe) or 900_000
+    need = WINDOW_CANDLES
+    try:
+        inds = (strategy_config_full or {}).get("indicators") or []
+        params = {}
+        for ind in inds:
+            if isinstance(ind, dict) and ind.get("params") is not None:
+                params = dict(ind.get("params") or {})
+                break
+        # الزقزاق على فريم الشارت
+        try:
+            length = int(params.get("length") or 100)
+        except (TypeError, ValueError):
+            length = 100
+        need = max(need, 5 * length + 200)
+        # رصة EMA على فريم أعلى (ema_lengths + ema_resolution)
+        ema_lengths = params.get("ema_lengths") or []
+        if ema_lengths:
+            try:
+                mx = max(int(x) for x in ema_lengths)
+            except (TypeError, ValueError):
+                mx = 0
+            htf_ms = _tf_step_ms(str(params.get("ema_resolution") or ""))
+            if mx > 0 and htf_ms:
+                mult = max(1, -(-htf_ms // chart_ms))  # ceil
+                need = max(need, int(math.ceil(3.5 * mx)) * int(mult) + 200)
+        # فريم منطقة الدخول الأعلى (zone_resolution + zone_length)
+        zres_ms = _tf_step_ms(str(params.get("zone_resolution") or ""))
+        if zres_ms and zres_ms > chart_ms:
+            try:
+                zlen = int(params.get("zone_length") or 0)
+            except (TypeError, ValueError):
+                zlen = 0
+            if zlen > 0:
+                mult = max(1, -(-zres_ms // chart_ms))
+                need = max(need, 5 * zlen * int(mult) + 200)
+        # ✅ الهيكل الكبير (struct_reversal_pct) — آلة حالة من أول الشمعة:
+        # يلزم تاريخ يغطي محورين كبريين مؤكدين على الأقل (تجريبياً ≥ 10000
+        # شمعة 15m لـR=22%) — الافتراضي VERBATIM_STRUCT_DAYS يوماً من الشارت.
+        if params.get("struct_reversal_pct") is not None and VERBATIM_STRUCT_DAYS > 0:
+            struct_need = int(
+                VERBATIM_STRUCT_DAYS * 86_400_000 / chart_ms)
+            need = max(need, struct_need)
+    except Exception:  # noqa: BLE001 — تكوين شاذ → النافذة الافتراضية
+        logger.exception("LIVE-SYNC1: فشل حساب نافذة الإحماء — الافتراضية %d",
+                         WINDOW_CANDLES)
+        return WINDOW_CANDLES
+    return int(min(need, VERBATIM_MAX_CANDLES))
+
+
+def _discover_ltf_timeframes(strategy_config_full: Dict[str, Any],
+                             timeframe: str) -> List[str]:
+    """الفريمات الأدق التي يحتاجها المحرك (قاطع الخروج 5m مثلاً).
+
+    يمشي على معاملات المؤشرات (zone_exit_resolution وأشباهها) ويجمع كل
+    فريم أدق من فريم الشارت — المحرك يطلبه لاحقاً عبر المزود.
+    """
+    chart_ms = _tf_step_ms(timeframe)
+    if not chart_ms:
+        return []
+    found: Set[str] = set()
+    try:
+        inds = (strategy_config_full or {}).get("indicators") or []
+        for ind in inds:
+            if not isinstance(ind, dict):
+                continue
+            for k, v in (ind.get("params") or {}).items():
+                if not isinstance(v, str):
+                    continue
+                if not (k.endswith("_resolution") or k == "resolution"):
+                    continue
+                ms = _tf_step_ms(v)
+                if ms and ms < chart_ms:
+                    found.add(v.strip())
+    except Exception:  # noqa: BLE001
+        pass
+    return sorted(found)
+
+
+class _VerbatimDataService:
+    """مزود الوضع الحرفي: نافذة الشارت للفريمات العليا + نوافذ أدق للقواطع.
+
+    المحرك يطلب فريم الشارت (والأعلى — يبنيها داخلياً من شموع الشارت)
+    والفريمات الأدق (قاطع الخروج) — هذا المزود يخدم كل طلب من نافذته
+    المحضّرة. فريم أدق بلا نافذة → إطار فارغ (المحرك يقيد تاريخياً).
+    """
+
+    def __init__(self, chart_df: pd.DataFrame,
+                 ltf_frames: Optional[Dict[str, pd.DataFrame]] = None):
+        self._chart = chart_df
+        self._ltf = dict(ltf_frames or {})
+
+    async def get_historicallastvirsion(self, symbol=None, timeframe=None,
+                                        market=None, start_date=None,
+                                        end_date=None, use_cache=True,
+                                        tz_offset_minutes=0, **kwargs):
+        tf = str(timeframe or "").strip()
+        df = self._ltf.get(tf)
+        if df is None:
+            df = self._chart
+        out = df.copy()
+        # نفس دلالات المزود الحي: قصّ على نافذة الطلب
+        try:
+            s = pd.Timestamp(start_date)
+            e = pd.Timestamp(end_date)
+            if getattr(s, "tzinfo", None) is None:
+                s = s.tz_localize("UTC")
+            if getattr(e, "tzinfo", None) is None:
+                e = e.tz_localize("UTC")
+            out = out[(out.index >= s) & (out.index <= e)]
+        except Exception:  # noqa: BLE001 — قصّ دفاعي فقط
+            pass
+        return out
 
 def _parse_label(decision_reason: Optional[str]) -> str:
     """S1/S2/S3/N5/N6 من decision_reason — نفس اسم القاعدة في الباك تست حرفياً.
@@ -714,14 +912,19 @@ def _to_ms(ts: datetime) -> int:
     return int(ts.timestamp() * 1000)
 
 
-async def _fetch_window(symbol: str, market: str, timeframe: str) -> Tuple[Optional[pd.DataFrame], datetime]:
+async def _fetch_window(
+    symbol: str, market: str, timeframe: str,
+    candles: int = WINDOW_CANDLES,
+) -> Tuple[Optional[pd.DataFrame], datetime]:
     """المرحلة ١ — الجلب الشبكي على حلقة الأحداث الرئيسية حصراً.
 
     data_service → المزود (كل I/O الشبكي وأقفاله المشتركة) يعيش على حلقة
     الـAPI الدائمة — لا حلقات مؤقتة تلمسه من هذه الخدمة إطلاقاً.
+
+    ✅ LIVE-SYNC1: candles قابل للتمرير (الوضع الحرفي).
     """
     now = datetime.now(timezone.utc)
-    start = _window_start(timeframe, now)
+    start = _window_start(timeframe, now, candles)
     df = await _shared_data_service.get_historical_last_version(
         symbol=symbol,
         timeframe=timeframe,
@@ -759,6 +962,294 @@ async def _fetch_window(symbol: str, market: str, timeframe: str) -> Tuple[Optio
     return df, now
 
 
+# ---------------------------------------------------------------------------
+# ✅ R78-CHART — سياق الشارت بعقد الواجهة: المنطقة المسموحة/منطقة الصفقة
+# + النطاقات + أحداث السيولة + البوابات الست — من هندسة المحرك نفسها.
+# ---------------------------------------------------------------------------
+def _zone_from_range(rng: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """✅ R78-CHART — عقد Zone للواجهة من نطاق محرك e2e (range_public).
+
+    x1/t1 = الولادة (anchor) · x2/t2 = النهاية (death − شمعة أو آخر شمعة
+    للحي — نفس حدود x_to/t_to في مستويات النطاق) · y_hi/y_lo = سقف/أرضية
+    الساقين · is_live فقط عند غياب death.time. كل الأزمنة epoch-ms كما هي.
+    """
+    if not isinstance(rng, dict):
+        return None
+    try:
+        p1 = rng.get("p1") or {}
+        p2 = rng.get("p2") or {}
+        anchor = rng.get("anchor") or {}
+        death = rng.get("death") or {}
+        if not anchor or p1.get("price") is None or p2.get("price") is None:
+            return None
+        death_time = death.get("time") if isinstance(death, dict) else None
+        death_bar = death.get("bar") if isinstance(death, dict) else None
+        is_live = death_time is None
+        # حدود النهاية من مستويات النطاق نفسها (death−1 أو آخر شمعة للحي)
+        x2 = t2 = None
+        levels = rng.get("levels") or []
+        if isinstance(levels, list) and levels and isinstance(levels[-1], dict):
+            x2 = levels[-1].get("x_to")
+            t2 = levels[-1].get("t_to")
+        if x2 is None:
+            x2 = (int(death_bar) - 1) if (death_bar is not None and not is_live) else None
+        y_hi = max(float(p1["price"]), float(p2["price"]))
+        y_lo = min(float(p1["price"]), float(p2["price"]))
+        zone = {
+            "x1": int(anchor.get("bar") or 0),
+            "t1": anchor.get("time"),
+            "x2": x2,
+            "t2": t2,
+            "y_hi": y_hi,
+            "y_lo": y_lo,
+            "dir": rng.get("dir"),
+            "launch_line": rng.get("launch_line"),
+            "is_live": bool(is_live),
+            "extend_right": bool(is_live),
+            "range_index": rng.get("index"),
+            "p1": p1,
+            "p2": p2,
+        }
+        if rng.get("degenerate") is not None:
+            zone["degenerate"] = bool(rng.get("degenerate"))
+        return zone
+    except Exception:  # noqa: BLE001 — عقد إضافي صرف
+        return None
+
+
+def _zone_from_zzfib_current(cur: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """✅ R78-CHART — منطقة بديلة لمحرك ZLF الافتراضي (zzfib بلا نطاقات):
+    الساق الحية الحالية (current) تحمل مستويات فيبو بحدود رسم كاملة —
+    نُشكل منها عقد Zone نفسه (x1/t1 = بداية الساق · x2/t2 = آخر شمعة).
+    launch_line = قيمة مستوى 0.382 بمقياس المحرك (= 0.618 بمقياس المستخدم
+    — نفس ZZF_LAUNCH_LEVEL في محرك zzfib)."""
+    if not isinstance(cur, dict):
+        return None
+    try:
+        levels = cur.get("levels") or []
+        if not levels or not isinstance(levels[0], dict):
+            return None
+        base = levels[0]
+        p1, p2 = cur.get("p1"), cur.get("p2")
+        if p1 is None or p2 is None:
+            return None
+        launch = None
+        for l in levels:
+            if isinstance(l, dict) and abs(float(l.get("ratio") or -1) - 0.382) < 1e-9:
+                launch = l.get("value")
+                break
+        le = cur.get("live_extension") or {}
+        zone = {
+            "x1": cur.get("i1"),
+            "t1": base.get("t_from"),
+            "x2": base.get("x_to"),
+            "t2": base.get("t_to"),
+            "y_hi": max(float(p1), float(p2)),
+            "y_lo": min(float(p1), float(p2)),
+            "dir": cur.get("dir"),
+            "launch_line": launch,
+            "is_live": True,
+            "extend_right": True,
+            "range_index": None,
+            "p1": {"bar": cur.get("i1"), "time": base.get("t_from"), "price": p1},
+            "p2": {"bar": cur.get("i2"),
+                   "time": le.get("t1") if isinstance(le, dict) else None,
+                   "price": p2},
+            "purpose": "المنطقة المسموحة — الساق الحية الحالية (محرك ZLF الافتراضي)",
+        }
+        return zone
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _active_zone_from_ranges(ranges: Optional[List[Any]]) -> Optional[Dict[str, Any]]:
+    """المنطقة المسموحة = آخر نطاق بلا death.time (منطقة ممتدة لليمين)."""
+    if not isinstance(ranges, list):
+        return None
+    for rng in reversed(ranges):
+        if not isinstance(rng, dict):
+            continue
+        death = rng.get("death") or {}
+        if not isinstance(death, dict) or death.get("time") is None:
+            zone = _zone_from_range(rng)
+            if zone is not None:
+                zone["purpose"] = "المنطقة المسموحة — النطاق الحي (بلا موت)"
+                return zone
+    return None
+
+
+def _attach_signal_zone(ctx: Optional[Dict[str, Any]],
+                        signal_candle_time: Optional[int]) -> None:
+    """✅ R78-CHART — منطقة الصفقة/التكوّن بعقد Zone الكامل (وليست مجرد
+    p1/p2 كما كانت): منطقة النطاق الذي وُلدت فيه الإشارة — يحددها زمن شمعة
+    الإشارة داخل عمر النطاق [anchor, death). عقد صرف: لا يكسر التقييم أبداً.
+    """
+    if not isinstance(ctx, dict) or not signal_candle_time:
+        return
+    try:
+        _rngs = ctx.get("ranges") if isinstance(ctx.get("ranges"), list) else []
+        _st = int(signal_candle_time)
+        _hit: Optional[Dict[str, Any]] = None
+        for _r in _rngs:
+            if not isinstance(_r, dict):
+                continue
+            _a = (_r.get("anchor") or {}).get("time")
+            _d = (_r.get("death") or {}).get("time")
+            if _a is not None and _a <= _st and (_d is None or _st < _d):
+                _hit = _r  # عند التداخل النظري: الأحدث يفوز
+        if _hit is not None:
+            _sz = _zone_from_range(_hit)
+            if _sz is not None:
+                _sz["purpose"] = "منطقة الصفقة — النطاق الذي تكوّنت فيه الإشارة"
+                ctx["signal_zone"] = _sz
+        # ✅ R78-CHART — احتياط محرك ZLF الافتراضي (لا نطاقات): إذا كانت
+        # شمعة الإشارة داخل عمر المنطقة النشطة (الساق الحية) فهي منطقة الصفقة
+        if not isinstance(ctx.get("signal_zone"), dict):
+            _az = ctx.get("active_zone")
+            if isinstance(_az, dict):
+                _a1, _a2 = _az.get("t1"), _az.get("t2")
+                if _a1 is not None and _a1 <= _st and (_a2 is None or _st <= _a2):
+                    _sz2 = dict(_az)
+                    _sz2["purpose"] = "منطقة الصفقة — الساق الحية التي تكوّنت فيها الإشارة"
+                    ctx["signal_zone"] = _sz2
+    except Exception:  # noqa: BLE001
+        logger.debug("R78-CHART: فشل تحديد منطقة الإشارة", exc_info=True)
+
+
+def _liquidity_events_from_signals(signals: Any) -> List[Dict[str, Any]]:
+    """✅ R78-CHART — أحداث السيولة R/G بعقد الواجهة من قائمة إشارات المحرك.
+
+    تمرير حرفي لكل حقول الحدث (bar/time/side/signal/engine/states/state/
+    range_index/ref_*/g_*/launch_line/trend_ok/zone_on/ema_stack_ok...) مع
+    إسنادين إضافيين فقط: ref_high_time (زمن شمعة المرجع — عند قمته تُرسم
+    نقطة R الحمراء) و gated (هل الحدث محجوب بوابات؟ عند غياب البوابات =
+    False). الأحداث المحجوبة (side="blocked") تُعلن gated=true صراحة.
+    """
+    if not isinstance(signals, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for s in signals:
+        if not isinstance(s, dict):
+            continue
+        ev = dict(s)
+        try:
+            if ev.get("ref_time") is not None and ev.get("ref_high_time") is None:
+                ev["ref_high_time"] = ev.get("ref_time")
+            if ev.get("ref_high") is not None and ev.get("ref_high_bar") is None \
+                    and ev.get("ref_bar") is not None:
+                ev["ref_high_bar"] = ev.get("ref_bar")
+            if ev.get("side") == "blocked":
+                ev["gated"] = True
+            elif ("trend_ok" in ev) or ("zone_on" in ev) or ("ema_stack_ok" in ev):
+                _trend_ok = float(ev.get("trend_ok") if ev.get("trend_ok") is not None else 1)
+                _zone_on = float(ev.get("zone_on") if ev.get("zone_on") is not None else 1)
+                _ema_ok = float(ev.get("ema_stack_ok")
+                                if ev.get("ema_stack_ok") is not None else 1)
+                ev["gated"] = not (_trend_ok > 0 and _zone_on > 0 and _ema_ok > 0)
+            else:
+                ev.setdefault("gated", False)
+        except Exception:  # noqa: BLE001 — حقول إضافية صرفة
+            pass
+        out.append(ev)
+    return out
+
+
+def _build_chart_context(
+    engine: Any,
+    symbol: str,
+    timeframe: str,
+    strategy_cfg: Optional[Dict[str, Any]] = None,
+    signal_candle_time: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """✅ R78-CHART — سياق الشارت الكامل بعقد الواجهة، من هندسة المحرك نفسها.
+
+    أمر المالك + مواصفة وكيل الفرونت (R78): «المنطقة المسموحة» (active_zone —
+    teal) و«منطقة الصفقة/التكوّن» (signal_zone — amber) والنطاقات وأحداث
+    السيولة R/G والبوابات الست — لكل الاستراتيجيات (المدمجة + المستخدم +
+    تكوينات task_id)، حتى مع waiting (المنطقة النشطة موجودة بلا إشارة دخول).
+
+    المصدر (صفر إعادة حساب — verbatim): أقسام geometry من نفس استدعاء
+    compute_overlays الذي أنتج أعمدة قرار الإشارة — التُقطت في engine1 عبر
+    capture_overlay_geometry=True وقراءت هنا من _overlay_geometry_by_symbol.
+
+    يعاد None إذا لا geometry (محركات بلا بنية نطاقات — بت-بت سابق).
+    """
+    try:
+        geo_by_base = (getattr(engine, "_overlay_geometry_by_symbol", None) or {}).get(symbol)
+        if not isinstance(geo_by_base, dict) or not geo_by_base:
+            return None
+        base_name: Optional[str] = None
+        if isinstance(strategy_cfg, dict):
+            try:
+                from app.services.indicators.overlay_columns import normalize_overlay_name
+            except Exception:  # noqa: BLE001
+                normalize_overlay_name = None  # type: ignore[assignment]
+            for ind in strategy_cfg.get("indicators") or []:
+                if not isinstance(ind, dict) or not ind.get("enabled", True):
+                    continue
+                nm = str(ind.get("name") or "").split(".")[0].strip().lower()
+                base_name = (normalize_overlay_name(nm) if normalize_overlay_name else None)
+                if base_name:
+                    break
+        block = geo_by_base.get(base_name) if base_name else None
+        if block is None and len(geo_by_base) == 1:
+            block = next(iter(geo_by_base.values()))
+        if not isinstance(block, dict):
+            return None
+
+        ranges = block.get("ranges") if isinstance(block.get("ranges"), list) else []
+        ctx: Dict[str, Any] = {
+            "spec": "R78-CHART-CONTEXT-1",
+            "source": ("engine-overlay-geometry — same compute_overlays call "
+                       "that produced the decision columns (verbatim)"),
+            "base": base_name,
+            "symbol": symbol,
+            "timeframe": timeframe,
+            # ✅ عقد الواجهة: active_zone دائماً (حتى waiting) · signal_zone
+            # فقط عند إشارة نشطة (تُرفق لاحقاً من _attach_signal_zone)
+            "active_zone": _active_zone_from_ranges(ranges),
+            "signal_zone": None,
+            "ranges": ranges,
+            "liquidity_events": _liquidity_events_from_signals(block.get("signals")),
+            "pivots": block.get("pivots"),
+            "legs": block.get("legs"),
+            "current": block.get("current"),
+            # البوابات الست لدرج التشريح — تمرير حرفي (غياب أي باب = null
+            # والواجهة تعرضها «غير مفعلة» دفاعياً)
+            "struct": block.get("struct"),
+            "trend": block.get("trend"),
+            "zone": block.get("zone"),
+            "zone_entry": block.get("zone_entry"),
+            "zone_exit": block.get("zone_exit"),
+            "ema_break": block.get("ema_break"),
+            "ema": block.get("ema"),
+            "quality_gate": block.get("quality_gate"),
+            "window": block.get("window"),
+            "volume_available": block.get("volume_available"),
+        }
+        # ✅ R78-CHART — محرك ZLF الافتراضي (zzfib) لا نطاقات له: المنطقة
+        # المسموحة من الساق الحية الحالية (current) — نفس مستويات المحرك
+        # بحدود رسمها الكاملة. عائلات e2e تحكمها ranges أعلاه مباشرة.
+        if ctx["active_zone"] is None and not ranges:
+            _fbz = _zone_from_zzfib_current(block.get("current"))
+            if _fbz is not None:
+                ctx["active_zone"] = _fbz
+        params = block.get("params") if isinstance(block.get("params"), dict) else {}
+        ctx["zigzag_mode"] = params.get("mode")
+        ctx["zigzag_length"] = params.get("length")
+        if params.get("ema_lengths") is not None:
+            ctx["ema_lengths"] = params.get("ema_lengths")
+        if signal_candle_time:
+            ctx["signal_candle_time"] = int(signal_candle_time)
+        # ✅ R78-CHART — مكان تكوّن الإشارة (إن عُرفت لحظة البناء)
+        _attach_signal_zone(ctx, signal_candle_time)
+        return ctx
+    except Exception:  # noqa: BLE001 — عقد إضافي صرف: لا يكسر التقييم أبداً
+        logger.debug("R78-CHART: فشل بناء chart_context", exc_info=True)
+        return None
+
+
+
 def _evaluate_compute(
     df_raw: Optional[pd.DataFrame],
     symbol: str,
@@ -767,6 +1258,9 @@ def _evaluate_compute(
     strategy_key: str,
     now: datetime,
     param_overrides: Optional[Dict[str, Any]] = None,
+    strategy_config_full: Optional[Dict[str, Any]] = None,
+    ltf_frames: Optional[Dict[str, pd.DataFrame]] = None,
+    window_candles: int = WINDOW_CANDLES,
 ) -> Dict[str, Any]:
     """المرحلة ٢ — الحساب الثقيل في خيط عامل بحلقة خاصة **معزولة**.
 
@@ -774,6 +1268,12 @@ def _evaluate_compute(
     المحرك يستدعي get_historicallastvirsion فقط (فحص: usage واحد في
     engine1) والغلاف _PreparedDataService يعيد نسخة محلية — صفر primitives
     asyncio مشتركة مع المزود/الخدمات (نفس نمط الباك تست الداخلي 14.1).
+
+    ✅ LIVE-SYNC1: strategy_config_full = التكوين الكامل حرفياً كما نُفّذ في
+    الباك-تست (المؤشرات + القواعد + إدارة المخاطر) — يُمرّر للمحرك كما هو
+    بعد نسخة عميقة، مع ltf_frames (فريمات القواطع الأدق) عبر مزود متعدد
+    الفريمات. SL/TP العلويان يبقيان قالب البطل (2%/99%) كما في العقد —
+    التكوين الحرفي يحمل مخاطره في risk_management الخاصة به.
     """
     async def _run() -> Dict[str, Any]:
         df = df_raw.copy() if df_raw is not None else None  # الخيط يملك نسخته الخاصة
@@ -792,9 +1292,10 @@ def _evaluate_compute(
             return _waiting_payload(symbol, market, timeframe, strategy_key,
                                     note=f"insufficient history: {len(df)} closed candles")
 
-        # اقتصاص النافذة إلى آخر WINDOW_CANDLES شمعة مغلقة
-        if len(df) > WINDOW_CANDLES:
-            df = df.iloc[-WINDOW_CANDLES:]
+        # اقتصاص النافذة إلى آخر window_candles شمعة مغلقة
+        # (✅ LIVE-SYNC1: للوضع الحرفي تُحسب من متطلبات إحماء التكوين)
+        if len(df) > window_candles:
+            df = df.iloc[-window_candles:]
 
         # 3) شمعة الملء الاصطناعية (open حقيقي للشمعة الحية، مسطحة، حجم صفر)
         last_open_ts = df.index[-1].to_pydatetime()
@@ -813,7 +1314,30 @@ def _evaluate_compute(
         # 4) تشغيل محرك الباك تست نفسه على النافذة — بطل العقد: SL 2.0 / TP 99.0
         # ✅ ROUND21: نسخة عميقة + تجاوزات المعاملات المبيّحة (لا تلويث للقالب المعياري)
         # ✅ ROUND22: اختيار القالب حسب المحرك (zlf = الحالي كما هو · zlf_e2e = المنفصل)
-        strategy_cfg, params_applied = _build_strategy_config(param_overrides, engine=strategy_key)
+        # ✅ LIVE-SYNC1: الوضع الحرفي — التكوين الكامل بت-بت + تجاوزات الاستعلام
+        # (المبيّحة فقط) فوق معاملات مؤشره الأول + مزود متعدد الفريمات للقواطع.
+        params_applied: Dict[str, Any] = {}
+        # ✅ MGO — سياسة بوابة الهيكل الكبير قبل أي شيء آخر:
+        # الوضع الحرفي يطبّق resolve(live=True): صريح التكوين > R7X_STRUCT_GATE
+        # > الافتراضي «off» (أمر المالك — الشرطان يُحذفان من قواعد الدخول).
+        # أعمدة struct_* تظل تُحتسب وتُعرض — المحاور الكبرى على الشارت كما هي.
+        _mgo_policy: Dict[str, Any] = {"mode": "on", "removed": 0,
+                                       "source": "default"}
+        if strategy_config_full is not None:
+            strategy_cfg, _mgo_policy = _mgo_apply_policy(
+                strategy_config_full, live=True)
+            strategy_cfg = copy.deepcopy(strategy_cfg)
+            _inds = strategy_cfg.get("indicators") or []
+            if _inds and isinstance(_inds[0], dict):
+                _params = _inds[0].setdefault("params", {})
+                if param_overrides:
+                    for k, v in param_overrides.items():
+                        _params[ZLF_PARAM_ALIAS_TO_NATIVE.get(k, k)] = v
+                params_applied = dict(_params)
+            engine_provider = _VerbatimDataService(df_prepared, ltf_frames)
+        else:
+            strategy_cfg, params_applied = _build_strategy_config(param_overrides, engine=strategy_key)
+            engine_provider = _PreparedDataService(df_prepared)
         config = BacktestConfig(
             name=f"live-signal:{symbol}:{timeframe}",
             symbols=[symbol],
@@ -830,8 +1354,23 @@ def _evaluate_compute(
             strategy_config=strategy_cfg,
         )
 
-        engine = BacktestEngine(_PreparedDataService(df_prepared))
+        engine = BacktestEngine(engine_provider)
+        # ✅ R78-CHART — طلب التقاط هندسة الرسم لهذا التشغيل (opt-in): المحرك
+        # يخزّن indicator_sections (أقسام geometry لكل base) على
+        # _overlay_geometry_by_symbol كي يبني chart_context منها بعد التشغيل —
+        # نفس استدعاء compute_overlays الذي أنتج أعمدة قرار الإشارة (صفر
+        # إعادة حساب). الباك-تست العادي لا يطلبها بت-بت (صفر فرق ذاكرة).
+        try:
+            engine.capture_overlay_geometry = True
+        except Exception:  # noqa: BLE001 — opt-in صرف: لا يكسر التقييم
+            pass
         result = await engine.run_backtest(config)
+
+        # ✅ LIVE-SYNC1-CHART — إحداثيات مصدر الحقيقة من نفس تشغيل المحرك:
+        # محاور الزقزاق/أرجل الرسم/نطاقات الفيبو بمستوياتها كاملة + الحالة
+        # الحية (zone/struct/ema/trend) — تُرفق بحمولة الإشارة ليرسمها الشارت
+        # المركزي عند الإحداثيات التي قرأها المحرك فعلاً (صفر إعادة حساب).
+        chart_context = _build_chart_context(engine, symbol, timeframe, strategy_cfg)
 
         # 5) دورة الحياة من نتيجة المحاكاة نفسها
         trades = list(getattr(result, "trades", []) or [])
@@ -852,13 +1391,69 @@ def _evaluate_compute(
             # ✅ ROUND22: هوية المحرك صراحةً في كل جواب (zlf أو ZLF-End-To-End)
             "engine": _ENGINE_META.get(strategy_key, strategy_key),
         }
+        # ✅ LIVE-SYNC1 — هوية الوضع الحرفي: التطابق بت-بت مع الباك-تست
+        if strategy_config_full is not None:
+            base_meta["engine"] = (
+                "VERBATIM (تكوين المستخدم الكامل حرفياً — نفس محرك الباك-تست بت-بت)")
+            base_meta["verbatim"] = True
+            base_meta["window_candles"] = int(window_candles)
+            base_meta["window_capped"] = bool(window_candles >= VERBATIM_MAX_CANDLES)
+            if ltf_frames:
+                base_meta["ltf_frames"] = {k: int(len(v)) for k, v in ltf_frames.items()}
+            # ✅ MGO — شفافية السياسة في كل جواب حرفي
+            base_meta["struct_gate_policy"] = _mgo_policy_echo(_mgo_policy)
         # ✅ ROUND21: الشفافية — الجواب يعلن المعاملات التي طبّقها هذا التقييم
         # (يظهر فقط عند تمرير تجاوزات — الأوفّلود الافتراضي بلا تغيير في شكل الجواب)
         if params_applied:
             base_meta["params_applied"] = dict(params_applied)
+        # ✅ R78-CHART (المهمة 3) — مرآة أسماء أصلية في meta.params_applied:
+        # الواجهة (احتياط R77) يستنتج نوع الـoverlay من mode/length/ema_lengths
+        # وليس zz_mode/zz_depth — نضيف المفاتيح الأصلية من تكوين الاستراتيجية
+        # نفسه (الوضع الحرفي أصلاً بأسماء أصلية — المرآة له هوية خالصة).
+        try:
+            _native_mirror: Dict[str, Any] = {}
+            _inds_m = (strategy_cfg or {}).get("indicators") or []
+            if _inds_m and isinstance(_inds_m[0], dict):
+                _pm = _inds_m[0].get("params") or {}
+                for _nk in ("mode", "length", "ema_lengths", "ema_resolution",
+                            "trend_periods", "zone_exit_resolution", "zone_exit_length"):
+                    if _nk in _pm:
+                        _native_mirror[_nk] = _pm[_nk]
+            if _native_mirror:
+                _pa = dict(base_meta.get("params_applied") or {})
+                _pa.update(_native_mirror)
+                base_meta["params_applied"] = _pa
+        except Exception:  # noqa: BLE001 — شفافية إضافية صرفة
+            pass
+        # ✅ R78-CHART (المهمة 3) — هوية المصدر في كل جواب (حتى بلا task_id):
+        # strategy_family يعرّف الواجهة على المحرك/عائلة الزقزاق فيبني احتياط
+        # R77 ويختار نوع الـoverlay الصحيح. (وضع task_id يُغلفه الموجه فوق هذا).
+        try:
+            if strategy_config_full is not None:
+                _fam = None
+                _inds_f = (strategy_cfg or {}).get("indicators") or []
+                if _inds_f and isinstance(_inds_f[0], dict):
+                    _fam = str(_inds_f[0].get("name") or "").split(".")[0].strip().lower()
+                base_meta["source"] = {
+                    "strategy_family": _fam or strategy_key,
+                    "strategy_key": strategy_key,
+                    "mode": "verbatim",
+                }
+            else:
+                base_meta["source"] = {
+                    "strategy_family": _BUILTIN_FAMILY.get(strategy_key, strategy_key),
+                    "strategy_key": strategy_key,
+                    "mode": "builtin",
+                }
+        except Exception:  # noqa: BLE001
+            pass
 
         if not trades:
-            return _waiting_payload(symbol, market, timeframe, strategy_key, meta=base_meta, updated_at=updated_at)
+            wp = _waiting_payload(symbol, market, timeframe, strategy_key,
+                                  meta=base_meta, updated_at=updated_at)
+            if chart_context is not None:
+                wp["chart_context"] = chart_context
+            return wp
 
         last = trades[-1]
         exit_reason = str(getattr(last, "exit_reason", "") or "")
@@ -883,11 +1478,21 @@ def _evaluate_compute(
                 "tp": float(getattr(last, "take_profit") or 0.0) or None,
                 "decision_reason": (ep or {}).get("decision_reason"),
             }
+            if chart_context is not None and signal.get("candle_time"):
+                chart_context["signal_candle_time"] = int(signal["candle_time"])
+                # ✅ R78-CHART — منطقة تكوّن هذه الإشارة بالذات + صندوق الصفقة
+                # (sl/tp في جذر السياق — عقد الواجهة لرسم Entry/TP/SL مع R:R)
+                _attach_signal_zone(chart_context, int(signal["candle_time"]))
+                if signal.get("sl") is not None:
+                    chart_context["sl"] = float(signal["sl"])
+                if signal.get("tp") is not None:
+                    chart_context["tp"] = float(signal["tp"])
             return {
                 "symbol": symbol, "market": market, "timeframe": timeframe,
                 "strategy": strategy_key,
                 "has_signal": True, "state": "active",
                 "signal": signal, "updated_at": updated_at, "meta": base_meta,
+                "chart_context": chart_context,
             }
 
         # خروج حقيقي (SL / انقلاب الساق / خروج إشارة) → آخر إشارة أُلغيت
@@ -898,6 +1503,7 @@ def _evaluate_compute(
             "signal": None,
             "invalidated_by": exit_reason,
             "updated_at": updated_at, "meta": base_meta,
+            "chart_context": chart_context,
         }
 
     return asyncio.run(_run())
@@ -920,17 +1526,41 @@ def _waiting_payload(symbol, market, timeframe, strategy_key, meta=None, updated
 async def _evaluate_full(
     symbol: str, market: str, timeframe: str, strategy_key: str,
     param_overrides: Optional[Dict[str, Any]] = None,
+    strategy_config_full: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """خط الأنابيب الكامل: جلب على الحلقة الرئيسية + حساب في خيط معزول."""
-    df_raw, now = await _fetch_window(symbol, market, timeframe)
+    """خط الأنابيب الكامل: جلب على الحلقة الرئيسية + حساب في خيط معزول.
+
+    ✅ LIVE-SYNC1 — الوضع الحرفي: نافذة الجلب تُحسب من متطلبات إحماء
+    التكوين، وتُجلب فريمات القواطع الأدق (قاطع الخروج 5m مثلاً) بنفس
+    نافذة الزمن — ثم يُقيّم المحرك بالتكوين الكامل عبر مزود متعدد الفريمات.
+    فشل جلب فريم أدق = تحذير واستمرار (المحرك يقيد تاريخياً كما في الباك-تست).
+    """
+    window_candles = WINDOW_CANDLES
+    ltf_frames: Dict[str, pd.DataFrame] = {}
+    if strategy_config_full is not None:
+        window_candles = _required_window_candles(strategy_config_full, timeframe)
+    df_raw, now = await _fetch_window(symbol, market, timeframe, candles=window_candles)
+    if strategy_config_full is not None:
+        for tf in _discover_ltf_timeframes(strategy_config_full, timeframe):
+            try:
+                ltf_df, _ = await _fetch_window(symbol, market, tf,
+                                                candles=window_candles * 4)
+                if ltf_df is not None and not ltf_df.empty:
+                    ltf_frames[tf] = ltf_df
+            except Exception:  # noqa: BLE001 — فريم أدق فاشل = تقييد تاريخي
+                logger.warning(
+                    "LIVE-SYNC1: فشل جلب فريم القاطع الأدق %s (%s) — "
+                    "التقييد التاريخي يسود", tf, symbol)
     return await asyncio.to_thread(
-        _evaluate_compute, df_raw, symbol, market, timeframe, strategy_key, now, param_overrides,
+        _evaluate_compute, df_raw, symbol, market, timeframe, strategy_key, now,
+        param_overrides, strategy_config_full, ltf_frames or None, window_candles,
     )
 
 
 async def evaluate_live_signal(
     symbol: str, market: str, timeframe: str, strategy: str,
     param_overrides: Optional[Dict[str, Any]] = None,
+    strategy_config_full: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """نقطة الدخول العامة — كاش نجاح 10s + كاش سلبي للفشل المؤقت + دمج
     الطلبات المتزامنة بانتظار غير حاجب + سقف زمني صارم.
@@ -944,37 +1574,55 @@ async def evaluate_live_signal(
       3. حساب جارٍ لنفس المفتاح → انتظر نتيجته (غير حاجب) وارث كاشه.
       4. حساب كامل — وعند الفشل المؤقت يُخزَّن الكاش السلبي للجميع.
     """
-    key_strategy = strategy.strip().lower()
-    if key_strategy not in _STRATEGY_ALIASES:
-        raise LiveStrategyError(
-            f"Unsupported strategy: {strategy!r} — supported: 'zigzag_fib' "
-            "(ZLF — المحرك الحالي) و 'zigzag_fib_e2e' "
-            "(ZLF-End-To-End — المحرك المنفصل — ROUND22) و 'zigzag_fib_e2e_trendy' "
-            "(ZLF-End-To-End-Trendy — الزقزاق البطل e2e الترنديه — ROUND32) و "
-            "'zigzag_fib_e2e_blazing' "
-            "(ZLF-End-To-End-Blazing — الترندية الملتهبة S1/S2/S3+N5/N6 — R69) و "
-            "'zigzag_fib_e2e_trendy_macd' "
-            "(PRO73 — الترندية الماكدية: بوابة الموشرات 67 نسخة + الحالات) و "
-            "'zigzag_fib_e2e_blazing_macd' "
-            "(PRO73 — الملتهبة الماكدية: بوابة الموشرات 67 نسخة + الحالات)"
-        )
-    strategy_key = _STRATEGY_ALIASES[key_strategy]
-    # ✅ ROUND21: تحقق التجاوزات قبل أي شيء (خطأ عقد → 400) + توقيعها في مفتاح الكاش
-    # ✅ ROUND22: تحقق حسب المحرك — للمحرك المنفصل معاملاته الخاصة فقط
-    # ✅ ROUND32: للترندية معاملاتها الخاصة (الزقزاق + قوالب الترند الثلاثة)
-    # 🔥 R69: للملتهبة معاملاتها (الزقزاق + قوالب الترند — البوابة تقبل ن5/ن6)
-    # ✅ PRO73: للماكديين نفس معاملات أصليهما (الزقزاق + قوالب الترند) —
-    #           طبقة الموشرات قالبية داخل القالب (تُدار عبر خدمة التحكم لا query)
-    if strategy_key in ("zlf_e2e_blazing", "zlf_e2e_blazing_macd"):
-        applied = _normalize_blazing_overrides(param_overrides)
-    elif strategy_key in ("zlf_e2e_trendy", "zlf_e2e_trendy_macd"):
-        applied = _normalize_trendy_overrides(param_overrides)
-    elif strategy_key == "zlf_e2e":
-        applied = _normalize_e2e_overrides(param_overrides)
+    verbatim = strategy_config_full is not None
+    if verbatim:
+        if not isinstance(strategy_config_full, dict) \
+                or not strategy_config_full.get("indicators"):
+            raise LiveStrategyError(
+                "strategy_config_full يجب أن يكون تكوين استراتيجية كاملاً "
+                "(قاموساً فيه indicators غير فارغة)")
+        # ✅ MGO — وضع بوابة الهيكل الكبير داخل بصمة الكاش: قلب
+        # R7X_STRUCT_GATE (أو struct_gate الصريح) يفتح خانة كاش جديدة —
+        # لا يُقدّم جوابًا قديمًا بسياسة قديمة أبدًا.
+        _mgo_mode_sig = resolve_struct_gate_mode(
+            strategy_config_full, live=True)
+        strategy_key = ("verbatim:" + _verbatim_sig(strategy_config_full)
+                        + ":mgo=" + _mgo_mode_sig)
+        applied = dict(param_overrides) if param_overrides else None
     else:
-        applied = normalize_zlf_overrides(param_overrides)
-    override_sig = json.dumps(applied, sort_keys=True, separators=(",", ":")) if applied else ""
+        key_strategy = strategy.strip().lower()
+        if key_strategy not in _STRATEGY_ALIASES:
+            raise LiveStrategyError(
+                    f"Unsupported strategy: {strategy!r} — supported: 'zigzag_fib' "
+                "(ZLF — المحرك الحالي) و 'zigzag_fib_e2e' "
+                "(ZLF-End-To-End — المحرك المنفصل — ROUND22) و 'zigzag_fib_e2e_trendy' "
+                "(ZLF-End-To-End-Trendy — الزقزاق البطل e2e الترنديه — ROUND32) و "
+                "'zigzag_fib_e2e_blazing' "
+                "(ZLF-End-To-End-Blazing — الترندية الملتهبة S1/S2/S3+N5/N6 — R69) و "
+                "'zigzag_fib_e2e_trendy_macd' "
+                "(PRO73 — الترندية الماكدية: بوابة الموشرات 67 نسخة + الحالات) و "
+                "'zigzag_fib_e2e_blazing_macd' "
+                "(PRO73 — الملتهبة الماكدية: بوابة الموشرات 67 نسخة + الحالات)"
+            )
+        strategy_key = _STRATEGY_ALIASES[key_strategy]
+        # ✅ ROUND21: تحقق التجاوزات قبل أي شيء (خطأ عقد → 400) + توقيعها في مفتاح الكاش
+        # ✅ ROUND22: تحقق حسب المحرك — للمحرك المنفصل معاملاته الخاصة فقط
+        # ✅ ROUND32: للترندية معاملاتها الخاصة (الزقزاق + قوالب الترند الثلاثة)
+        # 🔥 R69: للملتهبة معاملاتها (الزقزاق + قوالب الترند — البوابة تقبل ن5/ن6)
+        # ✅ PRO73: للماكديين نفس معاملات أصليهما (الزقزاق + قوالب الترند) —
+        #           طبقة الموشرات قالبية داخل القالب (تُدار عبر خدمة التحكم لا query)
+        if strategy_key in ("zlf_e2e_blazing", "zlf_e2e_blazing_macd"):
+            applied = _normalize_blazing_overrides(param_overrides)
+        elif strategy_key in ("zlf_e2e_trendy", "zlf_e2e_trendy_macd"):
+            applied = _normalize_trendy_overrides(param_overrides)
+        elif strategy_key == "zlf_e2e":
+            applied = _normalize_e2e_overrides(param_overrides)
+        else:
+            applied = normalize_zlf_overrides(param_overrides)
+    override_sig = json.dumps(applied, sort_keys=True, separators=(",", ":"), default=str) if applied else ""
     key = _cache_key(symbol, market, timeframe, strategy_key) + (override_sig,)
+    # ✅ LIVE-SYNC1 — سقف أوسع للوضع الحرفي (إحماء أطول + فريمات القواطع)
+    eval_timeout = VERBATIM_TIMEOUT_SECONDS if verbatim else EVALUATION_TIMEOUT_SECONDS
 
     # 1) كاش طازج؟ ثم (كاش سلبي + تدهور لطيف للنجاح القديم)؟
     now_mono = _time.monotonic()
@@ -998,7 +1646,7 @@ async def evaluate_live_signal(
     if event is not None:
         # طلب آخر يحسب نفس المفتاح — انتظر نتيجته بدون تجميد حلقة الأحداث
         # (event.wait الحاجب كان يجمّد الحلقة كلها حتى 45 ثانية!)
-        if await asyncio.to_thread(event.wait, EVALUATION_TIMEOUT_SECONDS):
+        if await asyncio.to_thread(event.wait, eval_timeout):
             with _lock:
                 now_mono = _time.monotonic()
                 neg = _neg_cache.get(key)
@@ -1025,12 +1673,13 @@ async def evaluate_live_signal(
         started = _time.perf_counter()
         try:
             payload = await asyncio.wait_for(
-                _evaluate_full(key[0], key[1], key[2], strategy_key, applied or None),
-                timeout=EVALUATION_TIMEOUT_SECONDS,
+                _evaluate_full(key[0], key[1], key[2], strategy_key, applied or None,
+                               strategy_config_full if verbatim else None),
+                timeout=eval_timeout,
             )
         except asyncio.TimeoutError:
             # تجاوز السقف = فشل مؤقت بإجماع العقد (503) + كاش سلبي للقطيع
-            msg = f"evaluation timed out after {EVALUATION_TIMEOUT_SECONDS}s for {key[0]} {key[2]} — retry shortly"
+            msg = f"evaluation timed out after {eval_timeout}s for {key[0]} {key[2]} — retry shortly"
             _neg_put(key, msg)
             raise LiveStrategyTransientError(msg) from None
         except LiveStrategyTransientError as e:

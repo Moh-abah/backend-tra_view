@@ -1,0 +1,199 @@
+--- a/app/routers/exec.py
++++ b/app/routers/exec.py
+@@ -1657,6 +1657,28 @@
+     return ok_data(row)
+ 
+ 
++# ---------------------------------------------------------------------------
++# X34/§14.5 — ثوابت ومساعدات حزمة الشارت المركزية (R75)
++# ---------------------------------------------------------------------------
++EXEC_CHART_MAX_BARS = 5000  # سقف أعمدة النافذة المعروضة (حماية الخادم)
++
++_chart_fetch_engine = None
++
++
++def _chart_binance_engine():
++    """محرك جلب الشارت الحي — مثال واحد لكل عملية ببوابة ميزانية واحدة.
++
++    عزل C5: مستقل تماماً عن ميزانية الماسح ومسار الباك-تست والتقييم.
++    الجلب هنا قراءة خالصة لا تكتب في المتجر (عقد C7/C16 لحزمة الشارت).
++    """
++    global _chart_fetch_engine
++    if _chart_fetch_engine is None:
++        from app.services.fetch_engines import BinanceEngine
++
++        _chart_fetch_engine = BinanceEngine(rpm=90, chunk=1000)
++    return _chart_fetch_engine
++
++
+ @router.get("/chart/{symbol}/{tf}")
+ async def exec_chart(
+     symbol: str, tf: str,
+@@ -1670,7 +1692,18 @@
+     """X34 (§14.5) — حزمة الشارت المركزية: كل طبقات الشارت في نقطة واحدة.
+ 
+     حساب قراءة خالص — لا كتابة في أي جدول (C7/C16): الشموع من متجر
+-    الشموع/حلقات الماسح قراءةً فقط، والمؤشرات من نواة الزقزاق نفسها.
++    الشموع/حلقات الماسح قراءةً فقط، والمؤشرات من نواة الزقزاج نفسها.
++
++    R75 (تكافؤ الشارت المركزي — تقرير وكيل الفرونت):
++      1) كل الفريمات المدعومة: جلب حي من بايننس (قراءة خالصة بلا كتابة)
++         عند نقص تغطية المتجر/الحلقات — لا طبقة محصورة في 15m بعد الآن.
++      2) النافذة الأقدم من المتاح تُقصّ على أقدم بيانات مع window_clipped
++         في meta بدل إرجاع فراغ كامل.
++      3) إحماء EMA قبل from (جلب max_period شمعة إضافية قبل النافذة ثم
++         قصّ القيم خارجها) — نفس سلوك /indicators/apply.
++      4) مستويات الفيبو الثمانية الكاملة لعقد المحرك الموحد
++         (0 · 0.236 · 0.382 · 0.5 · 0.618 · 0.786 · 0.85415 · 1).
++      5) signal_code في علامات الإشارات (كود المصفوفة s1/s2/s3/…).
+     """
+     if _from is None or _to is None or _to <= _from:
+         raise AppError("EXEC_CHART_RANGE_INVALID",
+@@ -1680,12 +1713,69 @@
+ 
+     if tf not in candle_store.TIMEFRAME_MS:
+         raise AppError("MALFORMED_REQUEST", f"فريم غير مدعوم: {tf!r}")
+-    # 1) الشموع — المتجر أولاً ثم حلقات الماسح
+-    candles = await candle_store.read_range(symbol, tf, _from, _to)
+-    if not candles:
++    step = candle_store.tf_ms(tf)
++
++    # ---- R75-3: إحماء EMA قبل from (نفس سلوك /indicators/apply) ----------
++    periods = [int(x) for x in (ema_periods.split(",") if ema_periods
++                                else [50, 100, 200, 350, 500]) if int(x) > 0]
++    warmup_n = max(periods) if periods else 0
++
++    # ---- R75-1/2: نافذة محمية بسقف أعمدة + تجميع متعدد المصادر -----------
++    max_bars = EXEC_CHART_MAX_BARS
++    window_capped = False
++    win_from = _from
++    if (_to - _from) // step + 1 > max_bars:
++        # سقف النافذة يحمي الخادم من نطاقات ضخمة (90 يوماً على 1m…) —
++        # النافذة تُقصّ من بدايتها (آخر max_bars شمعة) مع وسم window_capped.
++        raw = _to - (max_bars - 1) * step
++        win_from = ((raw + step - 1) // step) * step  # أول حدّ شبكة ≥ raw
++        window_capped = True
++    warmup_from = win_from - warmup_n * step
++
++    merged: Dict[int, Dict] = {}
++    src_store = await candle_store.read_range(symbol, tf, warmup_from, _to)
++    for c in src_store:
++        merged[int(c["open_time"])] = c
++    data_sources: List[str] = ["store"] if src_store else []
++    if not src_store:
+         from app.engines.radar_supervisor import radar
+ 
+-        candles = radar.ring_read(symbol, tf, limit=5000, to_ms=_to)
++        ring = radar.ring_read(symbol, tf, limit=max_bars, to_ms=_to)
++        for c in ring:
++            merged.setdefault(int(c["open_time"]), c)
++        if ring:
++            data_sources.append("radar_ring")
++
++    # تغطية النافذة (+الإحماء) ناقصة؟ (فريم غير مخزن · نطاق أعمق من المتجر
++    # · بداية متأخرة) → جلب حي من بايننس — قراءة خالصة لا تكتب في المتجر.
++    live_fetch_error = None
++    times_sorted = sorted(merged)
++    covers_start = bool(times_sorted) and times_sorted[0] <= warmup_from + step
++    covers_end = bool(times_sorted) and times_sorted[-1] >= _to - 2 * step
++    if not (covers_start and covers_end):
++        try:
++            live = await _chart_binance_engine().fetch_range(
++                symbol, tf, warmup_from, _to)
++        except Exception as exc:  # noqa: BLE001 — طبقة الشارت لا تسقط بفشل مصدر
++            live = []
++            live_fetch_error = f"binance: {str(exc)[:160]}"
++        added_live = 0
++        for c in live:
++            t = int(c["open_time"])
++            if t not in merged:
++                merged[t] = c
++                added_live += 1
++        if added_live:
++            data_sources.append("live_fetch")
++
++    # السلسلة الممتدة (إحماء + نافذة) للـEMA، والنافذة لكل طبقات العرض
++    ext_times = [t for t in sorted(merged) if t >= warmup_from]
++    candles = [merged[t] for t in ext_times if t >= win_from]
++
++    # ---- R75-2: قصّ النافذة على المتاح + شفافية كاملة في meta ------------
++    available_from = int(candles[0]["open_time"]) if candles else None
++    window_clipped = bool(candles) and available_from > _from
++
+     # 2) الزقزاج — نفس خوارزمية أسرة بوابة 1 (الطول من الإعدادات)
+     from app.engines.radar_supervisor import radar as _radar
+     from app.services.radar_gates import ema_series
+@@ -1707,6 +1797,8 @@
+             "confirmed": True,
+         } for p in confirmed if 0 <= p["bar"] < len(candles)]
+     # 3) الفيبو — مشتق من آخر موجة زقزاق مؤكدة
++    #    R75: المستويات الثمانية الكاملة — نفس مستويات قرار المحرك الحرفية
++    #    (أعمدة ind_zzf_level_* في شارت الباك-تست ZZF/TL5i) لعقد واحد.
+     fibo = None
+     if len(pivots) >= 2:
+         last_two = pivots[-2:]
+@@ -1718,27 +1810,29 @@
+         fibo = {
+             "levels": [
+                 {"ratio": r, "price": hi - diff * r}
+-                for r in (0.236, 0.382, 0.5, 0.618, 0.786)
++                for r in (0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 0.85415, 1.0)
+             ],
+             "swing": {"from": swing_from, "to": swing_to},
+         }
+-    # 4) طبقات EMA على فريم الشارت
+-    periods = [int(x) for x in (ema_periods.split(",") if ema_periods
+-                                else [50, 100, 200, 350, 500]) if int(x) > 0]
++    # 4) طبقات EMA على فريم الشارت — R75-3: تُحسب على السلسلة الممتدة
++    #    (الإحماء قبل النافذة) ثم تُقصّ القيم خارج النافذة: أول قيمة غير
++    #    فارغة تظهر من أول شمعة عرض — مثل /indicators/apply تماماً.
+     ema_layers = []
+-    if candles:
+-        closes = [c["close"] for c in candles]
++    if ext_times:
++        closes_ext = [merged[t]["close"] for t in ext_times]
++        win_start_idx = len(ext_times) - len(candles)
+         for p in periods:
+-            vals = ema_series(closes, p)
++            vals = ema_series(closes_ext, p)
+             ema_layers.append({
+                 "period": p,
+                 "values": [
+-                    {"time": int(candles[i]["open_time"]), "value": v}
+-                    for i, v in enumerate(vals) if v is not None
++                    {"time": int(t), "value": v}
++                    for i, (t, v) in enumerate(zip(ext_times, vals))
++                    if i >= win_start_idx and v is not None
+                 ],
+             })
+-    # 5) علامات الإشارات (بحالتها الراهنة — §4.7)
+-    from app.models.radar_models import RadarSignal
++    # 5) علامات الإشارات (بحالتها الراهنة — §4.7) + كود المصفوفة (R75-5)
++    from app.models.radar_models import RadarSignal, extract_signal_code
+ 
+     maker = r70_session_maker()
+     async with maker() as session:
+@@ -1754,6 +1848,7 @@
+         "signal_id": int(r.id), "signal_candle_time": int(r.signal_candle_time),
+         "type": r.type, "price": r.price, "state": r.state,
+         "strategy": r.strategy,
++        "signal_code": extract_signal_code(r.payload),
+     } for r in sig_rows]
+     # 6) علامات الصفقات (إحداثيات الدخول والخروج والربح — §14.5)
+     async with maker() as session:
+@@ -1787,5 +1882,15 @@
+             "ema_periods": periods, "zigzag_length": zz_len,
+             "strategy": strategy, "account_id": account_id,
+             "snapshot_at": _iso(_utcnow()),
++            # R75 — شفافية النافذة والمصادر (عقد الشارت المركزي)
++            "window_from": available_from,
++            "available_from": available_from,
++            "window_clipped": window_clipped,
++            "window_capped": window_capped,
++            "max_bars": max_bars,
++            "warmup_bars": warmup_n,
++            "data_sources": data_sources,
++            "live_fetch_error": live_fetch_error,
++            "supported_tfs": sorted(candle_store.TIMEFRAME_MS.keys()),
+         },
+     })

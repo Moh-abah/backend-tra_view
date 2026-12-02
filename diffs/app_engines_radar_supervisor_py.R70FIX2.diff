@@ -1,0 +1,427 @@
+--- /home/z/my-project/tool-results/evalscan/r70fix2-work/baseline/radar_supervisor.py	2026-11-26 07:58:02.942659163 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/engines/radar_supervisor.py	2026-11-26 07:48:32.787368572 +0000
+@@ -21,17 +21,18 @@
+ from datetime import datetime, timezone
+ from typing import Any, Deque, Dict, List, Optional, Set, Tuple
+ 
+-from sqlalchemy import func, select
++from sqlalchemy import delete, func, select
+ 
+ from app.models.radar_models import (
+     RadarBlacklist,
++    RadarCandleCache,
+     RadarCoinState,
+     RadarHotLog,
+     RadarSettings,
+     RadarShadowLog,
+     RadarSignal,
+ )
+-from app.models.store_models import MarketSymbol
++from app.models.store_models import Candle, MarketSymbol
+ from app.services import blacklist_service, candle_store
+ from app.services.r70_boot_lock import EngineBootGuard, RADAR_ENGINE_LOCK_KEY
+ from app.services.market_catalog import _is_technically_clean
+@@ -40,7 +41,7 @@
+ 
+ logger = logging.getLogger(__name__)
+ 
+-VERSION = "r70-radar-1.0.0"
++VERSION = "r70-radar-1.1.0"
+ 
+ 
+ def _utcnow() -> datetime:
+@@ -155,6 +156,10 @@
+         self._fetcher = BinanceEngine(rpm=90)
+         # إحصاءات
+         self.staleness_ms: Optional[int] = None
++        # ✅ R70FIX2 — ملاحظة النشاط الجارية (تشخيص الكلب) + حارس دوران الإحياء
++        self.busy_note: str = ""
++        self._revive_window_start: float = 0.0
++        self._revive_window_count: int = 0
+         # ✅ R70FIX1 — حارس إقلاع عابر للعمليات (محرك واحد عبر كل عمال uvicorn)
+         self._boot_guard = EngineBootGuard("radar", RADAR_ENGINE_LOCK_KEY)
+ 
+@@ -220,7 +225,14 @@
+             self._loop = None
+ 
+     def _watchdog_loop(self) -> None:
+-        """كلب المراقبة — يفحص النبض كل 15 ثانية ويحيي إن مات."""
++        """كلب المراقبة — يفحص النبض كل 15 ثانية ويحيي إن مات.
++
++        ✅ R70FIX2: النبض يعني «تقدماً» — يُحدَّث الآن من كل نشاط فعلي
++        (تهيئة الحلقات/تمديد حلقة/دورة باردة/نبضة حارة) لا من حلقة المشرف
++        وحدها؛ فلا يُقتل المحرك زوراً أثناء تهيئة طويلة أو مسح بطيء كما حدث
++        في الإنتاج (نبض متوقف 90s ← إحياء ← استئناف 0 حلقة ← جلب كامل من أول
++        عملة ← يُقتل ثانيةً ← … إلى ما لا نهاية). مع حارس دوران إحياء.
++        """
+         while True:
+             time.sleep(15.0)
+             try:
+@@ -228,22 +240,46 @@
+                     continue
+                 stale = (time.time() - self.last_beat) > 90.0
+                 dead = self._thread is None or not self._thread.is_alive()
+-                if stale or dead:
+-                    self.revives += 1
+-                    logger.warning(
+-                        "🛰️ R70 كلب المراقبة: نبض متوقف (%.0fs) — إحياء #%d",
+-                        time.time() - self.last_beat, self.revives,
+-                    )
+-                    try:
+-                        self.stop()
+-                    except Exception:  # noqa: BLE001
+-                        pass
+-                    self.running = True
+-                    self.start()
+-                    self.last_beat = time.time()
++                if not (stale or dead):
++                    continue
++                now_mono = time.monotonic()
++                if now_mono - self._revive_window_start > 900.0:
++                    self._revive_window_start = now_mono
++                    self._revive_window_count = 0
++                # خيط ميت = إحياء فوري دائماً؛ النبض المتوقف وحده يخضع لهدنة الدوران
++                if stale and not dead:
++                    self._revive_window_count += 1
++                    if self._revive_window_count > 5:
++                        logger.critical(
++                            "🛰️ R70 كلب المراقبة: نبض متوقف (%.0fs) مع دوران إحياء "
++                            "(%d خلال 15 دقيقة) — تخطّ هذه الجولة (آخر نشاط: %s)",
++                            time.time() - self.last_beat,
++                            self._revive_window_count,
++                            self.busy_note or "غير معروف",
++                        )
++                        continue
++                self.revives += 1
++                logger.warning(
++                    "🛰️ R70 كلب المراقبة: نبض متوقف (%.0fs) — إحياء #%d (آخر نشاط: %s)",
++                    time.time() - self.last_beat, self.revives,
++                    self.busy_note or "غير معروف",
++                )
++                try:
++                    self.stop()
++                except Exception:  # noqa: BLE001
++                    pass
++                self.running = True
++                self.start()
++                self.last_beat = time.time()
+             except Exception:  # noqa: BLE001
+                 logger.exception("🛰️ R70 كلب المراقبة استثناء (non-fatal)")
+ 
++    def _touch(self, note: Optional[str] = None) -> None:
++        """نبضة تقدّم (R70FIX2) — تحدّث النبض دائماً وملاحظة النشاط إن أُعطيت."""
++        self.last_beat = time.time()
++        if note:
++            self.busy_note = note
++
+     async def _supervise(self) -> None:
+         self.last_beat = time.time()
+         # استئناف الحلقات من متجر الشموع (قراءة فقط — §4.9)
+@@ -286,30 +322,98 @@
+     # حلقات الشموع: تهيئة من المتجر (قراءة فقط) + تمديد حي (§4.9)
+     # ------------------------------------------------------------------
+     async def _bootstrap_rings_from_store(self) -> None:
+-        """تهيئة الحلقات من متجر الشموع إن وُجدت تغطية — بلا كتابة أبداً."""
++        """تهيئة الحلقات من متجر الشموع + كاش الماسح — قراءة فقط، بلا كتابة.
++
++        ✅ R70FIX2:
++          · دفعات من 100 عملة/استعلام بأعمدة خفيفة بدل N+1 استعلام متسلسل —
++            كان العدد (عملات×فريمات) من الجلسات المستقلة (NullPool = اتصال
++            جديد لكل جلسة) يوقف النبض >90 ثانية قبل دخول حلقة المشرف،
++            فيقتله الكلب زوراً ويبدأ كل شيء من الصفر.
++          · يقرأ كاش الماسح الخاص (radar_candle_cache — فيه ما جلبه الماسح
++            نفسه) أولاً، ثم متجر الإنتاج للعملات التي يغطيها، ثم يدمج.
++          · نبضة تقدّم مع كل دفعة — لا مظهر «توقف» ولا قتل زوراً بعد الآن.
++        """
+         try:
+             settings = await self.get_settings()
+             need_tfs = {settings.gate1_timeframe, settings.gate2_htf_timeframe}
+             maker = r70_session_maker()
+             async with maker() as session:
+                 rows = (await session.execute(
+-                    select(RadarCoinState.symbol)
++                    select(RadarCoinState.symbol).order_by(RadarCoinState.symbol.asc())
+                 )).scalars().all()
++            if not rows:
++                logger.info("🛰️ R70 استؤنفت 0 حلقة شموع من المتجر (قراءة فقط)")
++                return
++            syms = list(rows)
+             s0 = await self.get_settings()
+-            for sym in rows:
+-                for tf in need_tfs:
+-                    step = candle_store.tf_ms(tf)
+-                    now_ms = int(time.time() * 1000)
+-                    from_ms = now_ms - self._ring_size_for(tf, s0) * step
++            n_chunks = (len(syms) + 99) // 100
++            for tf in need_tfs:
++                self._touch(f"bootstrap:{tf}")
++                step = candle_store.tf_ms(tf)
++                size = self._ring_size_for(tf, s0)
++                now_ms = int(time.time() * 1000)
++                from_ms = now_ms - size * step
++                for ci in range(n_chunks):
++                    chunk = syms[ci * 100:(ci + 1) * 100]
++                    self._touch(f"bootstrap:{tf}:{ci + 1}/{n_chunks}")
++                    # 1) كاش الماسح الخاص لهذه الدفعة (استئناف الإقلاع — R70FIX2)
++                    cache_rows: Dict[str, Dict[int, Dict]] = {}
+                     try:
+-                        candles = await candle_store.read_range(sym, tf, from_ms, now_ms)
++                        async with maker() as session:
++                            q = select(
++                                RadarCandleCache.symbol, RadarCandleCache.open_time,
++                                RadarCandleCache.open, RadarCandleCache.high,
++                                RadarCandleCache.low, RadarCandleCache.close,
++                                RadarCandleCache.volume,
++                            ).where(
++                                RadarCandleCache.symbol.in_(chunk),
++                                RadarCandleCache.timeframe == tf,
++                                RadarCandleCache.open_time >= from_ms,
++                            ).order_by(RadarCandleCache.symbol.asc(),
++                                       RadarCandleCache.open_time.asc())
++                            for sym, t, o, h, l, c, v in (await session.execute(q)).all():
++                                cache_rows.setdefault(sym, {})[int(t)] = {
++                                    "open_time": int(t), "open": float(o),
++                                    "high": float(h), "low": float(l),
++                                    "close": float(c), "volume": float(v),
++                                }
+                     except Exception:  # noqa: BLE001
+-                        candles = []
+-                    if candles:
+-                        ring = _CandleRing()
+-                        ring.candles.extend(candles)
+-                        ring.last_open = candles[-1]["open_time"]
+-                        self._rings[(sym, tf)] = ring
++                        logger.exception("🛰️ R70 bootstrap: قراءة كاش الماسح فشلت (non-fatal)")
++                    # 2) متجر الإنتاج لهذه الدفعة (قراءة فقط §4.9)
++                    prod_rows: Dict[str, Dict[int, Dict]] = {}
++                    try:
++                        async with maker() as session:
++                            q = select(
++                                Candle.symbol, Candle.open_time,
++                                Candle.open, Candle.high,
++                                Candle.low, Candle.close,
++                                Candle.volume,
++                            ).where(
++                                Candle.symbol.in_(chunk),
++                                Candle.timeframe == tf,
++                                Candle.open_time >= from_ms,
++                            ).order_by(Candle.symbol.asc(), Candle.open_time.asc())
++                            for sym, t, o, h, l, c, v in (await session.execute(q)).all():
++                                prod_rows.setdefault(sym, {})[int(t)] = {
++                                    "open_time": int(t), "open": float(o),
++                                    "high": float(h), "low": float(l),
++                                    "close": float(c), "volume": float(v),
++                                }
++                    except Exception:  # noqa: BLE001
++                        logger.exception("🛰️ R70 bootstrap: قراءة متجر الإنتاج فشلت (non-fatal)")
++                    # 3) دمج الدفعة: متجر الإنتاج أولاً ثم كاش الماسح يملأ الناقص
++                    for sym in chunk:
++                        merged = dict(prod_rows.get(sym, {}))
++                        for t, c in cache_rows.get(sym, {}).items():
++                            merged.setdefault(t, c)
++                        if merged:
++                            ordered = [merged[t] for t in sorted(merged)]
++                            ring = self._rings.get((sym, tf))
++                            if ring is None:
++                                ring = _CandleRing(maxlen=size)
++                                self._rings[(sym, tf)] = ring
++                            ring.candles.extend(ordered)
++                            ring.last_open = ordered[-1]["open_time"]
+             logger.info("🛰️ R70 استؤنفت %d حلقة شموع من المتجر (قراءة فقط)",
+                         len(self._rings))
+         except Exception:  # noqa: BLE001
+@@ -326,6 +430,7 @@
+ 
+     async def _ensure_ring(self, symbol: str, timeframe: str,
+                            min_candles: Optional[int] = None) -> _CandleRing:
++        self._touch(f"ring:{symbol}:{timeframe}")
+         s = await self.get_settings()
+         size = self._ring_size_for(timeframe, s)
+         if min_candles is None:
+@@ -345,20 +450,27 @@
+         if stale and (time.monotonic() - ring.last_fetch_mono) > 5.0:
+             ring.last_fetch_mono = time.monotonic()
+             try:
+-                # من المتجر أولاً (قراءة فقط) — والفارق الأحدث حياً من مساره القائم
+-                candles = []
+-                try:
+-                    if not ring.candles:
+-                        from_ms = now_ms - max(min_candles, size) * step
++                # من المتجر أولاً (قراءة فقط §4.9) + كاش الماسح الخاص (R70FIX2)
++                if not ring.candles:
++                    from_ms = now_ms - max(min_candles, size) * step
++                    candles = []
++                    try:
+                         candles = await candle_store.read_range(
+                             symbol, timeframe, from_ms, now_ms
+                         )
+-                except Exception:  # noqa: BLE001
+-                    candles = []
+-                if candles:
+-                    ring.candles.clear()
+-                    ring.candles.extend(candles)
+-                    ring.last_open = candles[-1]["open_time"]
++                    except Exception:  # noqa: BLE001
++                        candles = []
++                    merged = {c["open_time"]: c for c in candles}
++                    cache_candles = await self._read_cache_range(
++                        symbol, timeframe, from_ms, now_ms
++                    )
++                    for c in cache_candles:
++                        merged.setdefault(c["open_time"], c)
++                    if merged:
++                        ordered = [merged[t] for t in sorted(merged)]
++                        ring.candles.clear()
++                        ring.candles.extend(ordered)
++                        ring.last_open = ordered[-1]["open_time"]
+                 # التمديد الحي من بايننس (بميزانية الماسح — لا كاش إنتاج)
+                 start_ms = (ring.last_open + step) if ring.last_open is not None else (
+                     now_ms - max(min_candles, size) * step
+@@ -367,11 +479,16 @@
+                     fetched = await self._fetcher.fetch_range(
+                         symbol, timeframe, start_ms, now_ms - step
+                     )
++                    new_ones: List[Dict] = []
+                     seen = ring.last_open
+                     for c in fetched:
+                         if seen is None or c["open_time"] > seen:
+                             ring.candles.append(c)
+                             ring.last_open = c["open_time"]
++                            new_ones.append(c)
++                    # ✅ R70FIX2 — خزّن الجديد في كاش الماسح (استئناف الإقلاع)
++                    if new_ones:
++                        await self._write_cache_batch(symbol, timeframe, new_ones)
+             except Exception as exc:  # noqa: BLE001
+                 logger.debug("radar ring %s %s fetch: %s", symbol, timeframe, exc)
+         return ring
+@@ -395,6 +512,87 @@
+         return max(0, int(time.time() * 1000) - ring.last_open)
+ 
+     # ------------------------------------------------------------------
++    # كاش شموع الماسح (✅ R70FIX2) — ملك الماسح وحده؛ لا يمس متجر الإنتاج
++    # ------------------------------------------------------------------
++    async def _read_cache_range(self, symbol: str, timeframe: str,
++                                from_ms: int, to_ms: int) -> List[Dict]:
++        """قراءة نطاق من كاش الماسح — فشلها غير قاتل (يعود فارغاً)."""
++        try:
++            maker = r70_session_maker()
++            async with maker() as session:
++                rows = (await session.execute(
++                    select(RadarCandleCache)
++                    .where(RadarCandleCache.symbol == symbol,
++                           RadarCandleCache.timeframe == timeframe,
++                           RadarCandleCache.open_time >= from_ms,
++                           RadarCandleCache.open_time <= to_ms)
++                    .order_by(RadarCandleCache.open_time.asc())
++                )).scalars().all()
++            return [
++                {"open_time": int(r.open_time), "open": float(r.open),
++                 "high": float(r.high), "low": float(r.low),
++                 "close": float(r.close), "volume": float(r.volume)}
++                for r in rows
++            ]
++        except Exception:  # noqa: BLE001
++            return []
++
++    async def _write_cache_batch(self, symbol: str, timeframe: str,
++                                 candles: List[Dict]) -> None:
++        """خزّن شموعاً جلبها الماسح في كاشه — إدخال الناقص فقط (idempotent)."""
++        try:
++            if not candles:
++                return
++            maker = r70_session_maker()
++            times = sorted({int(c["open_time"]) for c in candles})
++            async with maker() as session:
++                existing = set((await session.execute(
++                    select(RadarCandleCache.open_time).where(
++                        RadarCandleCache.symbol == symbol,
++                        RadarCandleCache.timeframe == timeframe,
++                        RadarCandleCache.open_time >= times[0],
++                        RadarCandleCache.open_time <= times[-1],
++                    )
++                )).scalars().all())
++                by_time = {int(c["open_time"]): c for c in candles}
++                missing = [t for t in times if t not in existing]
++                if missing:
++                    session.add_all([
++                        RadarCandleCache(
++                            symbol=symbol, timeframe=timeframe, open_time=t,
++                            open=float(by_time[t]["open"]),
++                            high=float(by_time[t]["high"]),
++                            low=float(by_time[t]["low"]),
++                            close=float(by_time[t]["close"]),
++                            volume=float(by_time[t].get("volume") or 0.0),
++                        )
++                        for t in missing
++                    ])
++                    await session.commit()
++        except Exception:  # noqa: BLE001
++            logger.debug("radar cache write %s %s failed (non-fatal)",
++                         symbol, timeframe)
++
++    async def _trim_candle_cache(self, days: int = 45) -> None:
++        """تقليم كاش الماسح: الأقدم من N يوماً يُحذف (حجم محدود دائماً)."""
++        try:
++            cutoff_ms = int(time.time() * 1000) - days * 86_400_000
++            maker = r70_session_maker()
++            async with maker() as session:
++                result = await session.execute(
++                    delete(RadarCandleCache).where(
++                        RadarCandleCache.open_time < cutoff_ms
++                    )
++                )
++                await session.commit()
++            deleted = int(getattr(result, "rowcount", 0) or 0)
++            if deleted:
++                logger.info("🛰️ R70 قلّم %d شمعة من كاش الماسح (أقدم من %d يوماً)",
++                            deleted, days)
++        except Exception:  # noqa: BLE001
++            logger.debug("radar cache trim failed (non-fatal)")
++
++    # ------------------------------------------------------------------
+     # الدورة الباردة — تقييم البوابتين (تأهيلاً واستمراراً §4.3)
+     # ------------------------------------------------------------------
+     async def _cold_loop(self, settings: RadarSettings) -> None:
+@@ -472,6 +670,7 @@
+             state = existing.get(sym)
+             if state is None:
+                 continue
++            self._touch(f"cold:{sym}")
+             g1ring = await self._ensure_ring(sym, s.gate1_timeframe)
+             g2ring = await self._ensure_ring(sym, s.gate2_htf_timeframe)
+             g1 = evaluate_gate1(
+@@ -530,12 +729,18 @@
+                                         "gate2": bool(g2["passed"])},
+                     ))
+                 await session.commit()
++            # سجل تقدّم الدورة الباردة (لا مظهر «توقف» أثناء المسح الطويل)
++            if checked % 100 == 0:
++                logger.info("🛰️ R70 دورة باردة جارية: %d/%d عملة · مؤهل %d · %.0fs",
++                            checked, len(universe), passed, time.monotonic() - t0)
+         logger.info(
+             "🛰️ R70 دورة باردة اكتملت: %d عملة · مؤهل %d · حار %d · %.1fs",
+             checked, passed,
+             sum(1 for r in existing.values() if r.section == "hot"),
+             time.monotonic() - t0,
+         )
++        # ✅ R70FIX2 — تقليم كاش الماسح بعد كل دورة (حجم محدود دائماً)
++        await self._trim_candle_cache()
+ 
+     # ------------------------------------------------------------------
+     # الروابط (جسر C4 — استيراد فقط · تعدد روابط نشطة)
+@@ -657,6 +862,7 @@
+         for sym, specs in targets.items():
+             if self._stop_flag.is_set():
+                 break
++            self._touch(f"hot:{sym}")
+             for spec in specs:
+                 scanned += 1
+                 recorded += await self._scan_symbol(sym, spec, hot_syms)
+@@ -809,6 +1015,7 @@
+                     "revives": self.revives,
+                     "last_beat_at": _iso(datetime.fromtimestamp(self.last_beat, tz=timezone.utc))
+                     if self.last_beat else None,
++                    "busy_note": self.busy_note or None,
+                 },
+             },
+             "broadcast": {

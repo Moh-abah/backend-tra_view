@@ -1,0 +1,1 @@
+{"ok":true,"data":{"max_quote_per_order":200.0,"max_open_positions":10,"max_positions_per_symbol":2,"daily_loss_limit_pct":5.0,"duplicate_protection":true,"applies_at":"immediate"}}

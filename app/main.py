@@ -36,6 +36,15 @@ from app.routers import (
     websocket,
 )
 
+# ✅ R70 — محركات الجولة: التقييم · الماسح · التنفيذ · الإشعارات (وحدات معزولة — T1/T2)
+from app.routers import (  # noqa: E402
+    eval as r70_eval_router,
+    exec as r70_exec_router,
+    liquidity as r72_liquidity_router,
+    notifications_router as r70_notifications_router,
+    radar as r70_radar_router,
+)
+
 # ----------------------------------------------------------------------------
 # Logging
 # ----------------------------------------------------------------------------
@@ -83,8 +92,79 @@ async def lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001
         logger.exception("Storage health report failed (non-fatal)")
 
+    # ✅ R70 — إقلاع محركات الجولة (بذرة البلاك ليست + سوق الماسح + المحركان الحيّان)
+    try:
+        from app.services.blacklist_service import ensure_blacklist_seeded
+
+        await ensure_blacklist_seeded()
+        logger.info("R70: بلاك ليست جاهزة (137 مرجعية عند أول تهيئة)")
+    except Exception:  # noqa: BLE001
+        logger.exception("R70 blacklist seed failed (non-fatal)")
+    try:
+        from app.services.market_catalog import startup_refresh
+
+        await startup_refresh()
+        logger.info("R70: سجل السوق الموحد جاهز (market_symbols)")
+    except Exception:  # noqa: BLE001
+        logger.exception("R70 market catalog refresh failed (non-fatal)")
+    # ✅ EVAL-FIX1 (E3) — استشفاء إقلاع التقييم: التشغيلات التي مات مالكها
+    # مع إعادة النشر تُقلب إلى paused (قابلة للاستئناف) بدل يتيمة أبدية.
+    # تحت قفل استشاري (EVAL_BOOT_LOCK_KEY) ينفذها عامل uvicorn واحد فقط.
+    try:
+        from app.services.eval_coordinator import coordinator as _eval_coord
+
+        _recovered = await _eval_coord.recover_stale_runs()
+        if _recovered.get("recovered_to_paused"):
+            logger.info(
+                "EVAL-FIX1: استشفاء الإقلاع — %s", _recovered,
+            )
+    except Exception:  # noqa: BLE001
+        logger.exception("EVAL-FIX1 eval boot recovery failed (non-fatal)")
+    try:
+        from app.engines.radar_supervisor import radar
+
+        radar.start()
+        logger.info("R70: محرك الماسح أقلع")
+    except Exception:  # noqa: BLE001
+        logger.exception("R70 radar start failed (non-fatal)")
+    try:
+        from app.engines.exec_supervisor import exec_engine
+
+        exec_engine.start()
+        logger.info("R70: محرك التنفيذ أقلع")
+    except Exception:  # noqa: BLE001
+        logger.exception("R70 exec start failed (non-fatal)")
+    # ✅ R72 — إقلاع ماسح السيولة الخام المستقل (كل عملات السوق — بلا بوابات)
+    try:
+        from app.engines.liquidity_supervisor import liquidity_engine
+
+        liquidity_engine.start()
+        logger.info("R72: ماسح السيولة الخام أقلع")
+    except Exception:  # noqa: BLE001
+        logger.exception("R72 liquidity scanner start failed (non-fatal)")
+
     yield
 
+    # ✅ R70 — إيقاف المحركين الحيّين قبل إغلاق القاعدة
+    try:
+        from app.engines.radar_supervisor import radar
+
+        radar.stop()
+    except Exception:  # noqa: BLE001
+        logger.exception("R70 radar stop failed (non-fatal)")
+    try:
+        from app.engines.exec_supervisor import exec_engine
+
+        exec_engine.stop()
+    except Exception:  # noqa: BLE001
+        logger.exception("R70 exec stop failed (non-fatal)")
+    # ✅ R72 — إيقاف ماسح السيولة الخام قبل إغلاق القاعدة
+    try:
+        from app.engines.liquidity_supervisor import liquidity_engine
+
+        liquidity_engine.stop()
+    except Exception:  # noqa: BLE001
+        logger.exception("R72 liquidity scanner stop failed (non-fatal)")
     try:
         await close_db()
         logger.info("Database connection closed")
@@ -235,6 +315,18 @@ app.include_router(overlays.router, prefix=f"{API_PREFIX}/overlays")  # ✅ ال
 app.include_router(live_strategy.router, prefix=f"{API_PREFIX}/live")  # ✅ الجولة 16: GET /live/strategy/signal
 app.include_router(agent_report.router, prefix=f"{API_PREFIX}/agent")  # ✅ ROUND34: تقرير وكيل الفرونت (GET /agent/report · /agent/report/live · /agent/health)
 app.include_router(exit_strategy.router, prefix=f"{API_PREFIX}/exit-strategy")  # ✅ ROUND40: محرك الخروج (health · defaults · validate · describe · backtest)
+
+# ✅ R70 — المحركات الثلاثة + الإشعارات (109 نقاط · عزل كامل C9/C16)
+app.include_router(r70_eval_router.router, prefix=f"{API_PREFIX}/eval")        # 🧪 محرك التقييم (37 نقطة)
+app.include_router(r70_radar_router.router, prefix=f"{API_PREFIX}/radar")      # 🛰️ محرك الماسح (34 نقطة)
+app.include_router(r72_liquidity_router.router, prefix=f"{API_PREFIX}/radar")   # 💧 ماسح السيولة الخام (4 نقاط — /radar/liquidity/*)
+app.include_router(r70_exec_router.router, prefix=f"{API_PREFIX}/exec")        # ⚡ محرك التنفيذ (34 نقطة)
+app.include_router(r70_notifications_router.router, prefix=f"{API_PREFIX}/notifications")  # 🔔 الإشعارات (4 نقاط)
+
+# ✅ R70 — معالج أخطاء المظروف الموحد (للمحركات الجديدة فقط — لا يمس القائم)
+from app.envelope import register_exception_handlers  # noqa: E402
+
+register_exception_handlers(app)
 
 
 # ----------------------------------------------------------------------------

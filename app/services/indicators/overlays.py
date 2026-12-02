@@ -1281,6 +1281,8 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                                          "ema_source", "ema_offset", "ema_gate",
                                          "ema_stack_mode", "ema_stack_base",
                                          "zone_exit_resolution", "zone_exit_length",
+                                         "peak_exit_resolution", "peak_exit_length",
+                                         "peak_exit_use_prev",
                                          "zone_resolution", "zone_length",
                                          "struct_reversal_pct",
                                          "ema_break_length", "ema_break_drop_pct"},

@@ -1,0 +1,9 @@
+== mini sweep: 5 symbols · 15m · window 1600 ==
+   BTCUSDT: fetch    326ms · compute   1322ms · events 4 {'S1': 4} · gate-blocked-yet-captured 4
+   ETHUSDT: fetch    228ms · compute     76ms · events 4 {'S1': 2, 'S2': 2} · gate-blocked-yet-captured 4
+   SOLUSDT: fetch    199ms · compute     63ms · events 5 {'S1': 4, 'S2': 1} · gate-blocked-yet-captured 5
+  DOGEUSDT: fetch    247ms · compute     62ms · events 15 {'S2': 5, 'S1': 5, 'S3': 5} · gate-blocked-yet-captured 15
+   BNBUSDT: fetch    230ms · compute     63ms · events 8 {'S3': 2, 'S1': 5, 'S2': 1} · gate-blocked-yet-captured 8
+
+TOTAL liquidity events across 5 symbols: 36
+PASS — real fetcher + real detector path (exactly the sweep sequence)

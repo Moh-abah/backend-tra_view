@@ -1,0 +1,831 @@
+--- /home/z/my-project/download/backend-new/extracted/app/services/eval_coordinator.py	2026-11-26 19:59:28.000000000 +0000
++++ package/app/services/eval_coordinator.py	2026-11-26 17:31:26.713173636 +0000
+@@ -35,7 +35,7 @@
+ from sqlalchemy import select
+ 
+ from app.envelope import AppError
+-from app.models.eval_models import EvalResult, EvalRun, EvalSettings
++from app.models.eval_models import EvalResult, EvalRun, EvalRunHeartbeat, EvalSettings
+ from app.services import blacklist_service, candle_store, market_catalog
+ from app.services.fetch_engines import dispatcher
+ from app.services.notifications_service import notify
+@@ -44,6 +44,18 @@
+ 
+ logger = logging.getLogger(__name__)
+ 
++# ✅ EVAL-FIX1 — مقابض الحماية (بيئة قابلة للضبط بلا تغيير كود)
++import os as _os
++
++_TASK_TIMEOUT_S = max(300, int(_os.environ.get("R70_EVAL_TASK_TIMEOUT_S", "1800")))
++"""سقف زمن المهلة الواحدة (ثانية) — العملة التي تتجاوزه تُسجل failed وتكمل الموجة."""
++_MAX_RESPAWNS = max(0, int(_os.environ.get("R70_EVAL_MAX_RESPAWNS", "8")))
++"""سقف إحياء عمال التقييم الموتى داخل التشغيلة الواحدة — بعده تُفشل المهام العالقة."""
++_HEARTBEAT_STALE_S = max(30, int(_os.environ.get("R70_EVAL_HEARTBEAT_STALE_S", "120")))
++"""عمر النبض الذي يعتبر بعده أن العملية المالكة للتشغيلة ماتت (استشفاء الإقلاع E3)."""
++_TICK_EVERY_S = 5.0  # إيقاع النبض الدوري أثناء الانتظار (E2)
++
++
+ # ---------------------------------------------------------------------------
+ # طابع نسخة كود النواة (§1.3 — إسناد فقط، لا تكوين داخل الكود أبداً)
+ # ---------------------------------------------------------------------------
+@@ -69,13 +81,47 @@
+ 
+ 
+ # ---------------------------------------------------------------------------
++# ✅ EVAL-FIX1 (E5) — تطبيق مقاييس النتيجة على صف (قائم أو جديد) بلا تكرار:
++# نفس حقول INSERT الأصلي حرفياً، لكن على مسار UPDATE-أو-INSERT سيّد.
++# ---------------------------------------------------------------------------
++_RESULT_METRIC_FIELDS = (
++    "initial_capital", "final_capital", "total_pnl", "total_pnl_pct",
++    "gross_profit", "gross_loss", "total_trades", "winning_trades",
++    "losing_trades", "win_rate_pct", "loss_rate_pct", "profit_factor",
++    "expectancy", "avg_trade_pnl", "best_trade", "worst_trade",
++    "max_drawdown_pct", "max_drawdown_abs", "sharpe", "sortino", "calmar",
++    "duration_ms",
++)
++
++
++def _apply_result_metrics(row, status: str, flags: List[str],
++                          effective_start: str, effective_end: str,
++                          window_days: int, candles_count, data_source,
++                          data_gaps, metrics: Dict) -> None:
++    row.status = status
++    row.listing_date = None
++    row.effective_start = effective_start
++    row.effective_end = effective_end
++    row.window_days = window_days
++    row.flags = flags
++    row.candles_count = candles_count
++    row.data_source = data_source
++    row.data_gaps = data_gaps
++    for f in _RESULT_METRIC_FIELDS:
++        setattr(row, f, metrics.get(f))
++    row.evaluated_at = _utcnow()
++    row.selected = False
++    row.error = None
++
++
++# ---------------------------------------------------------------------------
+ # سياق التشغيلة الحية (ذاكرة المنسق فقط — الحقيقة الدائمة في الجداول)
+ # ---------------------------------------------------------------------------
+ class _CoinTask:
+     __slots__ = (
+         "task_id", "symbol", "base", "from_ms", "to_ms", "effective_start",
+         "flags", "fetch_done", "fetch_error", "data_source", "data_gaps",
+-        "fetch_attempts", "exec_attempts", "state",
++        "fetch_attempts", "exec_attempts", "state", "dispatched_mono",
+     )
+ 
+     def __init__(self, task_id: str, symbol: str, base: str,
+@@ -94,6 +140,8 @@
+         self.fetch_attempts = 0
+         self.exec_attempts = 0
+         self.state = "pending"  # pending·fetching·ready·running·done·failed
++        # ✅ EVAL-FIX1 (E1) — لحظة التسليم للموجة (مهلة المهمة الواحدة)
++        self.dispatched_mono: Optional[float] = None
+ 
+ 
+ class _RunContext:
+@@ -135,6 +183,11 @@
+         self.error: Optional[str] = None
+         self.lifecycle_task: Optional[asyncio.Task] = None
+         self.store_only = True  # هل جرى أي جلب شبكة؟ (P1 — إعادة من المتجر)
++        # ✅ EVAL-FIX1 — حقول الحراسة (E1/E2/E4)
++        self.worker_respawns = 0          # عدد مرات إحياء العمال الموتى
++        self.last_tick_mono = 0.0         # آخر كتابة نبض (progress + heartbeat)
++        self.process_pid = _os.getpid()   # هوية العملية المالكة (للجدول E4)
++        self.process_started_at: Optional[datetime] = None
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -453,6 +506,10 @@
+                 "store_hit_pct": None,
+             }
+         busy = sum(1 for w in ctx.worker_states.values() if w.get("state") == "busy")
++        # ✅ EVAL-FIX1 (E2) — النبض: طابع زمني حي + عدد العمال الأحياء فعلاً.
++        # الواجهة ترى عمر آخر نبضة فتفرق بين «بطيء» و«ميت»، واستشفاء الإقلاع
++        # (E3) يعتمد على هذا الحقل للتمييز بين يتيمة ومالك حي.
++        alive_procs = sum(1 for p in ctx.proc_workers if p.is_alive())
+         run.progress = {
+             "phase": ctx.phase,
+             "total": ctx.total,
+@@ -464,6 +521,9 @@
+             "eta_seconds": eta,
+             "workers_busy": busy,
+             "fetch": fetch_info,
++            "last_heartbeat_at": _utcnow().isoformat(timespec="seconds"),
++            "workers_alive": alive_procs,
++            "owner_pid": ctx.process_pid,
+         }
+ 
+     async def _progress_tick(self, ctx: _RunContext) -> None:
+@@ -471,7 +531,38 @@
+             maker = r70_session_maker()
+             async with maker() as session:
+                 await self._write_progress(session, ctx)
++                # ✅ EVAL-FIX1 (E4) — صف نبض مستقل في القاعدة: أي عامل uvicorn
++                # يقرأه فيرى عمال التشغيلة الحية مهما كان مالك الذاكرة — نهاية
++                # «حالة العمال (0)» عند انقسام الطلب بين عمال الخدمة.
++                hb = await session.get(EvalRunHeartbeat, ctx.run_id)
++                if hb is None:
++                    hb = EvalRunHeartbeat(run_id=ctx.run_id)
++                    session.add(hb)
++                hb.pid = ctx.process_pid
++                hb.process_started_at = ctx.process_started_at or _utcnow()
++                hb.last_beat_at = _utcnow()
++                hb.workers_json = [
++                    {
++                        "worker_id": wid,
++                        "state": st.get("state", "idle"),
++                        "current_symbol": st.get("current_symbol"),
++                        "memory_mb": st.get("memory_mb"),
++                        "tasks_done": st.get("tasks_done", 0),
++                    }
++                    for wid, st in sorted(ctx.worker_states.items())
++                ] or [
++                    {"worker_id": i + 1, "state": "idle", "current_symbol": None,
++                     "memory_mb": None, "tasks_done": 0}
++                    for i in range(max(1, min(ctx.workers_target, 32)))
++                ]
++                hb.state_summary = {
++                    "phase": ctx.phase, "total": ctx.total, "done": ctx.done,
++                    "failed": ctx.failed, "excluded": ctx.excluded,
++                    "current_wave": ctx.current_wave or None,
++                    "current_symbol": ctx.current_symbol,
++                }
+                 await session.commit()
++            ctx.last_tick_mono = time.monotonic()
+         except Exception:  # noqa: BLE001
+             logger.exception("progress tick %s فشل (non-fatal)", ctx.run_id)
+ 
+@@ -490,14 +581,24 @@
+ 
+         maker = r70_session_maker()
+         async with maker() as session:
++            # ✅ EVAL-FIX1 (E5) — إدراج سيّد للمستبعدات: صف قائم يُتخطى ولا
++            # يُدرج نسخة تصطدم بقيد (run_id, symbol) — حاسم عند إعادة التخطيط
++            # (استئناف بارد) ودفاع دائم أمام أي إعادة إدراج.
++            existing = {r[0] for r in (await session.execute(
++                select(EvalResult.symbol).where(EvalResult.run_id == ctx.run_id)
++            )).fetchall()}
++            added_excluded = 0
+             # المستبعدات — صفوف شفافة (لا تختفي عملة بصمت §3.1)
+             for x in excluded:
++                if x["symbol"] in existing:
++                    continue
+                 session.add(EvalResult(
+                     run_id=ctx.run_id, symbol=x["symbol"], status="excluded",
+                     excluded_reason=x["reason"],
+                 ))
++                added_excluded += 1
+             await session.commit()
+-        ctx.excluded += len(excluded)
++        ctx.excluded += added_excluded
+ 
+         # مخطِّط النوافذ (C3)
+         self._seq = 0
+@@ -510,13 +611,21 @@
+             if od and od > date_to_str:
+                 # أُدرجت بعد نهاية النافذة → استبعاد no_data_in_window (C3)
+                 async with maker() as session:
+-                    session.add(EvalResult(
+-                        run_id=ctx.run_id, symbol=e["symbol"], status="excluded",
+-                        excluded_reason="no_data_in_window",
+-                        listing_date=od or None,
+-                    ))
+-                    await session.commit()
+-                ctx.excluded += 1
++                    # ✅ EVAL-FIX1 (E5) — إدراج سيّد (تخطي الصف القائم)
++                    row = (await session.execute(
++                        select(EvalResult.id).where(
++                            EvalResult.run_id == ctx.run_id,
++                            EvalResult.symbol == e["symbol"],
++                        )
++                    )).scalar_one_or_none()
++                    if row is None:
++                        session.add(EvalResult(
++                            run_id=ctx.run_id, symbol=e["symbol"], status="excluded",
++                            excluded_reason="no_data_in_window",
++                            listing_date=od or None,
++                        ))
++                        await session.commit()
++                        ctx.excluded += 1
+                 continue
+             if od and (onboard_ms or _date_str_to_ms(od)) > from_ms:
+                 eff_from_ms = int(onboard_ms or _date_str_to_ms(od))
+@@ -595,6 +704,10 @@
+                         if self._all_resolved(ctx):
+                             break
+                     await asyncio.sleep(0.25)
++                    # ✅ EVAL-FIX1 (E2) — نبض دوري أثناء التجميع أيضاً: لا صمت
++                    # بصمت أبداً حتى لو كانت الموجة تنتظر الجلب دقائق.
++                    if time.monotonic() - ctx.last_tick_mono >= _TICK_EVERY_S:
++                        await self._progress_tick(ctx)
+                     if time.monotonic() > deadline and wave:
+                         break
+                 if ctx.cancel_requested:
+@@ -604,6 +717,24 @@
+                         break
+                     if ctx.paused:
+                         break
++                    # ✅ EVAL-FIX1 (E1) — لا دوران أبدياً بلا عمال: إن مات كل
++                    # العمال وبقيت مهام غير محلولة نحيا العمال (أو نفشلها بعد
++                    # السقف) بدل الانتظار الأبدي الذي قتل التشغيلات سابقاً.
++                    if (ctx.proc_workers
++                            and not any(p.is_alive() for p in ctx.proc_workers)
++                            and not self._all_dispatched(ctx)):
++                        if ctx.worker_respawns < _MAX_RESPAWNS:
++                            await self._revive_or_fail_dead_workers(ctx, set())
++                        else:
++                            # السقف بلغ — المهام الجاهزة لا يمكن أن تجري قط:
++                            # فشلها معزولة حتى تُكمل التشغيلة وتصل نهايتها.
++                            ready_tids = {
++                                tid for tid, t in ctx.tasks.items()
++                                if t.state == "ready"
++                            }
++                            if ready_tids:
++                                await self._revive_or_fail_dead_workers(
++                                    ctx, ready_tids)
+                     continue
+                 # إيقاف مؤقت؟ لا نسلّم موجة جديدة
+                 if ctx.paused:
+@@ -617,6 +748,7 @@
+ 
+                 # 5) استهلاك نتائج الموجة (والتي قبلها المتأخرة)
+                 inflight = {t.task_id for t in wave}
++                last_watchdog = time.monotonic()
+                 while inflight:
+                     if ctx.cancel_requested:
+                         break
+@@ -624,6 +756,22 @@
+                         msg = await asyncio.wait_for(ctx.result_aq.get(), timeout=1.0)
+                     except asyncio.TimeoutError:
+                         # العمال لا يزالون يعملون — انتظار دوري بلا انهيار
++                        # ✅ EVAL-FIX1 (E1/E2) — كل 5 ثوان: نبض + حارس حياة +
++                        # مهلة المهمة. عامل ميت لم يعد تعليقاً أبدياً: نحيا
++                        # العمال ونعيد جدولة مهام الموجة العالقة، وبعد سقف
++                        # الإحياءات نُسجلها failed ونكمل (فشل معزول §3.5).
++                        now = time.monotonic()
++                        if now - last_watchdog >= _TICK_EVERY_S:
++                            last_watchdog = now
++                            await self._progress_tick(ctx)
++                            for tid in list(inflight):
++                                t = ctx.tasks.get(tid)
++                                if (t is not None and t.dispatched_mono is not None
++                                        and now - t.dispatched_mono > _TASK_TIMEOUT_S):
++                                    inflight.discard(tid)
++                                    await self._record_task_timeout(ctx, t)
++                            if inflight and not any(p.is_alive() for p in ctx.proc_workers):
++                                inflight = await self._revive_or_fail_dead_workers(ctx, inflight)
+                         continue
+                     if msg.get("type") == "status":
+                         ctx.worker_states[msg["worker_id"]] = msg
+@@ -683,8 +831,11 @@
+ 
+     async def _dispatch_wave(self, ctx: _RunContext, wave: List[_CoinTask]) -> None:
+         ctx.current_symbol = wave[0].symbol
++        now_mono = time.monotonic()
+         for t in wave:
+             t.state = "running"
++            # ✅ EVAL-FIX1 (E1) — ختم لحظة التسليم (مهلة المهمة الواحدة)
++            t.dispatched_mono = now_mono
+             ctx.task_q.put({
+                 "__task__": True,
+                 "task_id": t.task_id,
+@@ -702,6 +853,11 @@
+         """تسجيل نتيجة عملة (المجمِّع التدفقي — وحدة 7).
+ 
+         Returns: نص الخطأ إن كان منهجياً (لكشف إيقاف التشغيلة) وإلا None.
++
++        ✅ EVAL-FIX1 (E5) — الكتابة سيّدة (idempotent): الصف القائم (من
++        استبعاد قديم أو محاولة سابقة) يُحدَّث في مكانه بدل إدراج نسخة
++        تصطدم بقيد (run_id, symbol) الفريد — هذا تحديداً ما قتل التشغيلة
++        #4 على AGIXUSDT (UniqueViolation أثناء استئناف بارد).
+         """
+         tid = msg.get("task_id")
+         t = ctx.tasks.get(tid)
+@@ -722,37 +878,23 @@
+                 if "short_history" not in flags:
+                     flags.append("short_history")
+             async with maker() as session:
+-                session.add(EvalResult(
+-                    run_id=ctx.run_id, symbol=t.symbol, status="done",
+-                    listing_date=None, effective_start=t.effective_start,
+-                    effective_end=date_to_str,
+-                    window_days=max(0, (t.to_ms - t.from_ms) // 86_400_000),
+-                    flags=flags, candles_count=metrics.get("candles_count"),
+-                    data_source=metrics.get("data_source") or t.data_source,
+-                    data_gaps=t.data_gaps or None,
+-                    initial_capital=metrics.get("initial_capital"),
+-                    final_capital=metrics.get("final_capital"),
+-                    total_pnl=metrics.get("total_pnl"),
+-                    total_pnl_pct=metrics.get("total_pnl_pct"),
+-                    gross_profit=metrics.get("gross_profit"),
+-                    gross_loss=metrics.get("gross_loss"),
+-                    total_trades=metrics.get("total_trades"),
+-                    winning_trades=metrics.get("winning_trades"),
+-                    losing_trades=metrics.get("losing_trades"),
+-                    win_rate_pct=metrics.get("win_rate_pct"),
+-                    loss_rate_pct=metrics.get("loss_rate_pct"),
+-                    profit_factor=metrics.get("profit_factor"),
+-                    expectancy=metrics.get("expectancy"),
+-                    avg_trade_pnl=metrics.get("avg_trade_pnl"),
+-                    best_trade=metrics.get("best_trade"),
+-                    worst_trade=metrics.get("worst_trade"),
+-                    max_drawdown_pct=metrics.get("max_drawdown_pct"),
+-                    max_drawdown_abs=metrics.get("max_drawdown_abs"),
+-                    sharpe=metrics.get("sharpe"), sortino=metrics.get("sortino"),
+-                    calmar=metrics.get("calmar"),
+-                    duration_ms=metrics.get("duration_ms"),
+-                    evaluated_at=_utcnow(), selected=False,
+-                ))
++                row = (await session.execute(
++                    select(EvalResult).where(
++                        EvalResult.run_id == ctx.run_id,
++                        EvalResult.symbol == t.symbol,
++                    )
++                )).scalar_one_or_none()
++                if row is None:
++                    row = EvalResult(run_id=ctx.run_id, symbol=t.symbol)
++                    session.add(row)
++                _apply_result_metrics(row, status="done", flags=flags,
++                                      effective_start=t.effective_start,
++                                      effective_end=date_to_str,
++                                      window_days=max(0, (t.to_ms - t.from_ms) // 86_400_000),
++                                      candles_count=metrics.get("candles_count"),
++                                      data_source=metrics.get("data_source") or t.data_source,
++                                      data_gaps=t.data_gaps or None,
++                                      metrics=metrics)
+                 await session.commit()
+             t.state = "done"
+             ctx.done += 1
+@@ -760,11 +902,19 @@
+         # فشل العملة — صف failed بنص الخطأ (فشل معزول لا يُسقط الموجة §3.5)
+         err = str(msg.get("error") or "unknown")
+         async with maker() as session:
+-            session.add(EvalResult(
+-                run_id=ctx.run_id, symbol=t.symbol, status="failed",
+-                error=err, effective_start=t.effective_start,
+-                data_source=t.data_source,
+-            ))
++            row = (await session.execute(
++                select(EvalResult).where(
++                    EvalResult.run_id == ctx.run_id,
++                    EvalResult.symbol == t.symbol,
++                )
++            )).scalar_one_or_none()
++            if row is None:
++                row = EvalResult(run_id=ctx.run_id, symbol=t.symbol)
++                session.add(row)
++            row.status = "failed"
++            row.error = err
++            row.effective_start = t.effective_start
++            row.data_source = t.data_source
+             await session.commit()
+         t.state = "failed"
+         ctx.failed += 1
+@@ -847,16 +997,117 @@
+     async def _record_fetch_failure(self, ctx: _RunContext, t: _CoinTask) -> None:
+         maker = r70_session_maker()
+         async with maker() as session:
+-            session.add(EvalResult(
+-                run_id=ctx.run_id, symbol=t.symbol, status="failed",
+-                error=t.fetch_error or "fetch failed",
+-                effective_start=t.effective_start,
+-            ))
++            # ✅ EVAL-FIX1 (E5) — كتابة سيّدة (idempotent): صف قائم يُحدَّث
++            # ولا يُدرج نسخة تصطدم بقيد (run_id, symbol) الفريد.
++            row = (await session.execute(
++                select(EvalResult).where(
++                    EvalResult.run_id == ctx.run_id, EvalResult.symbol == t.symbol
++                )
++            )).scalar_one_or_none()
++            if row is None:
++                session.add(EvalResult(
++                    run_id=ctx.run_id, symbol=t.symbol, status="failed",
++                    error=t.fetch_error or "fetch failed",
++                    effective_start=t.effective_start,
++                ))
++            else:
++                row.status = "failed"
++                row.error = t.fetch_error or "fetch failed"
+             await session.commit()
+         ctx.failed += 1
+         ctx.store_only = False
+ 
+     # ------------------------------------------------------------------
++    # ✅ EVAL-FIX1 (E1) — حارس حياة العمال + مهلة المهمة الواحدة
++    # ------------------------------------------------------------------
++    async def _record_task_timeout(self, ctx: _RunContext, t: _CoinTask,
++                                    reason: Optional[str] = None) -> None:
++        """مهمة تجاوزت سقفها الزمني (أو مات حاملها) — صف failed معزول
++        لا يُسقط الموجة ولا التشغيلة (فشل معزول §3.5)."""
++        why = reason or f"task timeout: exceeded {_TASK_TIMEOUT_S}s cap"
++        maker = r70_session_maker()
++        async with maker() as session:
++            row = (await session.execute(
++                select(EvalResult).where(
++                    EvalResult.run_id == ctx.run_id, EvalResult.symbol == t.symbol
++                )
++            )).scalar_one_or_none()
++            if row is None:
++                session.add(EvalResult(
++                    run_id=ctx.run_id, symbol=t.symbol, status="failed",
++                    error=why, effective_start=t.effective_start,
++                    data_source=t.data_source,
++                ))
++            else:
++                row.status = "failed"
++                row.error = why
++            await session.commit()
++        t.state = "failed"
++        t.dispatched_mono = None
++        ctx.failed += 1
++        ctx.store_only = False
++        logger.error("R70-EVALFIX1: مهمة %s (%s) فشلت — %s", t.task_id, t.symbol, why)
++
++    async def _revive_or_fail_dead_workers(self, ctx: _RunContext,
++                                            inflight: Set[str]) -> Set[str]:
++        """كل عمال التقييم موتى أثناء موجة جارية.
++
++        قبل سقف الإحياءات: تنظيف الموتى، إقلاع بركة جديدة، إعادة تشغيل قارئ
++        النتائج إن مات، وإعادة جدولة مهام الموجة العالقة (استُهلكت من طابور
++        العمال الميتين) — التشغيلة تكمل من حيث ماتت.
++        بعد السقف: تسجيل العالقات failed معزولة والتقدم (لا تعليق أبدي).
++        """
++        stuck = [ctx.tasks[tid] for tid in inflight if tid in ctx.tasks]
++        ctx.proc_workers = [p for p in ctx.proc_workers if p.is_alive()]
++        if ctx.worker_respawns < _MAX_RESPAWNS:
++            ctx.worker_respawns += 1
++            logger.critical(
++                "R70-EVALFIX1: كل عمال التقييم ماتوا (تشغيلة #%s) — إحياء تلقائي "
++                "%d/%d · مهام معلقة: %d",
++                ctx.run_id, ctx.worker_respawns, _MAX_RESPAWNS, len(stuck),
++            )
++            try:
++                await notify(
++                    "eval", "engine_state", "warning",
++                    f"عمال التقييم ماتوا أثناء التشغيلة #{ctx.run_id} — "
++                    f"إحياء تلقائي (محاولة {ctx.worker_respawns}/{_MAX_RESPAWNS})",
++                )
++            except Exception:  # noqa: BLE001
++                pass
++            if ctx.result_aq is None:
++                ctx.result_aq = asyncio.Queue()
++            if ctx.reader_thread is None or not ctx.reader_thread.is_alive():
++                ctx.reader_thread = threading.Thread(
++                    target=self._result_reader, args=(ctx,), daemon=True,
++                    name=f"r70-eval-reader-{ctx.run_id}-r{ctx.worker_respawns}",
++                )
++                ctx.reader_thread.start()
++            await self._ensure_workers(ctx)
++            for t in stuck:
++                t.state = "ready"          # بياناتها مجلوبة سلفاً — جاهزة فوراً
++                t.dispatched_mono = None
++                ctx.eval_pending.append(t.task_id)
++            await self._progress_tick(ctx)
++            return set()
++        logger.critical(
++            "R70-EVALFIX1: سقف الإحياءات (%d) بلغ — تسجيل %d مهمة عالقة failed",
++            _MAX_RESPAWNS, len(stuck),
++        )
++        try:
++            await notify(
++                "eval", "engine_state", "critical",
++                f"سقف إحياء عمال التقييم بلغ في التشغيلة #{ctx.run_id} — "
++                f"تسجيل {len(stuck)} مهمة عالقة كفاشلة",
++            )
++        except Exception:  # noqa: BLE001
++            pass
++        for t in stuck:
++            await self._record_task_timeout(
++                ctx, t, reason="worker process died (respawn cap reached)",
++            )
++        return set()
++
++    # ------------------------------------------------------------------
+     # بركة العمال (§3.5 — 2/4/6/8 + قيمة حرة · يسري على الموجة التالية)
+     # ------------------------------------------------------------------
+     async def _ensure_workers(self, ctx: _RunContext) -> None:
+@@ -902,13 +1153,19 @@
+         ctx.proc_workers = []
+ 
+     def _result_reader(self, ctx: _RunContext) -> None:
+-        """خيط قارئ النتائج — يضخ رسائل طابور العمال إلى حلقة asyncio."""
+-        loop = self._lifecycle_loop(ctx)
++        """خيط قارئ النتائج — يضخ رسائل طابور العمال إلى حلقة asyncio.
++
++        ✅ EVAL-FIX1 (E1) — لا يموت مع موت العمال المؤقت: يبقى حياً ما دامت
++        دورة الحياة جارية (الحارس E1 يعيد إقلاع البركة والقارئ يُغذيها). يخرج
++        فقط عند الإلغاء أو انتهاء دورة الحياة أو السم القاتل (None).
++        """
+         while True:
++            loop = self._lifecycle_loop(ctx)
+             try:
+                 msg = ctx.result_q.get(timeout=1.0)
+             except Exception:  # noqa: BLE001 — فارغ مؤقتاً
+-                if ctx.cancel_requested or not ctx.proc_workers:
++                lt = ctx.lifecycle_task
++                if ctx.cancel_requested or lt is None or lt.done():
+                     if not any(p.is_alive() for p in ctx.proc_workers):
+                         break
+                     continue
+@@ -918,7 +1175,10 @@
+             if loop is not None and not loop.is_closed():
+                 loop.call_soon_threadsafe(ctx.result_aq.put_nowait, msg)
+             else:
+-                break
++                lt = ctx.lifecycle_task
++                if lt is None or lt.done():
++                    break
++                continue
+ 
+     def _lifecycle_loop(self, ctx: _RunContext) -> Optional[asyncio.AbstractEventLoop]:
+         t = ctx.lifecycle_task
+@@ -1039,22 +1299,43 @@
+             await self._finish(ctx, "failed")
+ 
+     async def _cold_resume(self, run_id: int) -> Dict:
+-        """استئناف بعد انقطاع العملية — يكمل من آخر موجة غير منتهية ولا يعيد ما اكتمل."""
++        """استئناف بعد انقطاع العملية — يكمل ولا يعيد ما اكتمل.
++
++        ✅ EVAL-FIX1 (E5) — إعادة بناء كاملة للخطة من السوق الحي (نفس مسار
++        _phase_preparing) بدل الاعتماد على صفوف النتائج وحدها. النسخة القديمة
++        كانت تعيد جدولة صفوف excluded (تصطدم بالقيد الفريد وتقتل التشغيلة —
++        كما ماتت #4 على AGIXUSDT) وتنسى المؤهلات التي لم تكتمل بعد (لا صفوف
++        لها أصلاً) فتُكمل التشغيلة ناقصة. الآن:
++          · الصفوف القائمة done/failed تُحترم (لا إعادة تقييم المكتمل)
++          · صفوف excluded تُترك كما هي (لا تقييم للمستبعد إطلاقاً — لا تلوث)
++          · المؤهلات الحية اليوم تُعاد جدولتها إن لم تكن منتهية
++          · المؤهلات التي صارت مستبعدة منذ التخطيط الأصلي تُوثق بصف
++            excluded سيّد (إدراج فقط إن لم يكن لها صف)
++        """
+         maker = r70_session_maker()
+         async with maker() as session:
+             run = await session.get(EvalRun, int(run_id))
+             if run is None:
+                 raise AppError("EVAL_RUN_NOT_FOUND", f"تشغيلة غير موجودة: {run_id}")
+             cfg = dict(run.config_snapshot or {})
+-            from_ms = _date_str_to_ms(run.date_from)
+-            to_ms = _date_str_to_ms(run.date_to, end_of_day=True)
+-            # المهام غير المنتهية = عملات بلا صف done/failed
+             rows = (await session.execute(
+-                select(EvalResult.symbol, EvalResult.status, EvalResult.effective_start)
++                select(EvalResult.symbol, EvalResult.status)
+                 .where(EvalResult.run_id == run_id)
+             )).fetchall()
+-            done_syms = {r[0] for r in rows if r[1] in ("done", "failed")}
+-            all_syms = {r[0] for r in rows}
++        done_syms = {r[0] for r in rows if r[1] in ("done", "failed")}
++        existing_syms = {r[0] for r in rows}
++
++        # إعادة بناء الأهلية من السوق الحي — نفس مسار التخطيط الأولي
++        await market_catalog.startup_refresh()
++        bl = await blacklist_service.active_bases()
++        eligible, excluded = await market_catalog.list_eligible_symbols(
++            run.quote_asset, bl
++        )
++        from_ms = _date_str_to_ms(run.date_from)
++        to_ms = _date_str_to_ms(run.date_to, end_of_day=True)
++        date_from_str = str(run.date_from)[:10]
++        date_to_str = str(run.date_to)[:10]
++
+         settings = await self.get_settings()
+         ctx = _RunContext(run_id, cfg, run.workers or settings.default_workers,
+                           run.quote_asset, settings.task_memory_cap_mb)
+@@ -1068,35 +1349,91 @@
+         ctx.needed_timeframes = list(
+             {ctx.timeframe, *BacktestEngine._requested_ltf_exit_resolutions(pc)}
+         )
+-        ctx.total = len(all_syms)
+-        ctx.done = len([r for r in rows if r[1] == "done"])
+-        ctx.failed = len([r for r in rows if r[1] == "failed"])
+-        ctx.excluded = len([r for r in rows if r[1] == "excluded"])
+-        # بناء مهام العملات غير المنتهية
+-        bl = await blacklist_service.active_bases()
+-        onboard = await market_catalog.get_onboard_map(run.quote_asset)
++
++        # صفوف المستبعدات الجدد (سيّدة) — السوق تغيّر منذ التخطيط الأصلي
++        newly_excluded = 0
++        async with maker() as session:
++            for x in excluded:
++                if x["symbol"] in existing_syms:
++                    continue
++                session.add(EvalResult(
++                    run_id=run_id, symbol=x["symbol"], status="excluded",
++                    excluded_reason=x["reason"],
++                ))
++                newly_excluded += 1
++            await session.commit()
++        existing_syms |= {x["symbol"] for x in excluded}
++
++        # جدولة المؤهلات غير المنتهية (نفس منطق نوافذ _phase_preparing)
++        # ✅ EVAL-FIX1 — لا نُدخل طابور الجلب هنا إطلاقاً: _resume_lifecycle
++        # يبني الطوابير من حالة المهام (pending → fetch_queue مرة واحدة) —
++        # الإدخال المزدوج كان سيكرر جلب كل عملة. أولوية العملة المصدر (P1)
++        # تُحقق بترتيب الإدراج (إدراك المصدر أولاً).
++        source_symbols = set((cfg.get("symbols") or []))
++        eligible_todo = []
++        for e in eligible:
++            sym = e["symbol"]
++            if sym in done_syms or sym in existing_syms:
++                continue  # منتهية أو موثقة مستبعدة — لا تُلمس
++            eligible_todo.append(e)
++        eligible_todo.sort(key=lambda e: (
++            0 if e["symbol"] in source_symbols else 1, e["symbol"]))
+         seq = 0
+-        for sym in sorted(all_syms - done_syms):
+-            info = onboard.get(sym) or {}
++        for e in eligible_todo:
++            sym = e["symbol"]
++            od = str(e.get("onboard_date") or "")[:10]
++            onboard_ms = e.get("onboard_ms")
++            if od and od > date_to_str:
++                # أُدرجت بعد نهاية النافذة → صف no_data_in_window سيّد
++                async with maker() as session:
++                    if (await session.execute(
++                        select(EvalResult.id).where(
++                            EvalResult.run_id == run_id,
++                            EvalResult.symbol == sym,
++                        )
++                    )).scalar_one_or_none() is None:
++                        session.add(EvalResult(
++                            run_id=run_id, symbol=sym, status="excluded",
++                            excluded_reason="no_data_in_window",
++                            listing_date=od or None,
++                        ))
++                        await session.commit()
++                        ctx.excluded += 1
++                continue
+             eff_from = from_ms
+-            flags = ["full_window"]
+-            od = info.get("onboard_date")
+-            if od and (info.get("onboard_ms") or _date_str_to_ms(str(od)[:10])) > from_ms:
+-                eff_from = int(info.get("onboard_ms") or _date_str_to_ms(str(od)[:10]))
+-                flags = ["clamped_to_listing"]
++            flags: List[str] = []
++            eff_start_str = date_from_str
++            if od and (onboard_ms or _date_str_to_ms(od)) > from_ms:
++                eff_from = int(onboard_ms or _date_str_to_ms(od))
++                flags.append("clamped_to_listing")
++                eff_start_str = od
++            else:
++                flags.append("full_window")
+             seq += 1
+-            t = _CoinTask(f"{run_id}-R{seq}", sym, info.get("base") or sym.replace(run.quote_asset, ""),
+-                          eff_from, to_ms, str(od or run.date_from)[:10], flags)
++            t = _CoinTask(f"{run_id}-R{seq}", sym,
++                          e.get("base") or sym.replace(run.quote_asset, ""),
++                          eff_from, to_ms, eff_start_str[:10], flags)
+             ctx.tasks[t.task_id] = t
+-            ctx.fetch_queue.append(t.task_id)
+-            ctx.total += 0  # total محسوب من الصفوف سلفاً
++
++        ctx.done = len([r for r in rows if r[1] == "done"])
++        ctx.failed = len([r for r in rows if r[1] == "failed"])
++        ctx.excluded += len([r for r in rows if r[1] == "excluded"]) + newly_excluded
++        ctx.total = len(ctx.tasks) + ctx.done + ctx.failed + ctx.excluded
+         async with self._lock:
+             self._runs[run_id] = ctx
+         ctx.lifecycle_task = asyncio.create_task(
+             self._resume_lifecycle(ctx), name=f"r70-eval-coldresume-{run_id}"
+         )
++        logger.info(
++            "R70-EVALFIX1: استئناف بارد للتشغيلة #%s — مؤهلة متبقية %d · "
++            "منتهية %d · فاشلة %d · مستبعدة %d (منها %d جديدة)",
++            run_id, len(ctx.tasks), ctx.done, ctx.failed, ctx.excluded,
++            newly_excluded,
++        )
+         return {"run_id": run_id, "state": "evaluating",
+-                "resumed": {"wave": None, "skipped_done": ctx.done}}
++                "resumed": {"wave": None, "skipped_done": ctx.done,
++                            "replanned_tasks": len(ctx.tasks),
++                            "newly_excluded": newly_excluded}}
+ 
+     async def cancel(self, run_id: int) -> Dict:
+         maker = r70_session_maker()
+@@ -1167,6 +1504,124 @@
+     def store_only_last(self) -> bool:
+         return all(c.store_only for c in self._runs.values()) if self._runs else True
+ 
++    # ------------------------------------------------------------------
++    # ✅ EVAL-FIX1 (E4) — رؤية عمال موحدة عبر عمال uvicorn
++    # ------------------------------------------------------------------
++    async def run_workers_view(self, run_id: int) -> Dict:
++        """عمال التشغيلة كما تراهم أي عملية خدمة.
++
++        الذاكرة أولاً (صاحب السياق الحي)، وإن لم يكن السياق في هذه العملية
++        (انقسام uvicorn) نقرأ صف النبض من القاعدة — فترى الواجهة العمال
++        الحقيقيين برموزهم الجارية بدل «حالة العمال (0)» المضللة.
++        """
++        ctx = self._ctx(run_id)
++        if ctx is not None:
++            workers = [
++                {
++                    "worker_id": wid, "state": st.get("state", "idle"),
++                    "current_symbol": st.get("current_symbol"),
++                    "memory_mb": st.get("memory_mb"),
++                    "tasks_done": st.get("tasks_done", 0),
++                }
++                for wid, st in sorted(ctx.worker_states.items())
++            ]
++            if not workers:
++                n = max(1, min(int(ctx.workers_target or 4), 32))
++                workers = [{
++                    "worker_id": i, "state": "idle",
++                    "current_symbol": None, "memory_mb": None,
++                    "tasks_done": 0,
++                } for i in range(1, n + 1)]
++            return {"source": "memory", "workers": workers}
++        maker = r70_session_maker()
++        async with maker() as session:
++            hb = await session.get(EvalRunHeartbeat, int(run_id))
++        if hb is None:
++            return {"source": "none", "workers": []}
++        age_ms = None
++        if hb.last_beat_at is not None:
++            age_ms = int((_utcnow() - hb.last_beat_at).total_seconds() * 1000)
++        return {
++            "source": "db",
++            "heartbeat_age_ms": age_ms,
++            "owner_pid": hb.pid,
++            "workers": list(hb.workers_json or []),
++            "state_summary": dict(hb.state_summary or {}),
++        }
++
++    # ------------------------------------------------------------------
++    # ✅ EVAL-FIX1 (E3) — استشفاء الإقلاع: لا يتيمة أبدية بعد إعادة النشر
++    # ------------------------------------------------------------------
++    async def recover_stale_runs(self) -> Dict:
++        """قلب التشغيلات العالقة في حالة تشغيل إلى paused عند إقلاع الخدمة.
++
++        السيناريو المُصلَح (قتل #3 سابقاً): إعادة نشر/إعادة تشغيل تقتل عملية
++        uvicorn المالكة لدورة الحياة → تبقى التشغيلة «evaluating» في القاعدة
++        للأبد بلا مالك (يتيمة) والاستئناف يرفضها (حالتها ليست paused). الآن:
++        عند الإقلاع، كل تشغيلة في حالة تشغيل بنبض متقادم (أو بلا نبض — تشغيلة
++        من كود أقدم) تُقلب إلى paused فتصبح قابلة للاستئناف من الواجهة،
++        والاستئناف البارد (E5) يكملها بسلام.
++
++        التمييز بين يتيمة ومالك حي: عمر النبض (E2) — المالك الحي يكتب نبضاً
++        كل 5 ثوان. تحت قفل إقلاع استشاري (خامس أقفال R70FIX1) حتى ينفذها
++        عامل uvicorn واحد فقط مهما تعددت العمال.
++        """
++        from app.services.r70_boot_lock import (
++            EVAL_BOOT_LOCK_KEY,
++            catalog_write_lock,
++        )
++
++        maker = r70_session_maker()
++        recovered: List[int] = []
++        checked = 0
++        async with maker() as session:
++            async with catalog_write_lock(session, key=EVAL_BOOT_LOCK_KEY):
++                rows = (await session.execute(
++                    select(EvalRun).where(EvalRun.state.in_(
++                        ("preparing", "acquiring", "evaluating", "scoring")
++                    ))
++                )).scalars().all()
++                now = _utcnow()
++                for run in rows:
++                    checked += 1
++                    prog = dict(run.progress or {})
++                    hb_at = prog.get("last_heartbeat_at")
++                    stale = True
++                    if hb_at:
++                        try:
++                            stale = (
++                                now - datetime.fromisoformat(str(hb_at))
++                            ).total_seconds() > _HEARTBEAT_STALE_S
++                        except Exception:  # noqa: BLE001
++                            stale = True
++                    if not stale:
++                        continue  # مالك حي ينبض — لا نلمسها
++                    run.state = "paused"
++                    prog["recovered_at"] = now.isoformat(timespec="seconds")
++                    prog["recovery_reason"] = (
++                        "boot recovery: owner process died (stale heartbeat)"
++                    )
++                    run.progress = prog
++                    run.error = None
++                    recovered.append(int(run.id))
++                await session.commit()
++        if recovered:
++            logger.info(
++                "R70-EVALFIX1: استشفاء الإقلاع — %d تشغيلة يتيمة قُلبت إلى "
++                "paused (قابلة للاستئناف): %s",
++                len(recovered), recovered,
++            )
++            try:
++                await notify(
++                    "eval", "engine_state", "warning",
++                    f"استشفاء الإقلاع: {len(recovered)} تشغيلة كانت يتيمة بعد "
++                    f"إعادة التشغيل وحُوّلت إلى متوقفة مؤقتاً — استأنفها من "
++                    f"الواجهة لتكمل من حيث توقفت",
++                )
++            except Exception:  # noqa: BLE001
++                pass
++        return {"checked": checked, "recovered_to_paused": recovered}
++
+ 
+ #: المثال الوحيد للمنسق (داخل عملية الخدمة)
+ coordinator = EvalCoordinator()

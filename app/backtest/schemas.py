@@ -328,6 +328,14 @@ class BacktestConfig(BaseModel):
     # ✅ R74 — السقف مُمدَّد من 10 إلى 100 (طلب صاحب القرار: كسر حد العشرة).
     # يمرّر تلقائياً لمحرك الخروج الموحد كـ max_concurrent_positions.
     max_positions: Optional[int] = Field(None, ge=1, le=100)
+    pyramid_only_in_profit: bool = Field(
+        False,
+        description=(
+            "Smart Pyramiding (UNIV-PYR1): عند التفعيل مع max_positions > 1، "
+            "لا يُفتح مركز إضافي (additional) إلا إذا كان سعر الدخول الجديد في اتجاه الربح "
+            "(أعلى من سعر دخول المركز الأساسي للشراء، أو أدنى للبيع) — يمنع التكديس على الخسارة."
+        ),
+    )
 
     # ✅ R60 — وضع «رأس المال الكامل والربح التزايدي» (compounding):
     # طلب المستخدم الحرفي: زر تفعيل في الواجهة يجعل كل صفقة تدخل
@@ -367,6 +375,36 @@ class BacktestConfig(BaseModel):
             "الرصيد الجاري ÷ max_positions، وأرباح كل إقفال تعود للرصيد فوراً "
             "فتكبر أحجام المراكز التالية تلقائياً "
             "(مثال: 500÷5=100$ للمركز، وبعد الربح 600÷5=120$ للمركز التالي)."
+        ),
+    )
+
+    # ✅ R70FIX12 — وضع «المبلغ الثابت بالدولار» للمحرك القياسي:
+    # طلب صاحب القرار حرفياً: «اجلب نفس التكوين للأستراتيجيه المعتمد
+    # بالدخول خاصته ويكون بمبلغ ثابت وبدون تراكم» — قبل هذه الجولة كان
+    # حجم المحرك القياسي دائماً (الرصيد الجاري × كسر) فيولد/يقلص مع
+    # الرصيد (تراكم ضمني). الوضع الجديد:
+    #   • position_sizing="fixed_usd" + position_size_usd=X ⇒ كل دخول
+    #     (الأساسي والمراكز الإضافية 2..N) بقيمة اسمية ثابتة X$ حرفياً
+    #     لا تتغير مع نمو/هبوط الرصيد — بلا أي تراكم.
+    #   • max_positions يظل حاكم عدد المراكز المتزامنة كالمعتاد (لا علاقة
+    #     للوضع به).
+    #   • قيد فلسفة المحرك القياسي (R58: «لا يمكن للحجم أن يتجاوز الرصيد»):
+    #     إن هبط الرصيد المتاح دون المبلغ الثابت ⇒ يدخل بما يساوي الرصيد
+    #     المتاح فقط (بلا رافعة ضمنية) ويُعدّ الدخول المُقيَّد في عدّاد
+    #     fixed_usd_clamped_entries (شفافية كاملة في math_audit).
+    #   • تناقض صريح مرفوض 422: fixed_usd مع compounding=true أو
+    #     multi_position_compounding=true — إذ دلالتهما «الحجم يتبع الرصيد»
+    #     وهي عكس «الحجم ثابت» حرفياً؛ يلزم إرسال false للعلمين مع الوضع.
+    # عند عدم استخدامه (كل الحمولات القائمة): غياب الحقل ⇒ الوضع غير
+    # مفعّل والسلوك بت-بت بلا أي تغيير.
+    position_size_usd: Optional[float] = Field(
+        None,
+        ge=1.0,
+        le=1_000_000.0,
+        description=(
+            "R70FIX12 — المبلغ الثابت بالدولار لكل دخول (يتطلب "
+            "position_sizing='fixed_usd'): قيمة اسمية ثابتة لا تتغير مع "
+            "الرصيد (بلا تراكم)، مقيدة بالرصيد المتاح عند النقص."
         ),
     )
 
@@ -760,7 +798,73 @@ class BacktestConfig(BaseModel):
             d["multi_position_compounding"] = _mp.strip().lower() in ("1", "true", "yes", "on", "نعم", "مفعل")
         elif isinstance(_mp, (int, float)) and not isinstance(_mp, bool):
             d["multi_position_compounding"] = bool(_mp)
+
+        # ✅ R70FIX12 — معمّد وضع «المبلغ الثابت بالدولار» للمحرك القياسي:
+        # القيمة تُطبَّع رقمياً، والوضع يقبل المرادفات الصريحة فقط
+        # (fixed_usd / fixed-dollar / fixed_dollar — تُطبَّع إلى fixed_usd).
+        _ps_mode_f12 = str(d.get("position_sizing", "") or "").strip().lower()
+        if _ps_mode_f12 in ("fixed-dollar", "fixed_dollar"):
+            d["position_sizing"] = "fixed_usd"
+            _ps_mode_f12 = "fixed_usd"
+        if _ps_mode_f12 == "fixed_usd":
+            _usd_f12 = d.get("position_size_usd")
+            if isinstance(_usd_f12, str):
+                try:
+                    _usd_f12 = float(_usd_f12)
+                except (TypeError, ValueError):
+                    _usd_f12 = None
+            elif isinstance(_usd_f12, (int, float)):
+                _usd_f12 = float(_usd_f12)
+            else:
+                _usd_f12 = None
+            if _usd_f12 is None:
+                raise ValueError(
+                    "position_sizing='fixed_usd' يتطلب position_size_usd "
+                    "رقمية صالحة ضمن [1..1000000] — أرسل الحقل صراحةً مع الوضع"
+                )
+            d["position_size_usd"] = _usd_f12
+            # التناقض الصريح مرفوض (دلالة العلمين «الحجم يتبع الرصيد» عكس
+            # «الحجم ثابت»): أرسل false للعلمين مع الوضع الثابت.
+            if d.get("compounding"):
+                raise ValueError(
+                    "position_sizing='fixed_usd' يناقض compounding=true "
+                    "(الثابت لا يتبع الرصيد) — أرسل compounding=false مع الوضع"
+                )
+            if d.get("multi_position_compounding"):
+                raise ValueError(
+                    "position_sizing='fixed_usd' يناقض "
+                    "multi_position_compounding=true (الثابت لا يتبع الرصيد) — "
+                    "أرسل multi_position_compounding=false مع الوضع"
+                )
         return d
+
+    @model_validator(mode="after")
+    def validate_fixed_usd_sizing_f12(self):
+        """✅ R70FIX12 — تحقق دفاعي بعد البناء (يكمّل معمّد الحمولة):
+
+        البناء المباشر (بلا حمولة قاموسية) بوضع fixed_usd بلا مبلغ، أو
+        مع علمَي التراكم — يُرفض بنفس عقود المعمّد أعلاه حرفياً.
+        """
+        _mode_f12 = str(getattr(self, "position_sizing", "") or "").strip().lower()
+        if _mode_f12 == "fixed_usd":
+            _usd_f12 = getattr(self, "position_size_usd", None)
+            if _usd_f12 is None or float(_usd_f12) < 1.0:
+                raise ValueError(
+                    "position_sizing='fixed_usd' يتطلب position_size_usd "
+                    "رقمية صالحة ضمن [1..1000000] — أرسل الحقل صراحةً مع الوضع"
+                )
+            if bool(getattr(self, "compounding", False)):
+                raise ValueError(
+                    "position_sizing='fixed_usd' يناقض compounding=true "
+                    "(الثابت لا يتبع الرصيد) — أرسل compounding=false مع الوضع"
+                )
+            if bool(getattr(self, "multi_position_compounding", False)):
+                raise ValueError(
+                    "position_sizing='fixed_usd' يناقض "
+                    "multi_position_compounding=true (الثابت لا يتبع الرصيد) — "
+                    "أرسل multi_position_compounding=false مع الوضع"
+                )
+        return self
 
     @model_validator(mode="after")
     def derive_and_validate_dates(self):

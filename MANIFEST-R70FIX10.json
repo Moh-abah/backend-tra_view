@@ -1,0 +1,47 @@
+{
+  "round": "R70FIX10",
+  "spec": "ZZ5-PEAK-EXIT1-ltf-peak-break",
+  "title_ar": "قاطع القمة على فريم مستقل — إغلاق شمعة 5 دقائق تحت قمة آخر زقزاق (لينث 100) ⇒ خروج وبيع",
+  "owner_request_literal": "اذا اغلقت الشمعه تحت قمه اخر زقزاق 5 دقائق (لينث 100) يتم الخروج والبيع للصفقه — ونفذ الاختبار على باك تست 1855",
+  "verdict": "غير مدعوم أصلاً في R70FIX9 — نُفّذ التعديل (فرع B) واختُبر على 1855",
+  "created_at": "2026-12-01T09:04:24.997372+00:00",
+  "pure_addition": true,
+  "files": [
+    "app/services/indicators/overlays_zone_exit_mtf.py",
+    "app/services/indicators/overlays_zlf_e2e_trendy_quantum_ema.py",
+    "app/services/indicators/overlay_columns.py",
+    "app/services/indicators/overlays.py",
+    "app/backtest/engine1.py"
+  ],
+  "diffs": [
+    "diffs/overlays_zone_exit_mtf.R70FIX10.diff",
+    "diffs/overlays_zlf_e2e_trendy_quantum_ema.R70FIX10.diff",
+    "diffs/overlay_columns.R70FIX10.diff",
+    "diffs/overlays.R70FIX10.diff",
+    "diffs/engine1.R70FIX10.diff"
+  ],
+  "new_columns": [
+    "zzfetqe_peak_break_exit",
+    "zzfetqe_lzz_peak",
+    "ind_zzfetqe_peak_break_exit",
+    "ind_zzfetqe_lzz_peak"
+  ],
+  "new_params": [
+    "peak_exit_resolution",
+    "peak_exit_length"
+  ],
+  "disabled_default": "peak_exit_resolution فارغ ⇒ صفر تغيير بت-بت (A=VAL-1855 أعاد إنتاج المنصة بت-بت: +324.5521272026405)",
+  "test_tasks_local": {
+    "A_val_1855_reproduction": {
+      "task": "10000003",
+      "backtest_id": "7657c032-539d-4c90-8605-08d816459d50",
+      "result": "+324.5521272026405% · 49 صفقة · مطابقة 10001855 بت-بت"
+    },
+    "B_new_1855_plus_zz5peak": {
+      "task": "10000004",
+      "backtest_id": "01079c62-2db3-4315-8e39-e07224a7e322",
+      "result": "-3.589981130915163% · 104 صفقة · WR 42.31%"
+    }
+  },
+  "payload": "payload/PAYLOAD-NEW-1855-ZZ5PEAK.json"
+}

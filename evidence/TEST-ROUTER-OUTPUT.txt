@@ -1,0 +1,7 @@
+PASS models — table names declared (liquidity_radar_events/settings)
+PASS UNIQUE constraint — [symbol, timeframe, signal_type, candle_time]
+routes: {'/liquidity/live': ['GET'], '/liquidity/status': ['GET'], '/liquidity/engine': ['POST'], '/liquidity/config': ['PUT']}
+PASS router — 4 endpoints registered exactly as specified
+PASS _gain — 44.5455% matches the owner's example (44.55)
+
+ALL ROUTER/MODEL IMPORT TESTS PASSED

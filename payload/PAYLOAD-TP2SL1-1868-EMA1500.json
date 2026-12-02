@@ -1,0 +1,246 @@
+{
+ "name": "TP2SL1-1868+EMA1500 · المتجبره+أرضية 200 + EMA(1500) + جني 2% / وقف 1% (قوس صلب) · THETA 15m",
+ "description": "قرار صاحب القرار الحرفي بعد تشخيص #10002007: نفس التكوين المعتمد (10001875 — المتجبره + أرضية الترند 200 + شرط إغلاق السعر عند/فوق EMA(1500) فريم الساعة) مع قوس صلب في جذر الطلب: جني أرباح عند +2% ووقف خسارة عند -1% — نافذة 10001868 نفسها.",
+ "mode": "standard",
+ "start_date": "2022-01-01T00:00:00Z",
+ "end_date": "2026-11-30T18:59:59Z",
+ "timeframe": "15m",
+ "timezone": "UTC",
+ "market": "crypto",
+ "symbols": [
+  "THETAUSDT"
+ ],
+ "strategy_config": {
+  "name": "NEW-1868+EMA1500 · المتجبره+أرضية 200 + إغلاق عند/فوق EMA(1500) ساعة · THETA 15m",
+  "version": "1.0.0",
+  "description": "تكوين 10001868 + شرط جديد منفصل: إغلاق السعر عند خط EMA(1500) فريم الساعة أو فوقه — بلا اشتراط الترتيب مع بقية خطوط EMA — نفس نافذة 10001868.",
+  "base_timeframe": "15m",
+  "position_side": "long",
+  "indicators": [
+   {
+    "name": "zigzag_fib_e2e_trendy_quantum_ema",
+    "type": "support_resistance",
+    "params": {
+     "mode": "luxalgo",
+     "length": 226,
+     "touch_level": 0.618,
+     "trend_periods": [
+      7,
+      15,
+      25
+     ],
+     "trend_confirm": "majority",
+     "trend_gate": [
+      "s1",
+      "s2",
+      "s3"
+     ],
+     "zone_gate": [
+      "s1",
+      "s2",
+      "s3"
+     ],
+     "ema_lengths": [
+      50,
+      100,
+      200,
+      350,
+      500
+     ],
+     "ema_resolution": "60",
+     "ema_source": "close",
+     "ema_offset": 0,
+     "ema_gate": [
+      "s1",
+      "s2",
+      "s3"
+     ],
+     "zone_exit_resolution": "5m",
+     "zone_exit_length": 113,
+     "struct_reversal_pct": 22
+    },
+    "enabled": true,
+    "timeframe": "15m"
+   },
+   {
+    "name": "trend_fractal",
+    "type": "trend",
+    "params": {
+     "periods": [
+      50,
+      100,
+      200,
+      350
+     ]
+    },
+    "enabled": true
+   },
+   {
+    "name": "mtf_ema",
+    "type": "trend",
+    "params": {
+     "length": 1500,
+     "source": "close",
+     "offset": 0,
+     "resolution": "60"
+    },
+    "enabled": true
+   }
+  ],
+  "execution_gates": [
+   {
+    "enabled": true,
+    "on": "entry",
+    "column": "ind_trf_p200_lower",
+    "require": "price_above",
+    "side": "long",
+    "name": "trendfloor-p200"
+   }
+  ],
+  "entry_rules": [
+   {
+    "name": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "condition": {
+     "type": "and",
+     "conditions": [
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s1",
+       "right_value": 0
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_last_high",
+       "right_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_prev_high"
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_last_low",
+       "right_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_prev_low"
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">=",
+       "left_value": "price:close",
+       "right_value": "indicator:mtf_ema:ind_mtfema_value"
+      }
+     ]
+    },
+    "position_side": "long",
+    "weight": 0.34,
+    "enabled": true
+   },
+   {
+    "name": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "condition": {
+     "type": "and",
+     "conditions": [
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s2",
+       "right_value": 0
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_last_high",
+       "right_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_prev_high"
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_last_low",
+       "right_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_prev_low"
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">=",
+       "left_value": "price:close",
+       "right_value": "indicator:mtf_ema:ind_mtfema_value"
+      }
+     ]
+    },
+    "position_side": "long",
+    "weight": 0.33,
+    "enabled": true
+   },
+   {
+    "name": "ALMIGHTY S3 · الامتصاص قبل الاختراق + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "condition": {
+     "type": "and",
+     "conditions": [
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s3",
+       "right_value": 0
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_last_high",
+       "right_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_prev_high"
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_last_low",
+       "right_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_prev_low"
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">=",
+       "left_value": "price:close",
+       "right_value": "indicator:mtf_ema:ind_mtfema_value"
+      }
+     ]
+    },
+    "position_side": "long",
+    "weight": 0.33,
+    "enabled": true
+   }
+  ],
+  "exit_rules": [
+   {
+    "name": "ALMIGHTY · خروج المنطقة الطبيعي — LL+LH على فريم الشارت (يغلق الكل كما كان دائمًا)",
+    "condition": {
+     "type": "indicator_value",
+     "operator": ">",
+     "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_exit_base",
+     "right_value": 0
+    },
+    "exit_type": "signal_exit",
+    "enabled": true
+   },
+   {
+    "name": "ZONE-EXIT-LTF1 · قاطع الخاسر — هيكل CHoCH على 5 دقائق الحقيقية (الخاسر فقط · الرابحة تركب)",
+    "condition": {
+     "type": "indicator_value",
+     "operator": ">",
+     "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_exit",
+     "right_value": 0
+    },
+    "exit_type": "signal_exit",
+    "enabled": true,
+    "only_losing_positions": true
+   }
+  ],
+  "risk_management": {
+   "stop_loss_percentage": 2.0,
+   "take_profit_percentage": 99.0
+  }
+ },
+ "initial_capital": 300.0,
+ "position_sizing": "percentage",
+ "position_size_percent": 100.0,
+ "max_positions": 3,
+ "compounding": true,
+ "multi_position_compounding": true,
+ "fill_model": "next_open",
+ "stop_loss_percent": 1.0,
+ "take_profit_percent": 2.0
+}

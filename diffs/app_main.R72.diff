@@ -1,0 +1,47 @@
+--- /tmp/project_v2/app/main.py	2026-11-26 21:39:20.000000000 +0000
++++ app/main.py	2026-12-02 13:35:44.186206053 +0000
+@@ -40,6 +40,7 @@
+ from app.routers import (  # noqa: E402
+     eval as r70_eval_router,
+     exec as r70_exec_router,
++    liquidity as r72_liquidity_router,
+     notifications_router as r70_notifications_router,
+     radar as r70_radar_router,
+ )
+@@ -133,6 +134,14 @@
+         logger.info("R70: محرك التنفيذ أقلع")
+     except Exception:  # noqa: BLE001
+         logger.exception("R70 exec start failed (non-fatal)")
++    # ✅ R72 — إقلاع ماسح السيولة الخام المستقل (كل عملات السوق — بلا بوابات)
++    try:
++        from app.engines.liquidity_supervisor import liquidity_engine
++
++        liquidity_engine.start()
++        logger.info("R72: ماسح السيولة الخام أقلع")
++    except Exception:  # noqa: BLE001
++        logger.exception("R72 liquidity scanner start failed (non-fatal)")
+ 
+     yield
+ 
+@@ -149,6 +158,13 @@
+         exec_engine.stop()
+     except Exception:  # noqa: BLE001
+         logger.exception("R70 exec stop failed (non-fatal)")
++    # ✅ R72 — إيقاف ماسح السيولة الخام قبل إغلاق القاعدة
++    try:
++        from app.engines.liquidity_supervisor import liquidity_engine
++
++        liquidity_engine.stop()
++    except Exception:  # noqa: BLE001
++        logger.exception("R72 liquidity scanner stop failed (non-fatal)")
+     try:
+         await close_db()
+         logger.info("Database connection closed")
+@@ -303,6 +319,7 @@
+ # ✅ R70 — المحركات الثلاثة + الإشعارات (109 نقاط · عزل كامل C9/C16)
+ app.include_router(r70_eval_router.router, prefix=f"{API_PREFIX}/eval")        # 🧪 محرك التقييم (37 نقطة)
+ app.include_router(r70_radar_router.router, prefix=f"{API_PREFIX}/radar")      # 🛰️ محرك الماسح (34 نقطة)
++app.include_router(r72_liquidity_router.router, prefix=f"{API_PREFIX}/radar")   # 💧 ماسح السيولة الخام (4 نقاط — /radar/liquidity/*)
+ app.include_router(r70_exec_router.router, prefix=f"{API_PREFIX}/exec")        # ⚡ محرك التنفيذ (34 نقطة)
+ app.include_router(r70_notifications_router.router, prefix=f"{API_PREFIX}/notifications")  # 🔔 الإشعارات (4 نقاط)
+ 

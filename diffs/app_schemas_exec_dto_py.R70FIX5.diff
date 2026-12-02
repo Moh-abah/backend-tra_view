@@ -1,0 +1,43 @@
+--- R70FIX4-PACKAGE/app/schemas/exec_dto.py	2026-11-26 11:44:40.000000000 +0000
++++ R70FIX5-PACKAGE/app/schemas/exec_dto.py	2026-11-26 13:44:39.823180445 +0000
+@@ -178,6 +178,33 @@
+ 
+ 
+ # ---------------------------------------------------------------------------
++# ✅ R70FIX5 — تحكم كامل بالحساب (إغلاق مركز/أصل · إلغاء بورصة)
++# ---------------------------------------------------------------------------
++class ClosePositionRequest(BaseModel):
++    """إغلاق مركز (بيع كمية المركز MARKET) — نسبة جزئية اختيارية."""
++
++    percent: float = Field(100.0, gt=0.0, le=100.0,
++                           description="نسبة الإغلاق من كمية المركز (100 = كامل)")
++
++
++class CloseAssetRequest(BaseModel):
++    """تصريف أصل من المحفظة (BTC/SOL/...) إلى الأصل المقتبس (USDT)."""
++
++    asset: str = Field(..., min_length=1, max_length=16,
++                      description="الأصل (BTC·SOL·BNB ...)")
++    percent: float = Field(100.0, gt=0.0, le=100.0,
++                           description="نسبة التصريف من الرصيد الحر (100 = كامل)")
++
++
++class CancelExchangeOrderRequest(BaseModel):
++    """إلغاء أمر قائم على البورصة (بما فيها أوامر خارج النظام)."""
++
++    symbol: Optional[str] = Field(None, min_length=1, max_length=32)
++    order_id: Optional[int] = None
++    all: bool = Field(False, description="إلغاء كل الأوامر القائمة (رمزاً إن رمز، أو الكل)")
++
++
++# ---------------------------------------------------------------------------
+ # المراكز والصفقات (§13.5 · §14.3)
+ # ---------------------------------------------------------------------------
+ class ExecPositionRow(BaseModel):
+@@ -416,4 +443,6 @@
+     "NotificationRow", "NotificationsFeed", "NotificationsConfig",
+     "NotificationsConfigUpdateRequest", "NotificationsReadRequest",
+     "ChartBundle",
++    # R70FIX5 — تحكم كامل بالحساب
++    "ClosePositionRequest", "CloseAssetRequest", "CancelExchangeOrderRequest",
+ ]

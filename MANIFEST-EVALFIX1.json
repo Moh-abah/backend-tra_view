@@ -1,0 +1,55 @@
+{
+  "round": "EVAL-FIX1",
+  "generated": "2026-11-26",
+  "base": "R70FIX6-PACKAGE (backend_latest.zip — المطبق على الإنتاج 161.97.73.254:8000)",
+  "purpose": "تحصين محرك التقييم ضد أنماط الموت الخمسة التي قتلت التشغيلات #3 و#4 حياً: عامل ميت بلا حارس، صمت بصمت أثناء الانتظار، يتيمة أبدية بعد إعادة النشر، انقسام رؤية العمال بين عمال uvicorn، واستئناف بارد يعيد جدولة المستبعدات فيصطدم بالقيد الفريد وينسى المؤهلات غير المكتملة",
+  "live_incident_proven": {
+    "run_4": "فشلت 2026-11-26T16:30:06Z بـ IntegrityError UniqueViolation على ix_eval_results_run_symbol (run_id=4, symbol=AGIXUSDT) — الاستئناف البارد القديم أعاد جدولة صف excluded (AGIX محذوفة من بايننس) فاصطدم إدراج نتيجتها بالصف القائم؛ وكان أيضاً سينسى 498 مؤهلة غير مكتملة (لا صفوف لها أصلاً)",
+    "run_3": "يتيمة أبدية في حالة evaluating بعد موت عامل uvicorn المالك (ضغط ذاكرة) — أُلغيت يدوياً سابقاً"
+  },
+  "fixes": {
+    "E1_worker_liveness_watchdog": {
+      "what": "حارس حياة داخل حلقة الموجات: كل 5 ثوان يفحص is_alive لكل عمال التقييم؛ إن ماتوا كلهم أثناء موجة: تنظيف الموتى، إقلاع بركة جديدة، إعادة تشغيل قارئ النتائج إن مات، وإعادة جدولة مهام الموجة العالقة (state=ready — بياناتها مجلوبة سلفاً). سقف إحياءات لكل تشغيلة (R70_EVAL_MAX_RESPAWNS=8 افتراضياً) وبعده تُسجل المهام العالقة failed معزولة وتكمل التشغيلة. + مهلة صلبة للمهمة الواحدة (R70_EVAL_TASK_TIMEOUT_S=1800) + فشل المهام الجاهزة عند بلوغ السقف بلا عمال حتى لا تدور الحلقة أبدياً",
+      "files": ["app/services/eval_coordinator.py"]
+    },
+    "E2_periodic_heartbeat": {
+      "what": "نبض كل 5 ثوان أثناء الانتظار (تجميع الموجة + انتظار نتائجها): يكتب progress.last_heartbeat_at و workers_alive و owner_pid — الواجهة تفرق بين بطيء وميت، وهو عمود التمييز في E3",
+      "files": ["app/services/eval_coordinator.py"]
+    },
+    "E3_boot_recovery": {
+      "what": "recover_stale_runs عند إقلاع الخدمة (lifespan في main.py تحت قفل استشاري خامس EVAL_BOOT_LOCK_KEY=47074 عبر catalog_write_lock الموسور بمعامل key): كل تشغيلة في حالة تشغيل بنبض متقادم (>120s) أو بلا نبض (كود أقدم) تُقلب إلى paused فتصبح قابلة للاستئناف من الواجهة — لا يتيمة أبدية بعد إعادة النشر",
+      "files": ["app/main.py", "app/services/eval_coordinator.py", "app/services/r70_boot_lock.py", "r70_boot_lock.py"]
+    },
+    "E4_unified_workers_view": {
+      "what": "جدول جديد eval_run_heartbeats (صف لكل تشغيلة: pid + last_beat_at + workers_json + state_summary) يكتبه المالك كل 5 ثوان، ونقطة GET /eval/runs/{id} تقرأ العمال من الذاكرة إن كانت عندها وإلا من صف النبض (مع heartbeat_age_ms و owner_pid) — نهاية «حالة العمال (0)» عند انقسام الطلبات بين عمال uvicorn",
+      "files": ["app/models/eval_models.py", "app/models/__init__.py", "app/services/eval_coordinator.py", "app/routers/eval.py"]
+    },
+    "E5_cold_resume_rebuild": {
+      "what": "إعادة كتابة _cold_resume: يعيد بناء الخطة من السوق الحي (نفس مسار _phase_preparing) لا من صفوف النتائج؛ الصفوف done/failed تُحترم، صفوف excluded لا تُلمس إطلاقاً (لا اصطدام ولا تلوث شرعي)، المؤهلات الحالية غير المنتهية تُجدول (كانت تُنسى)، والمؤهلات التي صارت مستبعدة توثق بصف سيّد. + كل كتابات النتائج صارت سيّدة (select ثم update-أو-insert) في _handle_result و _record_fetch_failure و _phase_preparing — القيد الفريد لم يعد قاتلاً بأي مسار",
+      "files": ["app/services/eval_coordinator.py"]
+    }
+  },
+  "db_schema_change": "جدول واحد جديد معزول: eval_run_heartbeats (ينشأ تلقائياً عبر init_db/create_all عند الإقلاع — نفس نمط جداول R70). لا يمس أي جدول قائم",
+  "env_knobs": {
+    "R70_EVAL_TASK_TIMEOUT_S": "1800 — سقف المهمة الواحدة بالثواني (أدنى 300)",
+    "R70_EVAL_MAX_RESPAWNS": "8 — سقف إحياء بركة العمال لكل تشغيلة",
+    "R70_EVAL_HEARTBEAT_STALE_S": "120 — عمر النبض الذي يعد يتيمة عند الإقلاع (أدنى 30)"
+  },
+  "compatibility": {
+    "warm_resume": "pause ثم resume بلا إعادة تشغيل — لم يتغير سلوكها",
+    "api": "GET /eval/runs/{id} رجعت حقولاً اختيارية جديدة فقط (workers_source/heartbeat_age_ms/owner_pid) — كل الحقول القائمة كما هي حرفياً",
+    "version_marker": "GET /api/v1/eval/health يرجع version=r70-eval-1.1.0-evalfix1 بعد النشر (كانت r70-eval-1.0.0) — هذه علامة نجاح النشر الفورية",
+    "rollback": "استرجاع الملفات السبعة يعود كل شيء كما كان (الجدول الجديد يبقى فارغاً بلا أثر)"
+  },
+  "modified": [
+    {"path": "app/services/eval_coordinator.py", "changes": ["E1: حارس الحياة + مهلة المهمة + فشل الجاهزة عند السقف", "E2: النبض الدوري وحقوله", "E4: كتابة صف النبض + run_workers_view", "E5: _cold_resume إعادة بناء كاملة + كتابات سيّدة في _handle_result/_record_fetch_failure/_phase_preparing", "قارئ نتائج لا يموت مع موت العمال المؤقت"]},
+    {"path": "app/models/eval_models.py", "changes": ["جدول EvalRunHeartbeat الجديد"]},
+    {"path": "app/models/__init__.py", "changes": ["تسجيل EvalRunHeartbeat"]},
+    {"path": "app/routers/eval.py", "changes": ["E4: get_run يقرأ العمال من الذاكرة أو صف النبض"]},
+    {"path": "app/main.py", "changes": ["E3: استدعاء recover_stale_runs في lifespan"]},
+    {"path": "app/services/r70_boot_lock.py", "changes": ["EVAL_BOOT_LOCK_KEY=47074 + معامل key اختياري لـ catalog_write_lock"]},
+    {"path": "r70_boot_lock.py", "changes": ["نسخة الجذر المتطابقة مع app/services"]}
+  ],
+  "install": "نسخ الملفات السبعة فوق توزيع R70FIX6 ثم إعادة تشغيل الخدمة. الجدول الجديد ينشأ تلقائياً عند الإقلاع. لا حاجة لأي هجرة بيانات",
+  "reports": ["reports/REPORT-EVALFIX1-AR.md", "reports/REPORT-EVALFIX1-FRONTEND-AR.md"]
+}

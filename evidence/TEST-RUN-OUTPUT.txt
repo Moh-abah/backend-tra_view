@@ -1,0 +1,15 @@
+== fetching BTCUSDT 15m real candles ==
+fetched 1600 candles (1794778200000 → 1796217300000)
+overlay compute: 1453 ms
+total signals: 8 · liquidity events: 4
+PASS contract — all 4 liquidity events carry the full contract (state/price/volume/ref_vol/ref_high/launch_line/trend_ok/zone_on/ema_stack_ok)
+counts by type: {'S1': 4}
+PASS unrestricted — 4/4 events would be gate-blocked yet captured raw (بوابات وصفية فقط)
+PASS S1 semantics — breakout above ref high + volume dominance
+sample event: {"time": 1796091300000, "state": 1.0, "price": 60487.56, "volume": 1740.13177, "ref_vol": 798.67849, "launch_line": 59144.12502, "trend_ok": 1.0, "zone_on": 0.0, "ema_stack_ok": 0.0}
+== loading liquidity_supervisor with DB stubs ==
+PASS helpers — _norm_tf_list/_norm_types/_cell_to_type
+PASS _run_overlay parity — identical event count (4) with gates disabled
+PASS row contract — label G-S* · gates dict · vol_ratio · age
+
+ALL LIQUIDITY SCANNER TESTS PASSED

@@ -1,0 +1,18 @@
+--- envelope.py (R70FIX4 baseline)
++++ envelope.py (R70FIX5)
+@@ -69,6 +69,10 @@
+     "FROM_TO_REQUIRED": 400,
+     "EXEC_QUANTITY_INVALID": 400,
+     "EXEC_CHART_RANGE_INVALID": 400,
++    # R70FIX5 — تحكم كامل بالحساب
++    "EXEC_SYMBOL_UNKNOWN": 400,
++    "EXEC_CLOSE_QTY_INVALID": 400,
+     # --- 403 ---
+@@ -108,6 +112,10 @@
+     "EXEC_ORDER_STATE_INVALID": 422,
+     "EXEC_RISK_GATE_BLOCKED": 422,
+     "EXEC_CREDENTIALS_SLOT_INVALID": 422,
++    # R70FIX5 — تحكم كامل بالحساب
++    "EXEC_POSITION_STATE_INVALID": 422,
++    "EXEC_ASSET_BALANCE_EMPTY": 422,
+     # --- 429 / 500 / 502 ---

@@ -1,0 +1,114 @@
+{
+  "round": "R70FIX6",
+  "generated": "2026-11-26",
+  "purpose": "جولة اعتماد التكوين كاستراتيجية مسماة + دورة الحياة الكاملة مختبرة حياً (طلب المالك): تكوين 1706 ← تقييم ← ربط «استراتيجية المتجبرة» ← إشارة شراء حية في الماسح ← تنفيذ حقيقي على Binance Testnet ← إغلاق + تقرير دورة الحياة + تقرير وكيل الفرونت",
+  "base": "R70FIX5-PACKAGE (المطبق والمختبر 68/68 سابقاً)",
+  "owner_request_verbatim": "كل تكوين من تكوينات الباك تست اشتي اعتمده واسميه باستراتيجيه مثلا تكوين 1706 اريده اسميها استراتيجيه المتجبره واشوفها قوه عشان تصير الاستراتيجيه تصدر لي اشاره شراء في محرك الماسح ومحرك الماسح يستخدم الاستراتيجيه التي سويت التقييم بها وتصدر اشاره وتضهر ع العمله كما هو السيناريو والنمط وووو الخ",
+  "answer_to_owner_question": "نعم — النظام كان يدعم الجسر كاملاً (C4 من العمارة). الناقص كان تشغيل الدورة نفسها، وأُنجزت كاملة في هذه الجولة مع اكتشاف وإصلاح 7 عيوب حقيقية",
+  "new_capability": [
+    {
+      "endpoint": "GET /api/v1/live/strategy/signal?symbol=X&task_id=N",
+      "change": "تمديد نظيف: task_id يحل تكوين المهمة من سجل العمليات (SUCCESS فقط)، يستخرج العائلة+الفريم+المعاملات بنفس مسار الماسح (extract_live_strategy) ويقيّم حياً على أي رمز",
+      "response_meta": "meta.source {task_id, task_name, strategy_family, config_timeframe} + meta.params_applied",
+      "compatibility": "بلا task_id: السلوك القديم نفسه توافقاً رجعياً كاملاً — timeframe إلزامي بلا task_id فقط"
+    }
+  ],
+  "defects_fixed": [
+    {
+      "id": 1,
+      "title": "جدول backtest_tasks لا يُنشأ على قاعدة بيانات جديدة (no such table)",
+      "file": "app/models/__init__.py",
+      "detail": "كان مستورداً كسولاً داخل task_registry فقط — على قاعدة جديدة يبقى الجدول غير منشأ ويكسر مسار الباك-تست كله",
+      "fix": "تسجيل BacktestTask/TaskIdCounter في البيانات الوصفية عند الإقلاع"
+    },
+    {
+      "id": 2,
+      "title": "بوابة مضاد التكرار تحجب نفسها (عطب قاتل)",
+      "file": "app/engines/exec_supervisor.py",
+      "detail": "صف الأمر يُدرج ويُرتكب قبل البوابة (order_created) فتحتسب البوابة صفّها هي وتحجب كل أوامر الإشارات — لم يكن ممكناً تنفيذ إشارة استراتيجية معتمدة قبله",
+      "fix": "استثناء هوية الأمر نفسها من عدّ التكرار (order_id يُمرر للبوابة) + استثناء الصفوف المحجوبة (blocked) من العدّ"
+    },
+    {
+      "id": 3,
+      "title": "المحاولة المحجوبة تسمّم إعادة المحاولة (IntegrityError)",
+      "file": "app/engines/exec_supervisor.py",
+      "detail": "UNIQUE(signal_id, account_id) على مستوى القاعدة يرفض إدخال إعادة محاولة مصححة (مثلاً بعد تصحيح المبلغ فوق السقف)",
+      "fix": "إحياء الصف المحجوب بنفس هويته (resurrected) — التدقيق محفوظ بالأحداث والقيد UNIQUE محفوظ"
+    },
+    {
+      "id": 4,
+      "title": "killswitch بجسم {\"action\":\"rearm\"} يفعّل المفتاح بدل إعادة التسليح",
+      "file": "app/routers/exec.py",
+      "detail": "الواجهة كانت تتجاهل حقل action تماماً وتفعّل المفتاح دائماً (تناقض مع POST /exec/engine)",
+      "fix": "rearm/rearm:true → إعادة تسليح · trip/activate أو بلا action → تفعيل · قيمة مجهولة → 400 (مختبر حياً true→false)"
+    },
+    {
+      "id": 5,
+      "title": "X20 تنفيذ الإشارة يحتسب المحاولات المحجوبة تكراراً",
+      "file": "app/routers/exec.py",
+      "detail": "عدّ التكرار في execute_signal كان يشمل الصفوف المحجوبة التي لم تلمس البورصة",
+      "fix": "استثناء status=blocked من عدّ التكرار"
+    },
+    {
+      "id": 6,
+      "title": "401 على /settings/* رغم DISABLE_AUTH=true (عقد C18)",
+      "file": "app/services/auth.py",
+      "detail": "تجاوز المصادقة كان يتطلب DEBUG وDISABLE_AUTH معاً",
+      "fix": "DISABLE_AUTH وحده يكفي — DEBUG القديم يظل يعمل (توافق رجعي كامل — مختبر 200)"
+    },
+    {
+      "id": 7,
+      "title": "/eval/status يعيد workers: [] عند الخمول (مضلل «0 عمال»)",
+      "file": "app/services/eval_coordinator.py",
+      "detail": "عند الخمول لا سياق فتُرجع قائمة فارغة رغم أن العمال موجودون",
+      "fix": "خانات العمال الخمول (idle) بحسب آخر عدد عمال معروف (مختبر: idle slots 1..N)"
+    }
+  ],
+  "live_round_evidence": {
+    "run": "تشغيلة تقييم #1 من تكوين 1706 (مهمة 10001706 SUCCESS): 503 عملة مؤهلة من 748 → 490 منتهية · 13 فشلت → ready",
+    "selection": "7 عملات مختارة (E12): THETA · BLUR · DODO · GMEB · JST · PDDB · USUAL",
+    "binding": "binding_id=1 «استراتيجية المتجبرة» active بـ7 عملات (config_snapshot مجمّد مستقل)",
+    "radar": "نبضة مسح حقيقية: 7 فحصاً · 1 إشارة جديدة · 12.4s (source=binding · scope=bound_only)",
+    "signal": "THETAUSDT · S2 · long · سعر 0.1299 · SL 0.1273 · TP 0.2585 (السيناريو والنمط نصاً في decision_reason)",
+    "chart_marks": "علامات R19: mark#1 عند شمعة الإشارة state=live",
+    "notification": "«إشارة جديدة: THETAUSDT · استراتيجية المتجبرة» (مسار الإشعارات 109)",
+    "execution": "أمر 1: BUY MARKET → filled 665.6 THETA @ 0.1352 (بايننس 474909 · trade 7320)",
+    "position_close": "أمر 3: SELL → filled 665.6 @ 0.1351 (بايننس 474914 · trade 7321) → مركز مغلق pnl -0.0666",
+    "balances": "/accounts/1/balances حي من البورصة (70,849 USDT)",
+    "account_history": "/accounts/1/history: created→enabled→orders→positions (X39)"
+  },
+  "modified": [
+    {"path": "app/models/__init__.py", "changes": ["تسجيل backtest_tasks في البيانات الوصفية (BacktestTask · TaskIdCounter)"]},
+    {"path": "app/engines/exec_supervisor.py", "changes": [
+      "بوابة مضاد التكرار: استثناء هوية الأمر نفسها + استثناء الصفوف المحجوبة",
+      "إحياء المحاولة المحجوبة (resurrected) بدل إدخال جديد يصطدم بـUNIQUE",
+      "تمرير order_id إلى البوابة من gate_payload"
+    ]},
+    {"path": "app/routers/exec.py", "changes": [
+      "X20 execute_signal: عدّ التكرار يستثني blocked",
+      "X29 killswitch: عقد action الكامل (rearm/trip/activate + 400 للمجهول)"
+    ]},
+    {"path": "app/routers/live_strategy.py", "changes": [
+      "معامل task_id اختياري — جسر تقييم حي لاستراتيجية المستخدم من سجل العمليات",
+      "_resolve_task_strategy: نفس مسار الماسح حرفياً (extract_live_strategy)",
+      "meta.source + meta.params_applied في الجواب عند وضع task_id",
+      "timeframe يُشتق من التكوين مع task_id (بلاه إلزامي كما كان)"
+    ]},
+    {"path": "app/services/auth.py", "changes": ["DISABLE_AUTH وحده يكفي لتجاوز المصادقة (DEBUG&&DISABLE_AUTH سابقاً)"]},
+    {"path": "app/services/eval_coordinator.py", "changes": [
+      "_last_known_workers: تتبع آخر عدد عمال",
+      "worker_statuses عند الخمول: خانات idle بعدد العمال الحقيقي بدل []"
+    ]}
+  ],
+  "baseline_verification": "الأساس (ما قبل R70FIX6) مُتحقق منه بالمقارنة الدلالية مع bytecode المتروك في __pycache__ (المُصرَّف قبل التعديلات): exec_supervisor 31 كائن كود ✓ · exec.py 53 ✓ · auth 16 ✓ · eval_coordinator 45 ✓ · live_strategy 2 ✓ — كل الأسس مطابقة دلالياً للموزع فعلاً قبل الجولة",
+  "reports": {
+    "round_report": "reports/REPORT-R70FIX6-AR.md (دورة الحياة الكاملة + الدليل الحي + العيوب السبعة)",
+    "frontend_agent_report": "reports/REPORT-R70FIX6-FRONTEND-AR.md (حل الشكاوى الست + القناة الجديدة + 8 شاشات مقترحة + تنبيهات التعاقد)"
+  },
+  "honest_notes": [
+    "نافذة التقييم (3 أسابيع) قصيرة على تكوين فائق الصرامة: صفر صفقات تاريخية في النافذة على 490 عملة — طبيعي وموثق؛ قوة الاستراتيجية موثقة في مرجعها الذهبي (54% فوز · فلترة 81% من الخاسرات) والإشارة الحية ظهرت واختبرت عملياً",
+    "قياس قوة كامل (نافذة 6-12 شهراً) متاح عند طلب جولة قياس قوة",
+    "المحرك يعمل عبر مشغل دائم (survived the reaper) وقاعدة trading.db تحمل كل الجداول الـ39 وبيانات الجولة كاملة"
+  ],
+  "install": "نسخ ملفات app/ الستة فوق التوزيع (هم أنفسهم المختبرون حياً) ثم إعادة تشغيل الخدمة — لا تغيير مخطط قاعدة بيانات مطلوب (جداول الجولة منشأة سابقاً)"
+}

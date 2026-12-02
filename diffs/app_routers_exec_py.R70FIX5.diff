@@ -1,0 +1,564 @@
+--- R70FIX4-PACKAGE/app/routers/exec.py	2026-11-26 11:44:40.000000000 +0000
++++ R70FIX5-PACKAGE/app/routers/exec.py	2026-11-26 13:44:39.820180424 +0000
+@@ -1,5 +1,5 @@
+ # app/routers/exec.py
+-"""✅ R70 §13.6/§14 — محرك التنفيذ (EXEC) — 34 نقطة · 28 مساراً (§14.9).
++"""✅ R70 §13.6/§14 — محرك التنفيذ (EXEC) — 39 نقطة · 33 مساراً (§14.9 + R70FIX5).
+ 
+ الراوتر معزول كلياً تحت /api/v1/exec — لا يستورد من eval/radar أبداً
+ (قاعدة الاستيراد الحديدي §12.2). قراءة radar_signals فقط (جسر C16).
+@@ -7,6 +7,13 @@
+ العقود: C13 (ديمو أولاً + بوابة الحساب الحي) · C14 (أمان المفاتيح —
+ القناع فقط) · C15 (بوابة المخاطرة) · C17 (مفتاح الإيقاف) · C18 (لا
+ مصادقة ولا تسجيل أبداً — هوية النظام الدائمة §14.1).
++
++✅ R70FIX5 — تحكم كامل بالحساب (طلب المالك):
++  X35 إغلاق مركز (بيتكوين/سولانا/... جزئياً أو كاملاً)
++  X36 تصريف أصل من المحفظة (BTC/SOL → USDT)
++  X37 الأوامر القائمة الحية من البورصة
++  X38 إلغاء أمر بورصة (بعينه أو جماعي — بما فيها أوامر خارج النظام)
++  X39 تاريخ الحساب الكامل (سجل النشاط/الدخول + الإحصاءات)
+ """
+ from __future__ import annotations
+ 
+@@ -35,6 +42,9 @@
+ from app.schemas.exec_dto import (
+     AccountCreateRequest,
+     AccountUpdateRequest,
++    CancelExchangeOrderRequest,
++    CloseAssetRequest,
++    ClosePositionRequest,
+     CredentialsSlotRequest,
+     ManualOrderRequest,
+     ModeSwitchRequest,
+@@ -113,6 +123,21 @@
+     return {int(r[0]): r[1] for r in rows}
+ 
+ 
++async def _account_event(event_type: str, account_id, payload=None, result=None):
++    """R70FIX5 — حدث مستوى الحساب في exec_events (تاريخ الدخول/النشاط X39).
++
++    كل فعل ملاك على الحساب يُسجَّل دائماً في سجل التدقيق الدائم:
++    إنشاء/تعديل/حذف/فحص/تفعيل/تعطيل/أرصدة/وضع/اعتماد/محفظة.
++    """
++    from app.engines.exec_supervisor import _event
++
++    maker = r70_session_maker()
++    async with maker() as session:
++        await _event(session, event_type, account_id=int(account_id),
++                     payload=payload, result=result)
++        await session.commit()
++
++
+ async def _check_credentials(mode: str, api_key: str, api_secret: str) -> Dict:
+     """فحص اتصال فوري إلزامي على عنوان الوضع نفسه (C13/§14.2)."""
+     from app.exchanges.binance_client import BinanceClient
+@@ -203,6 +228,11 @@
+         session.add(acc)
+         await session.commit()
+         aid = int(acc.id)
++    await _account_event("account_created", aid,
++                         payload={"label": payload.label, "mode": mode,
++                                  "exchange": "binance",
++                                  "quote_balance": check.get("quote_balance")},
++                         result="created")
+     row = _account_row(await _get_account(aid))
+     row["check"] = check
+     return ok_data(row, status_code=201)
+@@ -261,6 +291,13 @@
+         if payload.symbol_blocklist is not None:
+             acc.symbol_blocklist = payload.symbol_blocklist
+         await session.commit()
++    await _account_event("account_updated", int(account_id),
++                         payload={"label": payload.label is not None,
++                                  "auto_execute": payload.auto_execute,
++                                  "symbol_policy": payload.symbol_allowlist is not None
++                                  or payload.symbol_blocklist is not None,
++                                  "notes": payload.notes is not None},
++                         result="updated")
+     return ok_data(_account_row(await _get_account(account_id)))
+ 
+ 
+@@ -282,6 +319,9 @@
+         a.live_api_secret_enc = None
+         a.updated_at = _utcnow()
+         await session.commit()
++    await _account_event("account_deleted", int(account_id),
++                         payload={"label": acc.label, "keys_wiped": True},
++                         result="deleted")
+     return ok_data({"account_id": int(account_id), "deleted": True,
+                     "keys_wiped": True, "deleted_at": _iso(_utcnow())})
+ 
+@@ -318,6 +358,10 @@
+         if a.status == "invalid":
+             a.status = "disabled"  # فحص ناجح يعيد الأهلية (§13.3)
+         await session.commit()
++    await _account_event("account_tested", int(account_id),
++                         payload={"mode": acc.mode, "balances_count": check.get("balances_count"),
++                                  "quote_balance": check.get("quote_balance")},
++                         result="ok")
+     return ok_data({"ok": True, "mode": acc.mode, **check})
+ 
+ 
+@@ -333,6 +377,8 @@
+                            "الحساب غير صالح — افحصه أولاً (زر الفحص)")
+         a.status = "enabled"
+         await session.commit()
++    await _account_event("account_enabled", int(account_id),
++                         payload={"label": a.label}, result="enabled")
+     return ok_data({"account_id": int(account_id), "status": "enabled"})
+ 
+ 
+@@ -346,6 +392,8 @@
+         a.status = "disabled"
+         a.auto_execute = False
+         await session.commit()
++    await _account_event("account_disabled", int(account_id),
++                         payload={"auto_execute": False}, result="disabled")
+     return ok_data({"account_id": int(account_id), "status": "disabled"})
+ 
+ 
+@@ -383,6 +431,10 @@
+                                 if b["asset"] == "USDT"), None),
+         }
+         await session.commit()
++    await _account_event("account_balances_refreshed", int(account_id),
++                         payload={"mode": acc.mode,
++                                  "assets_count": len(balances)},
++                         result="refreshed")
+     return ok_data({"mode": acc.mode, "balances": balances,
+                     "snapshot_at": _iso(_utcnow())})
+ 
+@@ -422,6 +474,10 @@
+             a.status = "disabled"  # الحساب الحي يولد معطلاً (C13)
+             a.updated_at = _utcnow()
+             await session.commit()
++        await _account_event("account_mode_switched", int(account_id),
++                             payload={"from": "testnet", "to": "live",
++                                      "status_after": "disabled"},
++                             result="live")
+         return ok_data({"account_id": int(account_id), "mode": "live",
+                         "status": "disabled",
+                         "note": "الحساب الحي معطَّل — فعِّله بأمر منفصل"})
+@@ -432,6 +488,9 @@
+         a.mode = "testnet"
+         a.updated_at = _utcnow()
+         await session.commit()
++    await _account_event("account_mode_switched", int(account_id),
++                         payload={"from": "live", "to": "testnet"},
++                         result="testnet")
+     return ok_data({"account_id": int(account_id), "mode": "testnet"})
+ 
+ 
+@@ -467,6 +526,10 @@
+             a.live_key_masked = masked
+         a.updated_at = _utcnow()
+         await session.commit()
++    await _account_event("account_credentials_updated", int(account_id),
++                         payload={"slot": payload.slot,
++                                  "api_key_masked": masked},
++                         result="stored")
+     return ok_data({"account_id": int(account_id), "slot": payload.slot,
+                     "api_key_masked": masked, "check": check})
+ 
+@@ -537,6 +600,11 @@
+             ],
+         }
+         await session.commit()
++    await _account_event("account_wallet_imported", int(account_id),
++                         payload={"mode": acc.mode,
++                                  "open_orders": len(open_orders),
++                                  "recent_trades": len(recent_trades)},
++                         result="imported")
+     return ok_data({
+         "account_id": int(account_id), "mode": acc.mode, "label": acc.label,
+         "snapshot_at": _iso(_utcnow()),
+@@ -755,6 +823,388 @@
+ 
+ 
+ # ===========================================================================
++# ✅ R70FIX5 — التحكم الكامل بالحساب (5 نقاط · 5 مسارات)
++# ===========================================================================
++def _sell_qty_from_base(base_qty: float, percent: float, lot_size) -> float:
++    """كمية البيع بعد النسبة وتقريب خطوة LOT_SIZE (لا بيع تحت minQty)."""
++    from app.exchanges.binance_client import round_qty_to_step
++
++    qty = base_qty * (float(percent) / 100.0)
++    qty = round_qty_to_step(qty, lot_size)
++    return qty
++
++
++@router.post("/positions/{position_id}/close", status_code=201)
++async def close_position(position_id: int, payload: ClosePositionRequest):
++    """X35 (R70FIX5) — إغلاق مركز مفتوح (بيع MARKET بكمية المركز).
++
++    «في الحساب مثلاً بيتكوين أو سولانا ويريد يغلقها عادي» — زر الخروج:
++      * بيع MARKET فوري بكمية المركز (أو نسبة منها عند طلب جزئي)
++      * وضع الإغلاق: معفى من بوابات زيادة المخاطرة (C17/C15) —
++        يبقى فحص حالة الحساب وسياسة الرمز وفلاتر LOT_SIZE/NOTIONAL
++      * الحسم يمر حلقة التتبّع نفسها (تعبئة → position_reduced/closed)
++    """
++    from app.engines.exec_supervisor import exec_engine
++    from app.exchanges.binance_client import (
++        get_symbol_filters,
++        qty_min_valid,
++        refresh_symbol_filters,
++    )
++
++    maker = r70_session_maker()
++    async with maker() as session:
++        p = await session.get(ExecPosition, int(position_id))
++        if p is None:
++            raise AppError("EXEC_POSITION_NOT_FOUND",
++                           f"مركز غير موجود: {position_id}")
++        if p.status != "open" or float(p.qty or 0) <= 0:
++            raise AppError("EXEC_POSITION_STATE_INVALID",
++                           f"المركز {p.status} بكمية {p.qty} — لا إغلاق")
++        acc = await session.get(TradingAccount, int(p.account_id))
++    if acc is None or acc.deleted:
++        raise AppError("EXEC_ACCOUNT_NOT_FOUND",
++                       f"حساب غير موجود للمركز: {p.account_id}")
++    await refresh_symbol_filters(acc.mode)
++    filters = get_symbol_filters(p.symbol, acc.mode) or {}
++    lot = filters.get("lot_size")
++    sell_qty = _sell_qty_from_base(float(p.qty), payload.percent, lot)
++    if sell_qty <= 0 or not qty_min_valid(sell_qty, lot):
++        raise AppError(
++            "EXEC_CLOSE_QTY_INVALID",
++            f"كمية الإغلاق {sell_qty} خارج حدود LOT_SIZE للرمز {p.symbol}",
++            detail={"lot_size": lot, "position_qty": float(p.qty),
++                    "percent": float(payload.percent)},
++        )
++    # القيمة المقتبسة التقديرية (بوابة min_notional) — آخر سعر معروف
++    est_price = float(p.avg_price or 0.0)
++    try:
++        from app.exchanges.binance_client import BinanceClient
++        from app.security.keys import decrypt_pair
++
++        if acc.mode == "testnet":
++            k, s = decrypt_pair(acc.testnet_api_key_enc, acc.testnet_api_secret_enc)
++        else:
++            k, s = decrypt_pair(acc.live_api_key_enc, acc.live_api_secret_enc)
++        probe = BinanceClient(k, s, acc.mode)
++        try:
++            est_price = await probe.get_ticker_price(p.symbol) or est_price
++        finally:
++            await probe.close()
++    except Exception:  # noqa: BLE001 — السعر التقديري اختياري فقط
++        pass
++    est_quote = sell_qty * est_price
++    await _account_event("position_close_requested", int(acc.id),
++                         payload={"position_id": int(position_id),
++                                  "symbol": p.symbol, "percent": float(payload.percent),
++                                  "sell_qty": sell_qty},
++                         result="requested")
++    order = await exec_engine.submit_order(acc, {
++        "source": "manual_close", "signal_id": None, "signal_payload": None,
++        "symbol": p.symbol, "side": "SELL", "type": "MARKET",
++        "price": None, "quote_amount": est_quote,
++        "quantity": sell_qty, "closing": True,
++        "position_id": int(position_id),
++    })
++    row = _order_row(order, acc.label)
++    row["close"] = {
++        "position_id": int(position_id), "percent": float(payload.percent),
++        "sell_qty": sell_qty, "est_price": est_price,
++        "est_quote": est_quote,
++        "note": "الحسم النهائي عبر حلقة التتبّع (تعبئة → تخفيض/إغلاق المركز)",
++    }
++    return ok_data(row, status_code=201)
++
++
++@router.post("/accounts/{account_id}/close-asset", status_code=201)
++async def close_asset(account_id: int, payload: CloseAssetRequest):
++    """X36 (R70FIX5) — تصريف أصل كامل من المحفظة (BTC/SOL/BNB → USDT).
++
++    يقرأ الرصيد الحر الحي من البورصة ويبيع MARKET بالنسبة المطلوبة —
++    الكمية صريحة من الرصيد (لا اقتباس) فلا بيع على المكشوف أبداً.
++    """
++    from app.engines.exec_supervisor import exec_engine
++    from app.exchanges.binance_client import (
++        BinanceClient,
++        get_symbol_filters,
++        qty_min_valid,
++        refresh_symbol_filters,
++    )
++    from app.security.keys import decrypt_pair
++
++    acc = await _get_account(account_id)
++    asset = (payload.asset or "").strip().upper()
++    if not asset:
++        raise AppError("MALFORMED_REQUEST", "asset مطلوب")
++    settings = await exec_engine.get_settings()
++    quote = (settings.quote_asset or "USDT").upper()
++    if asset == quote:
++        raise AppError("MALFORMED_REQUEST",
++                       f"لا معنى لتصريف الأصل المقتبس نفسه ({quote})")
++    symbol = f"{asset}{quote}"
++    await refresh_symbol_filters(acc.mode)
++    filters = get_symbol_filters(symbol, acc.mode)
++    if not filters:
++        raise AppError("EXEC_SYMBOL_UNKNOWN",
++                       f"رمز التداول {symbol} غير موجود على {acc.mode}")
++    if acc.mode == "testnet":
++        k, s = decrypt_pair(acc.testnet_api_key_enc, acc.testnet_api_secret_enc)
++    else:
++        k, s = decrypt_pair(acc.live_api_key_enc, acc.live_api_secret_enc)
++    client = BinanceClient(k, s, acc.mode)
++    try:
++        balances = await client.get_balances()
++        price = await client.get_ticker_price(symbol)
++    except Exception as exc:  # noqa: BLE001
++        raise AppError("EXEC_EXCHANGE_ERROR",
++                       f"فشل قراءة الرصيد/السعر: {str(exc)[:200]}",
++                       detail={"binance_code": getattr(exc, "code", None)})
++    finally:
++        await client.close()
++    bal = next((b for b in balances if b["asset"] == asset), None)
++    free = float(bal["free"]) if bal else 0.0
++    if free <= 0:
++        raise AppError("EXEC_ASSET_BALANCE_EMPTY",
++                       f"رصيد {asset} الحر صفر — لا شيء لتصريفه",
++                       detail={"asset": asset, "free": free,
++                               "locked": float(bal["locked"]) if bal else 0.0})
++    lot = filters.get("lot_size")
++    from app.exchanges.binance_client import qty_min_valid as _qmv
++
++    # غبار تحت الحد الأدنى للكمية — لا شيء قابل للتصريف فعلياً
++    if not _qmv(free, lot):
++        raise AppError(
++            "EXEC_ASSET_BALANCE_EMPTY",
++            f"رصيد {asset} الحر {free} تحت الحد الأدنى للكمية — غبار غير قابل للبيع",
++            detail={"asset": asset, "free": free, "lot_size": lot},
++        )
++    sell_qty = _sell_qty_from_base(free, payload.percent, lot)
++    if sell_qty <= 0 or not qty_min_valid(sell_qty, lot):
++        raise AppError(
++            "EXEC_CLOSE_QTY_INVALID",
++            f"كمية التصريف {sell_qty} خارج حدود LOT_SIZE للرمز {symbol}",
++            detail={"lot_size": lot, "free": free, "percent": float(payload.percent)},
++        )
++    est_quote = sell_qty * price
++    await _account_event("asset_close_requested", int(account_id),
++                         payload={"asset": asset, "symbol": symbol,
++                                  "free": free, "percent": float(payload.percent),
++                                  "sell_qty": sell_qty, "price": price},
++                         result="requested")
++    order = await exec_engine.submit_order(acc, {
++        "source": "manual_close", "signal_id": None, "signal_payload": None,
++        "symbol": symbol, "side": "SELL", "type": "MARKET",
++        "price": None, "quote_amount": est_quote,
++        "quantity": sell_qty, "closing": True,
++    })
++    row = _order_row(order, acc.label)
++    row["close"] = {
++        "asset": asset, "symbol": symbol, "percent": float(payload.percent),
++        "free_before": free, "sell_qty": sell_qty, "price": price,
++        "est_quote": est_quote,
++        "remaining_free_estimate": max(0.0, free - sell_qty),
++    }
++    return ok_data(row, status_code=201)
++
++
++@router.get("/accounts/{account_id}/open-orders")
++async def account_open_orders(
++    account_id: int,
++    symbol: Optional[str] = Query(None),
++):
++    """X37 (R70FIX5) — الأوامر القائمة الحية من البورصة (عنوان وضع الحساب).
++
++    كل أوامر الحساب القائمة على البورصة — بما فيها الأوامر الموضوعة
++    خارج النظام (يدوياً من منصة بايننس مباشرة) — عرض صريح مباشر.
++    """
++    from app.exchanges.binance_client import BinanceClient
++    from app.security.keys import decrypt_pair
++
++    acc = await _get_account(account_id)
++    if acc.mode == "testnet":
++        k, s = decrypt_pair(acc.testnet_api_key_enc, acc.testnet_api_secret_enc)
++    else:
++        k, s = decrypt_pair(acc.live_api_key_enc, acc.live_api_secret_enc)
++    client = BinanceClient(k, s, acc.mode)
++    try:
++        raw = await client.get_open_orders(symbol)
++    except Exception as exc:  # noqa: BLE001
++        raise AppError("EXEC_EXCHANGE_ERROR",
++                       f"فشل جلب الأوامر القائمة: {str(exc)[:200]}",
++                       detail={"binance_code": getattr(exc, "code", None)})
++    finally:
++        await client.close()
++    rows = [{
++        "symbol": o.get("symbol"), "order_id": o.get("orderId"),
++        "client_order_id": o.get("clientOrderId"),
++        "side": o.get("side"), "type": o.get("type"),
++        "price": float(o.get("price") or 0.0),
++        "orig_qty": float(o.get("origQty") or 0.0),
++        "executed_qty": float(o.get("executedQty") or 0.0),
++        "cummulative_quote_qty": float(o.get("cummulativeQuoteQty") or 0.0),
++        "status": o.get("status"), "time": int(o.get("time") or 0),
++        "update_time": int(o.get("updateTime") or 0),
++        "self_trade_prevention": o.get("selfTradePreventionMode"),
++    } for o in raw]
++    return ok_data({
++        "account_id": int(account_id), "mode": acc.mode, "label": acc.label,
++        "count": len(rows), "open_orders": rows,
++        "snapshot_at": _iso(_utcnow()),
++    })
++
++
++@router.post("/accounts/{account_id}/orders/cancel-exchange")
++async def cancel_exchange_order(account_id: int,
++                                payload: CancelExchangeOrderRequest):
++    """X38 (R70FIX5) — إلغاء أمر قائم على البورصة (بعينه أو جماعياً).
++
++    يعمل على أي أمر قائم على البورصة — بما فيها الأوامر الموضوعة خارج
++    النظام (لا تحت أوامرنا الداخلية): برمزها ورقمها، أو إلغاء جماعي
++    لرمز، أو إلغاء كل الأوامر القائمة على الحساب كله (تحكم كامل).
++    """
++    from app.engines.exec_supervisor import exec_engine
++    from app.exchanges.binance_client import BinanceAPIError
++
++    acc = await _get_account(account_id)
++    want_all = bool(payload.all)
++    if not want_all:
++        if not payload.symbol or not payload.order_id:
++            raise AppError(
++                "MALFORMED_REQUEST",
++                "symbol + order_id مطلوبان للإلغاء المعيّن — أو all=true للجماعي",
++            )
++    client = exec_engine.client_for(acc)
++    try:
++        if want_all:
++            # بايننس يتطلب رمزاً لكل طلب إلغاء جماعي — بلا رمز: نجلب
++            # الأوامر القائمة ونلغي رمزاً رمزاً (إلغاء كل شيء فعلاً).
++            if payload.symbol:
++                cancelled = await exec_engine._timed_call(
++                    client.cancel_all_open_orders, payload.symbol
++                )
++            else:
++                raw = await exec_engine._timed_call(client.get_open_orders)
++                syms = sorted({str(o.get("symbol")) for o in raw if o.get("symbol")})
++                cancelled = []
++                for sym in syms:
++                    cancelled.extend(await exec_engine._timed_call(
++                        client.cancel_all_open_orders, sym))
++            await _account_event(
++                "exchange_orders_canceled", int(account_id),
++                payload={"scope": "all" if not payload.symbol else payload.symbol.upper(),
++                         "symbols": [str(o.get("symbol")) for o in cancelled],
++                         "count": len(cancelled)},
++                result="canceled",
++            )
++            return ok_data({
++                "account_id": int(account_id), "mode": acc.mode,
++                "scope": "all" if not payload.symbol else payload.symbol.upper(),
++                "cancelled_count": len(cancelled),
++                "cancelled": [{
++                    "symbol": o.get("symbol"), "order_id": o.get("orderId"),
++                    "status": o.get("status"),
++                    "orig_qty": float(o.get("origQty") or 0.0),
++                } for o in cancelled],
++            })
++        data = await exec_engine._timed_call(
++            client.cancel_order, (payload.symbol or "").upper(),
++            order_id=int(payload.order_id or 0),
++        )
++    except BinanceAPIError as exc:
++        raise AppError("EXEC_EXCHANGE_ERROR",
++                       f"فشل الإلغاء: {exc.msg[:200]}",
++                       detail={"binance_code": exc.code})
++    except AppError:
++        raise
++    except Exception as exc:  # noqa: BLE001 — لا 500 خام أبداً
++        raise AppError("EXEC_EXCHANGE_ERROR",
++                       f"فشل الإلغاء (شبكة): {str(exc)[:200]}")
++    await _account_event(
++        "exchange_order_canceled", int(account_id),
++        payload={"symbol": (payload.symbol or "").upper(),
++                 "order_id": int(payload.order_id or 0)},
++        result="canceled",
++    )
++    return ok_data({
++        "account_id": int(account_id), "mode": acc.mode,
++        "symbol": (payload.symbol or "").upper(),
++        "order_id": int(payload.order_id or 0),
++        "binance_status": data.get("status"),
++        "cancelled": True,
++    })
++
++
++@router.get("/accounts/{account_id}/history")
++async def account_history(
++    account_id: int,
++    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500),
++    event_type: Optional[str] = Query(None),
++    order_id: Optional[int] = Query(None),
++):
++    """X39 (R70FIX5) — تاريخ الحساب الكامل (سجل الدخول/النشاط + الإحصاءات).
++
++    كل ما جرى على الحساب منذ إنشائه — سجل تدقيق دائم لا يُحذف أبداً:
++    الإنشاء · الفحوصات · التفعيل/التعطيل · تبديل الوضع · الاعتمادات ·
++    تنقيط الأرصدة · دورة كل أمر (created→risk→submitted→filled) ·
++    فتح/تخفيض/إغلاق المراكز · إغلاق الأصول · الإلغاءات · مفتاح الإيقاف.
++    """
++    acc = await _get_account(account_id)
++    maker = r70_session_maker()
++    async with maker() as session:
++        q = select(ExecEvent).where(ExecEvent.account_id == int(account_id))
++        if event_type:
++            q = q.where(ExecEvent.event_type == event_type)
++        if order_id:
++            q = q.where(ExecEvent.order_id == int(order_id))
++        q = q.order_by(ExecEvent.id.desc())
++        rows = (await session.execute(q)).scalars().all()
++        # إحصاءات الحساب الكاملة (نفسها في تفصيل الحساب X03)
++        orders_by_status = (await session.execute(
++            select(ExecOrder.status, func.count()).where(
++                ExecOrder.account_id == int(account_id))
++            .group_by(ExecOrder.status)
++        )).fetchall()
++        open_positions = (await session.execute(
++            select(func.count(ExecPosition.id)).where(
++                ExecPosition.account_id == int(account_id),
++                ExecPosition.status == "open",
++            )
++        )).scalar() or 0
++        closed_positions = (await session.execute(
++            select(func.count(ExecPosition.id)).where(
++                ExecPosition.account_id == int(account_id),
++                ExecPosition.status == "closed",
++            )
++        )).scalar() or 0
++        realized = (await session.execute(
++            select(func.coalesce(func.sum(ExecPosition.realized_pnl), 0.0)).where(
++                ExecPosition.account_id == int(account_id))
++        )).scalar() or 0.0
++        trades_count = (await session.execute(
++            select(func.count(ExecTrade.id)).where(
++                ExecTrade.account_id == int(account_id))
++        )).scalar() or 0
++    timeline = [{
++        "id": int(e.id), "ts": _iso(e.ts), "event_type": e.event_type,
++        "order_id": e.order_id, "signal_id": e.signal_id,
++        "payload": e.payload or {}, "result": e.result,
++    } for e in rows]
++    total = len(timeline)
++    start = (page - 1) * page_size
++    return ok_data({
++        "account": _account_row(acc),
++        "stats": {
++            "orders_by_status": {r[0]: int(r[1]) for r in orders_by_status},
++            "open_positions": int(open_positions),
++            "closed_positions": int(closed_positions),
++            "realized_pnl": float(realized),
++            "trades_count": int(trades_count),
++            "history_events": total,
++        },
++        "timeline": timeline[start:start + page_size],
++    }, build_meta(total, total, page, page_size))
++
++
++# ===========================================================================
+ # الإشارات → التنفيذ (3 نقاط · 3 مسارات)
+ # ===========================================================================
+ @router.get("/signals/pending")

@@ -1,0 +1,83 @@
+--- orig-extract/app/services/indicators/overlay_columns.py	2026-11-29 22:51:48.000000000 +0000
++++ backend-src/app/services/indicators/overlay_columns.py	2026-11-30 12:07:41.606287970 +0000
+@@ -83,7 +83,7 @@
+ from __future__ import annotations
+ 
+ import logging
+-from typing import Any, Dict, List, Optional, Sequence
++from typing import Any, Dict, List, Optional, Sequence, Tuple
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -1690,6 +1690,43 @@
+ )
+ 
+ 
++# ✅ R78-CHART — أقسام هندسة الرسم التي تُرفَق مع sections لكل base محسوب
++# (كل شيء إلا series الثقيلة، مع قصّ النطاقات والأحداث لآخر 60 كحد أقصى —
++# عقد الواجهة الحي: يكفي آخر 30–60 نطاقاً وآخر 60 حدث سيولة).
++_GEOMETRY_KEYS: Tuple[str, ...] = (
++    "name", "engine", "spec", "core", "params", "volume_available",
++    "window", "pivots", "legs", "ranges", "current", "signals",
++    "liquidity", "zone", "zone_entry", "zone_exit", "struct", "trend",
++    "ema", "ema_break", "quality_gate", "out_of_range",
++)
++_GEOMETRY_MAX_RANGES = 60
++_GEOMETRY_MAX_EVENTS = 60
++
++
++def _geometry_section(ovl: Dict[str, Any]) -> Dict[str, Any]:
++    """✅ R78-CHART — قصّة هندسة خفيفة من مخرج المحرك الكامل (بلا series).
++
++    نفس القاموس الذي يعيده compute_overlays للـbase — بأقسام الرسم فقط
++    (المحاور/الأرجل/النطاقات بمستوياتها/أحداث السيولة/البوابات الحية)،
++    بلا series (أعمدة لكل شمعة — لا يحتاجها الرسم أصلاً). القصّ هنا
++    مرة واحدة في المصدر فيستفيد منه كل مستدعٍ (تقييم حي/رادار/علامات).
++    """
++    out: Dict[str, Any] = {}
++    for k in _GEOMETRY_KEYS:
++        v = ovl.get(k)
++        if v is None:
++            continue
++        try:
++            if k == "ranges" and isinstance(v, list):
++                v = v[-_GEOMETRY_MAX_RANGES:]
++            elif k == "signals" and isinstance(v, list):
++                v = v[-_GEOMETRY_MAX_EVENTS:]
++        except Exception:  # noqa: BLE001 — قصّ دفاعي لا يعطل النقل
++            pass
++        out[k] = v
++    return out
++
++
+ def columns_for_configs(
+     candles: Any,
+     indicator_configs: Sequence[Any],
+@@ -1776,5 +1813,27 @@
+                     "current": _trf.get("current"),
+                     "events": _trf.get("events"),
+                 }
++            # ✅ R78-CHART — هندسة الرسم لكل base محسوب (pivots/legs/ranges
++            # بمستوياتها الكاملة/أحداث السيولة/البوابات الحية current/zone/
++            # struct/trend/ema/ema_break) — تصل عبر indicator_sections إلى
++            # محرك الباك-تست ومنه إلى _overlay_geometry_by_symbol كي يبني
++            # تقييم الإشارة الحية chart_context من نفس استدعاء compute_overlays
++            # الذي أنتج قرار الإشارة (صفر إعادة حساب). دمج لا استبدال: أقسام
++            # osc/trend_fractal القائمة تحتفظ بمفاتيحها بت-بت (هي تفوز).
++            try:
++                for _base, _o in ovl_res.items():
++                    if not isinstance(_o, dict):
++                        continue
++                    _geo = _geometry_section(_o)
++                    if not _geo:
++                        continue
++                    if _base in sections:
++                        _merged = dict(_geo)
++                        _merged.update(sections[_base])
++                        sections[_base] = _merged
++                    else:
++                        sections[_base] = _geo
++            except Exception:  # noqa: BLE001 — عقد إضافي صرف: لا يكسر الأعمدة
++                logger.debug("R78-CHART: فشل التقاط أقسام الهندسة", exc_info=True)
+         return cols, sections
+     return cols

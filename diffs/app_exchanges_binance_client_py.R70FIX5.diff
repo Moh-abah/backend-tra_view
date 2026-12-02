@@ -1,0 +1,74 @@
+--- R70FIX4-PACKAGE/app/exchanges/binance_client.py	2026-11-26 11:44:40.000000000 +0000
++++ R70FIX5-PACKAGE/app/exchanges/binance_client.py	2026-11-26 13:44:39.822180438 +0000
+@@ -322,6 +322,36 @@
+             signed=True,
+         )
+ 
++    async def get_ticker_price(self, symbol: str) -> float:
++        """GET /api/v3/ticker/price — السعر الراهن (عام غير موقَّع).
++
++        R70FIX5 — يستخدمه إغلاق الأصل/المركز لتقدير القيمة المقتبسة
++        قبل بيع MARKET (بوابة min_notional تحتاج قيمة تقديرية).
++        """
++        return float((await self._request(
++            "GET", "/api/v3/ticker/price",
++            {"symbol": symbol.upper()},
++        )).get("price") or 0.0)
++
++    async def cancel_all_open_orders(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
++        """DELETE /api/v3/openOrders — إلغاء كل الأوامر القائمة (رمزاً أو الكل).
++
++        R70FIX5 — تحكم كامل بالحساب: إلغاء جماعي لأوامر البورصة القائمة
++        (بما فيها الأوامر الموضوعة خارج النظام). بايننس يعيد قائمة الأوامر الملغاة.
++        """
++        params: Dict[str, Any] = {}
++        if symbol:
++            params["symbol"] = symbol.upper()
++        data = await self._request("DELETE", "/api/v3/openOrders", params, signed=True)
++        return data if isinstance(data, list) else []
++
++    async def get_exchange_symbol(self, symbol: str) -> Optional[Dict[str, Any]]:
++        """تفاصيل رمز من exchangeInfo (عنوان وضع الحساب) أو None إن لم يوجد."""
++        data = await self._request("GET", "/api/v3/exchangeInfo",
++                                   {"symbol": symbol.upper()})
++        syms = data.get("symbols") or []
++        return syms[0] if syms else None
++
+ 
+ # ----------------------------------------------------------------------
+ # فلاتر التداول (LOT_SIZE/NOTIONAL) — لكل وضع عنوانه (C13) وتُحدَّث دورياً (C15)
+@@ -361,6 +391,9 @@
+             "quoteAsset": s.get("quoteAsset"),
+             "lot_size": filters.get("LOT_SIZE"),
+             "min_notional": filters.get("NOTIONAL") or filters.get("MIN_NOTIONAL"),
++            # R70FIX5 — PRICE_FILTER (tickSize): تقريب سعر LIMIT إلى شبكة السعر
++            # (المستخدم يرسل 63.819 لسول وتيكها 0.01 → -1013 PRICE_FILTER من بايننس)
++            "price_filter": filters.get("PRICE_FILTER"),
+         }
+     with _filters_thread_lock:
+         _symbol_filters[mode] = out
+@@ -388,6 +421,24 @@
+     return round(round(qty / step) * step, decimals)
+ 
+ 
++def round_price_to_tick(price: float, price_filter: Optional[Dict[str, Any]]) -> float:
++    """R70FIX5 — تقريب سعر LIMIT إلى شبكة tickSize لفلاتر PRICE_FILTER.
++
++    بايننس يرفض أي سعر خارج الشبكة برمز -1013 (Filter failure: PRICE_FILTER)
++    — مثال حي: 63.819 لرمز تيته 0.01 → الرفض مضمون. التقريب نحو الأسفل
++    (floor) كي لا يتجاوز السعر المقصود أبداً (أمان لأوامر الشراء أسفل السوق).
++    """
++    if not price_filter:
++        return price
++    tick = float(price_filter.get("tickSize") or 0)
++    if tick <= 0:
++        return price
++    import math as _math
++
++    steps = _math.floor((float(price) / tick) + 1e-9)
++    return round(steps * tick, 10)
++
++
+ def qty_min_valid(qty: float, lot_size: Optional[Dict[str, Any]]) -> bool:
+     if not lot_size:
+         return qty > 0

@@ -1,0 +1,22 @@
+--- /home/z/my-project/download/backend-new/extracted/app/main.py	2026-11-26 09:28:26.000000000 +0000
++++ package/app/main.py	2026-11-26 17:29:23.240405407 +0000
+@@ -106,6 +106,19 @@
+         logger.info("R70: سجل السوق الموحد جاهز (market_symbols)")
+     except Exception:  # noqa: BLE001
+         logger.exception("R70 market catalog refresh failed (non-fatal)")
++    # ✅ EVAL-FIX1 (E3) — استشفاء إقلاع التقييم: التشغيلات التي مات مالكها
++    # مع إعادة النشر تُقلب إلى paused (قابلة للاستئناف) بدل يتيمة أبدية.
++    # تحت قفل استشاري (EVAL_BOOT_LOCK_KEY) ينفذها عامل uvicorn واحد فقط.
++    try:
++        from app.services.eval_coordinator import coordinator as _eval_coord
++
++        _recovered = await _eval_coord.recover_stale_runs()
++        if _recovered.get("recovered_to_paused"):
++            logger.info(
++                "EVAL-FIX1: استشفاء الإقلاع — %s", _recovered,
++            )
++    except Exception:  # noqa: BLE001
++        logger.exception("EVAL-FIX1 eval boot recovery failed (non-fatal)")
+     try:
+         from app.engines.radar_supervisor import radar
+ 

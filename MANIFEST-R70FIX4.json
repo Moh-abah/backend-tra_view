@@ -1,0 +1,95 @@
+{
+  "round": "R70FIX4",
+  "generated": "2026-11-26",
+  "purpose": "إصلاح محرك التنفيذ EXEC جذرياً: الطلبات كانت تفشل (401 بايننس → 422 عند إنشاء الحساب، وأوامر SELL/LIMIT تتعثر بلا تنفيذ فعلي) — ثلاثة أسباب جذرية مُثبتة بالأدلة الحية على Binance Testnet",
+  "reported_evidence": [
+    "docker logs: GET https://testnet.binance.vision/api/v3/account?... 401 Unauthorized",
+    "docker logs: POST /api/v1/exec/accounts 422 Unprocessable Entity",
+    "تقرير المستخدم: الحسابات والتداول لا تنفذ والطلبات تفشل",
+    "سجل البطارية قبل الإصلاح: order SELL status=submitted مع error_message=network: <asyncio.locks.Event ...> is bound to a different event loop"
+  ],
+  "root_causes": [
+    {
+      "id": 1,
+      "title": "توقيع HMAC على سلسلة مختلفة عن السلسلة المُرسَلة",
+      "detail": "الكود كان يوقّع sorted(params) بينما httpx يرسل بترتيب الإدراج → سلسلتان مختلفتان → توقيع مرفوض دائماً (كود -1022 «Signature for this request is not valid» / -2015) → كل نداء موقَّع يفشل: account/balances/wallet/order/cancel/openOrders/myTrades → POST /exec/accounts يعيد 422 EXEC_ACCOUNT_KEY_INVALID بلا تخزين",
+      "live_proof": "TEST-A (سلوك قديم): 400 -1022 · TEST-B (الموقَّع==المرسَل): 200 OK وcanTrade=true ورصيد 10000 USDT — نفس المفاتيح"
+    },
+    {
+      "id": 2,
+      "title": "عميل httpx واحد مشترك بين حلقتي أحداث مختلفتين",
+      "detail": "عميل BinanceClient المخزّن لكل حساب كان يُنشئ httpx.AsyncClient في أول حلقة تستدعيه (حلقة طلبات uvicorn أو حلقة خيط المحرك) ثم يُستخدم من الحلقة الأخرى → «Event/SSL bound to a different event loop» → أوامر SELL وLIMIT تُدرج created ثم تفشل الإرسال وتظل status=submitted بلا وصول فعلي لبايننس (بلا binance_order_id) + استعلامات المصير تفشل + الإلغاء يعيد 500 (RuntimeError غير معالَج)"
+    },
+    {
+      "id": 3,
+      "title": "بوابة lot_size تحجب أوامر MARKET BUY بالقيمة المقتبسة",
+      "detail": "risk_gate فحص quantity (None لأوامر quoteOrderQty) كـ0.0 ضد minQty → «كمية خارج حدود LOT_SIZE» → حجب كل شراء MARKET بالقيمة المقتبسة"
+    }
+  ],
+  "modified": [
+    {
+      "path": "app/exchanges/binance_client.py",
+      "changes": [
+        "التوقيع (_signed_query): HMAC على السلسلة كما تُرسَل حرفياً (ترتيب الإدراج، ترميز quote، تمرير السلسلة جاهزة في URL كي لا يعيد httpx ترتيبها/ترميزها)",
+        "عميل httpx لكل حلقة أحداث (WeakKeyDictionary على الحلقة + قفل خيط) — لا تلوث عابر للحلقات أبداً",
+        "close() يغلق عميل حلقة الاستدعاء فقط — لا aclose لعميل حلقة أخرى من حلقتنا",
+        "مزامنة زمن السيرفر /api/v3/time عند أول نداء موقَّع وكل 30 دقيقة + إعادة واحدة عند -1021 (خارج recvWindow)",
+        "_fmt_num: أرقام الأوامر عشرية صريحة بلا ترميز علمي (يرفض بايننس 1e-05)",
+        "place_order/get_order/cancel/get_open_orders/get_my_trades: تماثل حالة الرمز والجهة (upper) وتمرير price فقط مع LIMIT",
+        "فلاتر exchangeInfo لكل وضع: testnet→testnet.binance.vision · live→api.binance.com (كان الكاش القديم من api.binance.com فقط) + كاش بلا أقفال asyncio (قفل خيط ذري للتبديل) — قابل للاستدعاء من أي حلقة",
+        "backoff 429/418 يُعيد التوقيع من params الأصلية (كان يعيد توقيع التوقيع)"
+      ]
+    },
+    {
+      "path": "app/engines/exec_supervisor.py",
+      "changes": [
+        "risk_gate بوابة lot_size: quantity=None (quoteOrderQty) → تُقبل بتعليق «الكمية تحددها البورصة عند التنفيذ» بدل حجبها كـ0",
+        "refresh_symbol_filters/get_symbol_filters بنمط عنوان وضع الحساب (C13/C15) في risk_gate وsubmit_order"
+      ]
+    },
+    {
+      "path": "app/routers/exec.py",
+      "changes": [
+        "POST /orders يقبل quantity صريحة اختيارية (SELL من المركز §13.4)",
+        "إلغاء الأمر: معالجة الأخطاء الشبكية بـ AppError EXEC_EXCHANGE_ERROR بدل 500 خام"
+      ]
+    },
+    {
+      "path": "app/schemas/exec_dto.py",
+      "changes": ["ManualOrderRequest.quantity اختيارية (gt=0) — كمية صريحة للSELL من المركز"]
+    }
+  ],
+  "verification": {
+    "battery": "بطارية 62/62 ✓ على Binance Testnet الحقيقي بمفاتيح المستخدم نفسها (tests/test_exec_battery_r70fix4.py)",
+    "highlights": [
+      "X02 إنشاء حساب: 201 + check.ok=true + رصيد 9980 USDT (كان 422 قبله)",
+      "X14b/X15a MARKET BUY BTCUSDT 20 USDT حقيقي: filled 0.00032 BTC @60726.37 + مركز مفتوح + صفقة مسجلة",
+      "X14c/X15b MARKET SELL بكمية المركز: filled + إغلاق المركز + pnl",
+      "X14d/X16 LIMIT بعيد: submitted ثم cancel → canceled (كان 500)",
+      "حلقة تتبع المحرك (خيط مستقل) نادت بايننس بنجاح: last_binance_call بعد الوضع بـ11s بلا أي تحذير حلقات",
+      "killswitch 409 + rearm + engine start/stop/restart + config/risk GET/PUT + events/metrics/trades/chart + مسارات 404/400/422 كاملة"
+    ],
+    "persistence": "إعادة إقلاع على نفس القاعدة: الحساب والأوامر والصفقات كلها باقية"
+  },
+  "files": {
+    "full": [
+      "app/exchanges/binance_client.py",
+      "app/engines/exec_supervisor.py",
+      "app/routers/exec.py",
+      "app/schemas/exec_dto.py"
+    ],
+    "diffs": [
+      "diffs/app_exchanges_binance_client_py.R70FIX4.diff",
+      "diffs/app_engines_exec_supervisor_py.R70FIX4.diff",
+      "diffs/app_routers_exec_py.R70FIX4.diff",
+      "diffs/app_schemas_exec_dto_py.R70FIX4.diff"
+    ],
+    "tests": ["tests/test_exec_battery_r70fix4.py"],
+    "reports": ["reports/REPORT-R70FIX4-AR.md", "reports/EXEC-BATTERY-EVIDENCE.txt", "reports/SIGNATURE-PROOF.txt", "reports/exec_battery_results.json"]
+  },
+  "deploy_notes": [
+    "انسخ الملفات الأربعة فوق المشروع (أو طبّق diffs) ثم أعد بناء الحاوية — لا هجرة مخطط جديدة (لم تتغير نماذج)",
+    "أبقِ EXEC_MASTER_KEY وSECRET_KEY ثابتين عبر إعادة التشغيل (فك تشفير المفاتيح المخزنة يتطلب نفس المفتاح)",
+    "عنوان وضع الحساب خاصيته (C13): testnet→testnet.binance.vision · live→api.binance.com — الإصلاح يحترمها في الفلاتر أيضاً"
+  ]
+}

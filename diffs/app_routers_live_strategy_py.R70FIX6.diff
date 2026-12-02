@@ -1,0 +1,131 @@
+--- R70FIX5-PACKAGE/app/routers/live_strategy.py      2026-11-26 15:25:00.000000000 +0000
++++ R70FIX6-PACKAGE/app/routers/live_strategy.py      2026-11-26 16:53:57.335500381 +0000
+@@ -16,6 +16,7 @@
+ from typing import Any, Dict, Optional
+ 
+ from fastapi import APIRouter, HTTPException, Query, Request
++from sqlalchemy import select as _sa_select
+ 
+ from app.services.live_strategy_service import (
+     LiveStrategyError,
+@@ -39,6 +40,60 @@
+ }
+ # مفاتيح شائعة لإبطال الكاش تُقبل بصمت حتى لا نكسر عملاء يضيفونها
+ _CACHEBUSTERS_QP = {"_", "t", "ts", "v", "cb", "cache", "nocache", "nonce"}
++# ✅ R70FIX6 — مصدر استراتيجية المستخدم (سجل العمليات — جسر تقييم حي)
++_SOURCE_QP = {"task_id"}
++
++
++async def _resolve_task_strategy(task_id: int) -> Dict[str, Any]:
++    """حل تكوين مهمة باك-تست → مواصفات الاستراتيجية الحية (عائلة+فريم+تجاوزات).
++
++    نفس مسار محرك الماسح حرفياً (extract_live_strategy) — بلا إعادة كتابة.
++    يعيد {strategy, timeframe, param_overrides, task_name, source_meta}.
++    """
++    from app.engines.radar_supervisor import extract_live_strategy
++    from app.models.backtest_run import BacktestRun
++    from app.models.backtest_task import BacktestTask
++    from app.services.r70_db import r70_session_maker
++
++    maker = r70_session_maker()
++    async with maker() as session:
++        task = await session.get(BacktestTask, int(task_id))
++        if task is None:
++            raise HTTPException(
++                status_code=400,
++                detail=f"مهمة باك-تست غير موجودة: {task_id}",
++            )
++        if task.state != "SUCCESS":
++            raise HTTPException(
++                status_code=400,
++                detail=(f"المهمة {task_id} غير منتهية (حالتها {task.state}) — "
++                        f"التقييم الحي للمكتملة فقط"),
++            )
++        full_config = None
++        if task.backtest_id:
++            run_row = await session.get(BacktestRun, task.backtest_id)
++            if run_row is not None and run_row.full_config:
++                full_config = dict(run_row.full_config)
++    if full_config is None:
++        raise HTTPException(
++            status_code=400,
++            detail=f"تكوين المهمة {task_id} غير متاح (full_config مفقود)",
++        )
++    spec = extract_live_strategy(full_config)
++    cfg_name = (full_config.get("strategy_config") or {}).get("name") \
++        or full_config.get("name") or task.name or f"task-{task_id}"
++    return {
++        "strategy": spec["strategy"],
++        "timeframe": str(spec["timeframe"] or "15m"),
++        "param_overrides": spec.get("param_overrides") or {},
++        "task_name": str(cfg_name),
++        "source_meta": {
++            "task_id": int(task_id),
++            "task_name": str(cfg_name),
++            "strategy_family": spec["strategy"],
++            "config_timeframe": str(spec["timeframe"] or "15m"),
++        },
++    }
+ 
+ 
+ @router.get("/strategy/signal")
+@@ -46,9 +101,14 @@
+     request: Request,
+     symbol: str = Query(..., min_length=1, description="رمز التداول (مثل ZECUSDT)"),
+     market: str = Query("crypto", description="السوق — افتراضي crypto"),
+-    timeframe: str = Query(..., min_length=1,
+-        description="الفريم — أحد فريمات عقد الفريمات المدعومة"),
++    timeframe: Optional[str] = Query(None, min_length=1,
++        description="الفريم — إلزامي بلا task_id؛ ومع task_id يُشتق من التكوين إن لم يُمرّر"),
+     strategy: str = Query("zigzag_fib", description="الاستراتيجية — افتراضي zigzag_fib (البطل)"),
++    # ✅ R70FIX6 — استراتيجية المستخدم من سجل العمليات (جسر تقييم حي):
++    # ?task_id=10001706 يقيّم استراتيجيتك أنت (عائلة+فريم+معاملات من التكوين)
++    # على أي رمز — نفس المسار الذي يمسح به المحرك العملات المرتبطة.
++    task_id: Optional[int] = Query(None,
++        description="رقم مهمة الباك-تست (مثل 10001706) — يقيّم استراتيجية التكوين حياً على الرمز"),
+     # ✅ ROUND21 — تجاوزات معاملات zigzag_fib (اختيارية كلها — بلاها يعمل القالب الافتراضي)
+     liq_lookback: Optional[int] = Query(None, ge=5, le=2000,
+         description="نافذة شموع سيولة R — الافتراضي 20؛ لفريم الدقيقة يوصى 240 (PRESET_NOTES)"),
+@@ -82,7 +142,7 @@
+     # بدل تجاهله وتشغيل نافذة مكفّئة دون علم المستخدم. (مفاتيح إبطال الكاش تُقبل)
+     qp_keys = set(request.query_params.keys())
+     unknown = sorted(qp_keys - {"symbol", "market", "timeframe", "strategy"}
+-                     - _OVERRIDE_QP - _CACHEBUSTERS_QP)
++                     - _SOURCE_QP - _OVERRIDE_QP - _CACHEBUSTERS_QP)
+     if unknown:
+         raise HTTPException(
+             status_code=400,
+@@ -100,6 +160,22 @@
+             "trend_gate": trend_gate,
+         }.items() if v is not None
+     }
++    # ✅ R70FIX6 — وضع استراتيجية المستخدم (task_id): حل التكوين من سجل
++    # العمليات واستخراج العائلة/الفريم/المعاملات — نفس مسار الماسح. تجاوزات
++    # الاستعلام تبقى فوق معاملات التكوين (A/B دقيق).
++    source_meta = None
++    if task_id is not None:
++        resolved = await _resolve_task_strategy(int(task_id))
++        strategy = resolved["strategy"]
++        if not timeframe:
++            timeframe = resolved["timeframe"]
++        overrides = {**resolved["param_overrides"], **overrides}
++        source_meta = resolved["source_meta"]
++    if not timeframe:
++        raise HTTPException(
++            status_code=400,
++            detail="timeframe إلزامي بلا task_id (أو مرره صراحة معه)",
++        )
+     try:
+         data = await evaluate_live_signal(
+             symbol=symbol.strip(),
+@@ -108,6 +184,10 @@
+             strategy=strategy.strip(),
+             param_overrides=overrides or None,
+         )
++        # ✅ R70FIX6 — هوية المصدر في الجواب (وضع استراتيجية المستخدم)
++        if source_meta is not None:
++            data.setdefault("meta", {})["source"] = source_meta
++            data["strategy"] = strategy.strip()
+     except LiveStrategyError as e:
+         # رفض عقد صريح — رسالة موحدة 400
+         raise HTTPException(status_code=400, detail=str(e))

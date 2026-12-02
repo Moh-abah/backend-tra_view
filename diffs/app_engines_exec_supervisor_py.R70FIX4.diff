@@ -1,0 +1,45 @@
+--- /home/z/tmp/r70fix4-baseline/exec_supervisor_pre.py	2026-11-26 11:43:57.346738133 +0000
++++ app/engines/exec_supervisor.py	2026-11-26 11:37:18.443571321 +0000
+@@ -156,15 +156,22 @@
+         add("duplicate_protection", dup == 0,
+             reason="الإشارة منفَّذة على هذا الحساب سلفاً (UNIQUE — C15)"
+             if dup > 0 else "")
+-    # 8) فلاتر بايننس (LOT_SIZE/MIN_NOTIONAL — من exchangeInfo المخزنة)
+-    filters = get_symbol_filters(order["symbol"])
+-    qty = float(order.get("quantity") or 0.0)
++    # 8) فلاتر بايننس (LOT_SIZE/MIN_NOTIONAL — من exchangeInfo **عنوان وضع الحساب**)
++    filters = get_symbol_filters(order["symbol"], getattr(account, "mode", "live"))
++    # قد تكون None لأوامر القيمة المقتبسة (MARKET BUY بـ quoteOrderQty) —
++    # الكمية الأساس تحددها البورصة لحظة التنفيذ فلا حد LOT_SIZE يُطبَّق عليها.
++    qty_raw = order.get("quantity")
+     lot = (filters or {}).get("lot_size")
+     notional = (filters or {}).get("min_notional")
+     if filters:
+-        add("lot_size", qty_min_valid(qty, lot), limit=lot,
+-            actual=qty, reason="كمية خارج حدود LOT_SIZE"
+-            if not qty_min_valid(qty, lot) else "")
++        if qty_raw is None:
++            add("lot_size", True, limit=lot, actual=None,
++                reason="quoteOrderQty — الكمية تحددها البورصة عند التنفيذ")
++        else:
++            qv = float(qty_raw)
++            add("lot_size", qty_min_valid(qv, lot), limit=lot, actual=qv,
++                reason="كمية خارج حدود LOT_SIZE"
++                if not qty_min_valid(qv, lot) else "")
+         add("min_notional", notional_valid(q, notional), limit=notional,
+             actual=q, reason="القيمة الاسمية تحت الحد الأدنى"
+             if not notional_valid(q, notional) else "")
+@@ -517,9 +524,10 @@
+         """إنشاء الأمر + البوابة + الإيداع — يعيد صف الأمر (بحالة نهائية أولية)."""
+         settings = await self.get_settings()
+         maker = r70_session_maker()
+-        # حساب الكمية بفلاتر LOT_SIZE (من exchangeInfo المخزنة — C15)
+-        await refresh_symbol_filters()
+-        filters = get_symbol_filters(order_spec["symbol"])
++        # حساب الكمية بفلاتر LOT_SIZE (من exchangeInfo عنوان وضع الحساب — C13/C15)
++        await refresh_symbol_filters(getattr(account, "mode", "live"))
++        filters = get_symbol_filters(order_spec["symbol"],
++                                     getattr(account, "mode", "live"))
+         price = order_spec.get("price")
+         quote_amount = float(order_spec["quote_amount"])
+         qty = order_spec.get("quantity")

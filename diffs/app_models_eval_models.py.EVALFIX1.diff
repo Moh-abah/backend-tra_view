@@ -1,0 +1,30 @@
+--- /home/z/my-project/download/backend-new/extracted/app/models/eval_models.py	2026-11-26 09:28:20.000000000 +0000
++++ package/app/models/eval_models.py	2026-11-26 17:28:50.376465735 +0000
+@@ -142,6 +142,27 @@
+     selected = Column(Boolean, nullable=False, default=False)
+ 
+ 
++class EvalRunHeartbeat(Base):
++    """✅ EVAL-FIX1 (E4) — نبض التشغيلة الحية في القاعدة (صف لكل تشغيلة).
++
++    يكتبه المالك كل 5 ثوان (E2) ويقرأه أي عامل uvicorn — نهاية انقسام
++    رؤية العمال بين عمال الخدمة المتعددين، وعمود النبض الذي يميز به
++    استشفاء الإقلاع (E3) بين يتيمة ومالك حي.
++    """
++
++    __tablename__ = "eval_run_heartbeats"
++
++    run_id = Column(
++        BigInteger().with_variant(Integer(), "sqlite"),
++        primary_key=True,
++    )
++    pid = Column(Integer, nullable=True)                 # عملية uvicorn المالكة
++    process_started_at = Column(DateTime, nullable=True)  # عمر العملية المالكة
++    last_beat_at = Column(DateTime, nullable=False, default=_utcnow)
++    workers_json = Column(JSON, nullable=True)           # خانات العمال اللحظية
++    state_summary = Column(JSON, nullable=True)          # phase/done/wave لحظياً
++
++
+ class StrategyBinding(Base):
+     """رأس الربط — الجسر C4 (يكتبه التقييم ويستورده الماسح)."""
+ 

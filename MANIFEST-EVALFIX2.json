@@ -1,0 +1,72 @@
+{
+  "package": "EVAL-FIX2",
+  "base": "r70-eval-1.1.0-evalfix1 (المنشور على الحي)",
+  "new_version_marker": "r70-eval-1.1.1-evalfix2",
+  "purpose": "علاج التجميد الكامل للتشغيلات بعد أول موجة تقييم (7/8/9) — جذره استنزاف تجمع اتصالات عامل uvicorn بخيوط الجلب الستة المتزامنة (فحوصات تغطية LAG + كتابات شموع متزامنة على نوافذ 66k+ صف)، فيعلق النبض والتوزيع والجلب معاً بصمت بلا أي خطأ مسجل.",
+  "fixes": [
+    {
+      "id": "F1",
+      "file": "app/services/eval_coordinator.py",
+      "title": "توازي جلب مضبوط (6 → 3)",
+      "detail": "خيوط الجلب كانت 6 ثابتة؛ الآن R70_EVAL_FETCH_POOL (افتراضي 3، سقف 6). ثلاثة خيوط تصون اتصالات العامل وتبقي إنتاجية الجلب كافية (الجلب تسلسلي أصلاً داخل الرمز الواحد)."
+    },
+    {
+      "id": "F2",
+      "file": "app/services/eval_coordinator.py",
+      "title": "مهلة جلب الرمز وفحص التغطية",
+      "detail": "fetch_series محصون بمهلة R70_EVAL_SYMBOL_FETCH_TIMEOUT_S (افتراضي 900 ث) وinspect_coverage بمهلة R70_EVAL_DB_PROBE_TIMEOUT_S (افتراضي 120 ث). أي علق شبكي/قاعدي يتحول TimeoutError → إعادة محاولة (≤3) ثم failed معزول — لا تعليق أبدياً لخيط جلب."
+    },
+    {
+      "id": "F3",
+      "file": "app/services/eval_coordinator.py",
+      "title": "رؤية الجلب الحية في اللوحة",
+      "detail": "حقول جديدة في progress مع كل نبض: fetch_pending (رموز تنتظر الجلب) وfetch_active (خيوط تعمل الآن) وfetch_chunks وfetch_candles — نهاية الصمت أثناء الجلب الشبكي الطويل بين الموجات."
+    },
+    {
+      "id": "F4",
+      "file": "app/services/eval_coordinator.py",
+      "title": "نبض محصون بمهلة (best-effort)",
+      "detail": "كتابة النبض نفسها كانت تعلق على اتصال مزدحم فتسحب حلقة المنسق كلها للتجميد الأبدي. الآن مهلة R70_EVAL_TICK_TIMEOUT_S (افتراضي 15 ث) — تجاوزتها؟ تحذير في السجل وإعادة محاولة بالدورة التالية. الحلقة لا تتوقف بسبب النبض أبداً."
+    },
+    {
+      "id": "F5",
+      "file": "app/services/candle_store.py",
+      "title": "اختصار الامتلاء في فحص التغطية",
+      "detail": "لو عدد الشموع داخل النافذة يساوي المتوقع حسابياً فلا ثقوب أصلاً — نتجاوز استعلام LAG الذي كان يمسك اتصالاً وCPU طويلاً. مسار LAG الكامل يبقى للنواقص الحقيقية فقط."
+    },
+    {
+      "id": "F6",
+      "file": "app/routers/eval.py",
+      "title": "علامة الإصدار",
+      "detail": "GET /api/v1/eval/health يرجع version=r70-eval-1.1.1-evalfix2 بعد النشر (كانت r70-eval-1.1.0-evalfix1) — علامة نجاح النشر الفورية."
+    }
+  ],
+  "env_handles": {
+    "R70_EVAL_FETCH_POOL": "3 — عدد خيوط الجلب (1..6)",
+    "R70_EVAL_SYMBOL_FETCH_TIMEOUT_S": "900 — سقف جلب الرمز الواحد بالثواني",
+    "R70_EVAL_DB_PROBE_TIMEOUT_S": "120 — سقف فحص تغطية المتجر بالثواني",
+    "R70_EVAL_TICK_TIMEOUT_S": "15 — سقف كتابة النبض بالثواني",
+    "R70_EVAL_TASK_TIMEOUT_S": "1800 — سقف مهمة التقييم الواحدة (من EVAL-FIX1)",
+    "R70_EVAL_MAX_RESPAWNS": "8 — سقف إحياء العمال (من EVAL-FIX1)",
+    "R70_EVAL_HEARTBEAT_STALE_S": "120 — عمر النبض الميت (من EVAL-FIX1)"
+  },
+  "files": [
+    {"path": "app/services/eval_coordinator.py", "action": "استبدال فوق المنشور", "why": "F1+F2+F3+F4"},
+    {"path": "app/services/candle_store.py", "action": "استبدال فوق المنشور (أول تعديل له — الأساس R70FIX6 الأصلي)", "why": "F5"},
+    {"path": "app/routers/eval.py", "action": "استبدال فوق المنشور", "why": "F6 علامة الإصدار"}
+  ],
+  "deploy_steps": [
+    "1) انسخ محتويات package/app فوق /app في توزيع الباك اند على الخادم (استبدال الملفات الثلاثة)",
+    "2) أعد تشغيل خدمة الباك اند (ستقتل كل الخيوط المعلقة وتحرر ما استُنزف)",
+    "3) تحقق فوراً: curl http://localhost:8000/api/v1/eval/health يجب أن يرجع version=r70-eval-1.1.1-evalfix2",
+    "4) استشفاء الإقلاع E3 سيحوّل التشغيلة 9 المتجمدة إلى paused (يتيمة) تلقائياً",
+    "5) استئناف واحد: POST /api/v1/eval/runs/9/resume — سيكمل من النتائج المحفوظة (skipped_done=4) بلا إعادة أي مكتمل"
+  ],
+  "estimated_runtime_after_fix": "needed_timeframes = {15m} فقط (لا فريمات خروج LTF في تكوين المهمة 10001706) → 67 مقطعاً/رمز × 503 رموز ≈ 34k طلب جلب → بثلاثة خيوط ومعدل آمن: جلب كامل خلال ~2-4 ساعات + تقييم متوازٍ → الاكتمال المتوقع خلال 4-6 ساعات من الاستئناف (بيانات 2025 تبقى مخزنة لأي تشغيلة قادمة على نفس النافذة)",
+  "build": {
+    "date": "2026-11-26",
+    "zip": "EVAL-FIX2-MERGE-PACKAGE.zip",
+    "files_count": 6,
+    "diffs_included": true
+  }
+}

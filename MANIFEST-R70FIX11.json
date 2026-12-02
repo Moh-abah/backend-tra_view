@@ -1,0 +1,68 @@
+{
+  "round": "R70FIX11",
+  "base": "R70FIX10 (المنشور على السيرفر — أكّده صاحب القرار: «لقد تم نشر الجوله في السيرفر بنجاح»)",
+  "spec": "ZZ5-PREPEAK-EXIT1-ltf-prepeak-break",
+  "title_ar": "قاطع القمة قبل الأخيرة — إغلاق شمعة 5 دقائق تحت قمة زقزاق 5م قبل الأخير (لينث 100) ⇒ خروج وبيع",
+  "owner_request_literal": "اذا اغلقت الشمعه تحت قمه زقزاق 5 دقائق قبل الاخير (لينث 100) يتم الخروج والبيع للصفقه — ونفذ الاختبار على باك تست 1855",
+  "owner_correction_literal": "نقصد برسالتنا السابقه زقزاق قبل الاخير وليس الاخير",
+  "verdict": "غير مدعوم أصلاً حتى في R70FIX10 (قيمة آخر قمة فقط على 5م — لا «قبل الأخير») — نُفّذ التعديل (فرع B) واختُبر على 1855",
+  "created_at": "2026-12-01T11:05:00+00:00",
+  "pure_addition": true,
+  "engine1_unchanged": true,
+  "files": [
+    "app/services/indicators/overlays_zone_exit_mtf.py",
+    "app/services/indicators/overlays_zlf_e2e_trendy_quantum_ema.py",
+    "app/services/indicators/overlay_columns.py",
+    "app/services/indicators/overlays.py"
+  ],
+  "diffs_base": "R70FIX10-PACKAGE المنشور نفسه (المستخرج من الحزمة — ليس شجرة عمل)",
+  "diffs": [
+    "diffs/overlays_zone_exit_mtf.R70FIX11.diff",
+    "diffs/overlays_zlf_e2e_trendy_quantum_ema.R70FIX11.diff",
+    "diffs/overlay_columns.R70FIX11.diff",
+    "diffs/overlays.R70FIX11.diff"
+  ],
+  "new_columns": [
+    "zzfetqe_peak_break_prev",
+    "zzfetqe_lzz_prev_peak",
+    "ind_zzfetqe_peak_break_prev",
+    "ind_zzfetqe_lzz_prev_peak"
+  ],
+  "new_params": [
+    "peak_exit_use_prev"
+  ],
+  "reused_params_from_fix10": [
+    "peak_exit_resolution",
+    "peak_exit_length"
+  ],
+  "new_rule_payload": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_peak_break_prev > 0 · signal_exit · بلا only_losing_positions ⇒ بيع كل الصفقات",
+  "disabled_default": "غياب peak_exit_use_prev ⇒ العمودان الجديدان لا يُصدَّران أصلاً — عقد FIX10 بت-بت حرفياً",
+  "bit_exact_proofs": {
+    "machine_vs_published_fix10": "685 حدثاً متطابقاً حرفياً (آلة FIX10 النقية من الحزمة المنشورة مقابل الحالية على نفس البيانات)",
+    "chain_integration": "193 عموداً مشتركاً متطابقاً بت-بت بين التشغيلتين (بلا/مع use_prev) — صفر تسريب عند التعطيل",
+    "baseline_A_reproduction": "+324.5521272026405% · 49 · WR 32.6530612244898 — مطابقة بت-بت لنتيجة 10001855 على منصة الإنتاج"
+  },
+  "test_tasks_local": {
+    "A_val_1855_reproduction": {
+      "task": "10000001",
+      "backtest_id": "04616391-24db-4c79-9daa-4415e744d2dd",
+      "result": "+324.5521272026405% · 49 صفقة · WR 32.6530612244898 · DD 16.01% · PF 4.237 — مطابقة بت-بت"
+    },
+    "B_new_1855_plus_zz5prepeak": {
+      "task": "10000002",
+      "backtest_id": "95b57014-61d6-476b-bce5-cd791f467572",
+      "result": "-11.56847002900318% · 98 صفقة · WR 37.755102040816325 · DD 30.24% · PF 0.789 — 98/98 خروج موسوم ZZ5-PREPEAK-EXIT1"
+    }
+  },
+  "causality_proofs": {
+    "unit_truncation": "9 نقاط قطع تدريجي — صفر استشراف",
+    "positional": "خروج B الأول: شمعة 5د أُغلقت 3.844 تحت قمة قبل الأخير 3.845 لحظة 2022-02-17 03:45 والتنفيذ عند open التالية بنفس السعر (تحقق مستقل بشموع بينانس حقيقية)"
+  },
+  "install": [
+    "1) طبّق app/services/indicators/*.py الأربعة فوق شجرة R70FIX10 المنشورة",
+    "2) أعد تشغيل uvicorn",
+    "3) (توثيق قاطع) قدّم payload/PAYLOAD-A-1855-BASELINE.json إلى POST /api/v1/backtest1/run ⇒ +324.5521272026405% · 49",
+    "4) قدّم payload/PAYLOAD-NEW-1855-ZZ5PREPEAK.json ⇒ −11.56847002900318% · 98 · 98/98 عبر القاعدة"
+  ],
+  "report": "reports/REPORT-R70FIX11-AR.md"
+}

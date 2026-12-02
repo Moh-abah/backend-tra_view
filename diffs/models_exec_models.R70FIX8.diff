@@ -1,0 +1,13 @@
+--- orig-extract/app/models/exec_models.py	2026-11-26 09:28:20.000000000 +0000
++++ backend-src/app/models/exec_models.py	2026-11-30 12:10:26.249758438 +0000
+@@ -82,6 +82,10 @@
+     daily_loss_limit_pct = Column(Float, nullable=False, default=5.0)
+     max_open_positions = Column(Integer, nullable=False, default=10)
+     max_quote_per_order = Column(Float, nullable=False, default=100.0)
++    # ✅ R70FIX8 — سقف المراكز لكل رمز واحد (أمر المالك): مركز واحد لكل
++    # عملة افتراضياً — إشارة ثانية على نفس العملة لا تفتح مركزاً جديداً
++    # ما دام المركز الأول مفتوحاً. قابل للتحكم من الواجهة (PUT /exec/risk).
++    max_positions_per_symbol = Column(Integer, nullable=False, default=1)
+     quote_asset = Column(String(8), nullable=False, default="USDT")
+     duplicate_protection = Column(Boolean, nullable=False, default=True)
+     track_interval_seconds = Column(Integer, nullable=False, default=5)

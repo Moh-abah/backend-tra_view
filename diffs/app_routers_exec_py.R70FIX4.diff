@@ -1,0 +1,22 @@
+--- /home/z/tmp/r70fix4-baseline/exec_pre.py	2026-11-26 11:44:34.944133047 +0000
++++ app/routers/exec.py	2026-11-26 11:40:42.806691396 +0000
+@@ -625,6 +625,8 @@
+         "symbol": payload.symbol.upper(), "side": payload.side,
+         "type": payload.type, "price": payload.price,
+         "quote_amount": float(payload.quote_amount),
++        # R70FIX4 — كمية صريحة (SELL من المركز §13.4) تتقدم على الاقتباس
++        "quantity": float(payload.quantity) if payload.quantity is not None else None,
+     })
+     return ok_data(_order_row(order, acc.label), status_code=201)
+ 
+@@ -684,6 +686,10 @@
+         raise AppError("EXEC_EXCHANGE_ERROR",
+                        f"فشل الإلغاء: {exc.msg[:200]}",
+                        detail={"binance_code": exc.code})
++    except Exception as exc:  # noqa: BLE001 — R70FIX4: لا 500 خام أبداً
++        raise AppError("EXEC_EXCHANGE_ERROR",
++                       f"فشل الإلغاء (شبكة): {str(exc)[:200]}",
++                       detail={"network_error": str(exc)[:200]})
+     maker = r70_session_maker()
+     async with maker() as session:
+         order = await session.get(ExecOrder, int(order_id))

@@ -1,0 +1,36 @@
+--- R70FIX5-PACKAGE/app/services/eval_coordinator.py      2026-11-26 15:25:00.000000000 +0000
++++ R70FIX6-PACKAGE/app/services/eval_coordinator.py      2026-11-26 16:53:57.336500387 +0000
+@@ -148,6 +148,8 @@
+         self._lock = asyncio.Lock()
+         self._seq = 0
+         self.engine_core_version = compute_engine_core_version()
++        # ✅ R70FIX6 — آخر عدد عمال معروف (خانات E24 عند الخمول)
++        self._last_known_workers: int = 4
+ 
+     # ------------------------------------------------------------------
+     # إعدادات المحرك (E25/E26)
+@@ -223,6 +225,7 @@
+         dispatcher.configure(order=settings.sources_order,
+                              enabled=settings.sources_enabled)
+         w = max(1, int(workers or settings.default_workers))
++        self._last_known_workers = w
+         quote = (quote_asset or settings.default_quote_asset or "USDT").upper()
+         if quote not in ("USDT", "USDC"):
+             raise AppError("MALFORMED_REQUEST", f"quote_asset يجب USDT أو USDC — ورد {quote!r}")
+@@ -1147,7 +1150,15 @@
+                     "tasks_done": st.get("tasks_done", 0),
+                 }
+         if not out:
+-            return []
++            # ✅ R70FIX6 — لا نرجع [] صامتاً بلا تشغيلة نشطة: نعرض خانات
++            # العمال الخمول بحسب آخر عدد عمال معروف (إعداد W من E25) —
++            # الواجهة ترى عدد الخانات الحقيقي بدل «0 عمال» المضلل.
++            n = max(1, min(int(self._last_known_workers or 4), 32))
++            return [{
++                "worker_id": i, "state": "idle",
++                "current_symbol": None, "memory_mb": None,
++                "tasks_done": 0,
++            } for i in range(1, n + 1)]
+         return [out[k] for k in sorted(out)]
+ 
+     def active_runs(self) -> List[int]:

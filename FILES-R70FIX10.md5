@@ -1,0 +1,11 @@
+3f96b8f4dce45a252d4ea0b43a09ba81  app/services/indicators/overlays_zone_exit_mtf.py
+d4b8b46532b3c9ebaa49e5e62a6c9784  app/services/indicators/overlays_zlf_e2e_trendy_quantum_ema.py
+cbf7601b8de88abe63f83d88efc6c3bc  app/services/indicators/overlay_columns.py
+4fcb5e7d9f1bc42afc3735f29bea7200  app/services/indicators/overlays.py
+ddf21c8389d0c0259a8fc8cf17ca9c8e  app/backtest/engine1.py
+9917fc7b97be93ff9b404348b63434dd  diffs/overlays_zone_exit_mtf.R70FIX10.diff
+62670768e3d581504c1da6fd14f0476d  diffs/overlays_zlf_e2e_trendy_quantum_ema.R70FIX10.diff
+578c7639540060d67317ac3f64fdddd8  diffs/overlay_columns.R70FIX10.diff
+0f05d5d1b7ab167a9ab3bc9d2047a50e  diffs/overlays.R70FIX10.diff
+441ae27433fc2d2f9c5d53cef712045c  diffs/engine1.R70FIX10.diff
+cd2dbc184d22c9296888566f8f30537b  payload/PAYLOAD-NEW-1855-ZZ5PEAK.json

@@ -1,0 +1,69 @@
+{
+  "round": "R70FIX12",
+  "base": "R70FIX11 (المنشور على السيرفر — أكّده صاحب القرار: «تم نشر الجوله في السيرفر»)",
+  "spec": "FIXED-USD1-standard-engine + ZZ5-PREPEAK-EXIT1-only-exit",
+  "title_ar": "المبلغ الثابت بالدولار بلا تراكم للمحرك القياسي + خروج وحيد بقمة الزقزاق 5م قبل الأخير على تكوين 10001875",
+  "owner_request_literal": "اجلب نفس التكوين للأستراتيجيه 10001875 هذا المعتمد بالدخول خاصته ويكون بمبلغ ثابت وبدون تراكم وتضل كما هي 3 دخلات ماكس اوبن 3 وادمج عليها الخروج بكسر الزقزاق 5 دقائق (الي قبل الاخير) الذي قمنا باضافته في R70FIX11 ويكون هو الشرط الوحيد للخرروج من الصفقه",
+  "verdict": "وضع المبلغ الثابت غير مدعوم أصلاً في مسار standard (الحجم = رصيد×كسر دائماً) — نُفّذ التعديل؛ قاعدة الخروج الوحيد مدعومة من FIX11 المنشورة",
+  "created_at": "2026-12-01T13:20:00+00:00",
+  "pure_addition": true,
+  "files": [
+    "app/backtest/engine1.py",
+    "app/backtest/schemas.py"
+  ],
+  "diffs_base": "الحالة المنشورة: engine1.py = حزمة R70FIX10 بت-بت (تحقق md5) · schemas.py = الشجرة الأصلية البكر",
+  "diffs": [
+    "diffs/engine1.R70FIX12.diff",
+    "diffs/schemas.R70FIX12.diff"
+  ],
+  "new_fields": [
+    "position_size_usd"
+  ],
+  "new_mode": "position_sizing='fixed_usd' (+ مرادفا fixed-dollar/fixed_dollar)",
+  "sizing_sites_patched": [
+    "engine1.py: الدخول الأساسي (next_open)",
+    "engine1.py: المركز الإضافي (next_open)",
+    "engine1.py: الدخول الأساسي (signal_close)",
+    "engine1.py: المركز الإضافي (signal_close)"
+  ],
+  "behavior_when_active": "كل دخول = position_size_usd حرفياً لا يتبع الرصيد (بلا تراكم)؛ مقيد بالرصيد المتاح عند النقص (بلا رافعة ضمنية — قيد R58) + عدّاد fixed_usd_clamped_entries؛ max_positions يظل حاكم التزامن",
+  "validation_422": "غياب المبلغ أو تناقضه مع compounding/multi_position_compounding=true ⇒ رفض صريح (معمّد الحمولة + تحقق دفاعي بعد البناء)",
+  "disabled_default": "غياب الوضع ⇒ حاصل ضرب المحرك التاريخي حرفياً بت-بت — أثبتته بوابة A",
+  "echo_audit": "risk_echo/effective_config: position_size_usd, fixed_usd_active, fixed_usd_clamped_entries, position_size_semantics",
+  "bit_exact_proofs": {
+    "baseline_A_reproduction": "+356.0300400765327% · 46 · WR 34.78260869565217 — مطابقة بت-بت لنتيجة 10001875 على منصة الإنتاج (16 خانة عشرية)",
+    "C_determinism": "+215.08416442928353% · 46 — ثلاث مرات متطابقة (حتمية كاملة)"
+  },
+  "test_tasks_local": {
+    "A_val_1875_reproduction": {
+      "task": "10000002",
+      "backtest_id": "72b81abf-147e-4c5f-a41c-3fdd630063c5",
+      "result": "+356.0300400765327% · 46 · WR 34.78260869565217 · DD 12.58% · PF 4.95 — مطابقة بت-بت"
+    },
+    "C_fixed_orig_exits_diagnostic": {
+      "task": "10000003/06/07",
+      "backtest_id": "ff38efca-3756-45ed-8e73-cfbac849ea23",
+      "result": "+215.08416442928353% · 46 · WR 34.78% · DD 9.36% · PF 6.28 — نفس صفقات A بمبلغ ثابت 100$ (46/46 دخول 100.00$ حرفياً)"
+    },
+    "B_fixed_onlyprepeak_request": {
+      "task": "10000009",
+      "backtest_id": "cb6a3502-6c4d-41f8-a922-ec4dc46b7ba1",
+      "result": "-5.581342273281545% · 92 · WR 38.04% · DD 33.87% · PF 0.91 — 92/92 خروج موسوم ZZ5-PREPEAK-EXIT1 · 92/92 دخول 100.00$ حرفياً · max_open=3"
+    }
+  },
+  "causality_proofs": {
+    "positional_B_first_exit": "آلة FIX11 على شموع بينانس 5د حقيقية (2022-01-01→2022-08-06): علم القمة قبل الأخيرة أُطلق على إغلاق 08:15 (1.589 < القمة قبل الأخيرة 1.654) والخروج عند open 08:30 بسعر 1.582 — مطابقة السجل بت-بت"
+  },
+  "payloads": {
+    "A": "payload/PAYLOAD-A-1875-BASELINE.json",
+    "C_diagnostic": "payload/PAYLOAD-C-1875-FIXEDUSD-ORIGEXITS.json",
+    "B_request": "payload/PAYLOAD-B-1875-FIXEDUSD-ONLYPREPEAK.json"
+  },
+  "install": [
+    "1) طبّق app/backtest/engine1.py + app/backtest/schemas.py فوق شجرة R70FIX11 المنشورة",
+    "2) أعد تشغيل uvicorn",
+    "3) (بوابة) قدّم payload/PAYLOAD-A-1875-BASELINE.json إلى POST /api/v1/backtest1/run ⇒ +356.0300400765327% · 46",
+    "4) قدّم payload/PAYLOAD-B-1875-FIXEDUSD-ONLYPREPEAK.json ⇒ −5.581342273281545% · 92 · 92/92 عبر القاعدة الوحيدة"
+  ],
+  "report": "reports/REPORT-R70FIX12-AR.md"
+}

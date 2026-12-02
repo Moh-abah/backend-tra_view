@@ -1,0 +1,45 @@
+--- orig-extract/app/engines/exec_supervisor.py	2026-11-26 19:59:28.000000000 +0000
++++ backend-src/app/engines/exec_supervisor.py	2026-11-30 12:10:36.476784938 +0000
+@@ -141,6 +141,33 @@
+             limit=int(settings.max_open_positions), actual=int(open_positions),
+             reason="المراكز المفتوحة على السقف"
+             if open_positions >= int(settings.max_open_positions) else "")
++    # 5ب) ✅ R70FIX8 — سقف المراكز **لكل رمز واحد**: مركز واحد لكل عملة
++    # افتراضياً (أمر المالك) — إشارة ثانية على نفس العملة لا تفتح مركزاً
++    # جديداً ما دام المركز الأول مفتوحاً. قابل للتحكم من الواجهة
++    # (max_positions_per_symbol في PUT /exec/risk — الافتراضي 1).
++    # معفي عنه أمر الإغلاق (تصريب موجود لا يفتح مركزاً جديداً).
++    if closing:
++        add("max_positions_per_symbol", True,
++            reason="وضع الإغلاق — تصريب موجود لا يفتح مركزاً")
++    else:
++        try:
++            mps = int(getattr(settings, "max_positions_per_symbol", 1) or 1)
++        except (TypeError, ValueError):
++            mps = 1
++        maker = r70_session_maker()
++        async with maker() as session:
++            sym_positions = (await session.execute(
++                select(func.count(ExecPosition.id)).where(
++                    ExecPosition.account_id == int(account.id),
++                    ExecPosition.symbol == str(order["symbol"]),
++                    ExecPosition.status == "open",
++                )
++            )).scalar() or 0
++        add("max_positions_per_symbol", sym_positions < mps,
++            limit=mps, actual=int(sym_positions),
++            reason=f"مراكز {order['symbol']} المفتوحة على السقف لكل رمز "
++                   f"({mps}) — لا دخول ثانٍ بنفس العملة"
++            if sym_positions >= mps else "")
+     # 6) حد الخسارة اليومي (نسبة من رأس المال) — معفي عنه أمر الإغلاق
+     if closing:
+         add("daily_loss_limit", True,
+@@ -986,6 +1013,8 @@
+             "engine_enabled", "execution_mode", "daily_loss_limit_pct",
+             "max_open_positions", "max_quote_per_order", "quote_asset",
+             "duplicate_protection", "track_interval_seconds",
++            # ✅ R70FIX8 — سقف المراكز لكل رمز (واجهة → PUT /exec/risk)
++            "max_positions_per_symbol",
+         }
+         maker = r70_session_maker()
+         async with maker() as session:

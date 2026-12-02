@@ -1,0 +1,10 @@
+--- /home/z/my-project/tool-results/evalscan/r70fix2-work/baseline/models_init.py	2026-11-26 07:58:02.953659227 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/models/__init__.py	2026-11-26 07:45:59.237459001 +0000
+@@ -16,6 +16,7 @@
+ from app.models.radar_models import (  # noqa: E402
+     RadarBlacklist,
+     RadarBlacklistAudit,
++    RadarCandleCache,
+     RadarCoinState,
+     RadarHotLog,
+     RadarSettings,

@@ -1,0 +1,26 @@
+--- orig-extract/app/backtest/engine1.py	2026-11-29 22:51:48.000000000 +0000
++++ backend-src/app/backtest/engine1.py	2026-11-30 12:07:52.021318476 +0000
+@@ -867,6 +867,23 @@
+                     ).get("trend_fractal") or None
+                 except Exception:
+                     pass
++                # ✅ R78-CHART — هندسة الرسم لهذا الرمز (opt-in حصراً): نفس
++                # indicator_sections (أقسام geometry لكل base محسوب — محاور
++                # الزقزاج/الأرجل/نطاقات الفيبو بمستوياتها/أحداث السيولة/
++                # البوابات الحية) من نفس استدعاء compute_overlays الذي أنتج
++                # أعمدة قرار الإشارة. يطلبها تقييم الإشارة الحية فقط
++                # (capture_overlay_geometry=True)؛ الباك-تست العادي لا يخزن
++                # شيئاً بت-بت مع السابق (صفر فرق ذاكرة/سلوك).
++                try:
++                    if getattr(self, "capture_overlay_geometry", False):
++                        _geo_map = getattr(self, "_overlay_geometry_by_symbol", None)
++                        if not isinstance(_geo_map, dict):
++                            _geo_map = {}
++                            self._overlay_geometry_by_symbol = _geo_map
++                        _geo_map[symbol] = dict(
++                            getattr(strategy_engine, "indicator_sections", None) or {})
++                except Exception:
++                    pass
+ 
+             render_data = {}
+             volume_bars_dict = {}

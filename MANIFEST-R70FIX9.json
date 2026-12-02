@@ -1,0 +1,63 @@
+{
+  "package": "R70FIX9-PACKAGE",
+  "round": "R70FIX9",
+  "title": "حارس قِدَم الإشارة — نافذة الشمعة التالية فقط (قرار المالك)",
+  "baseline": "مبني فوق R70FIX8 المنشور (exec_supervisor/routers من نسخة R70FIX8 · radar_supervisor من R70FIX7)",
+  "decision": "الشرط الوحيد لتكون الإشارة حية أن تُنفّذ في الشمعة التالية لشمعة ظهورها؛ تأخر شمعتين فأكثر = إبطال نهائي: لا تنفيذ ولا عرض صالحة ولا عودة النظر",
+  "max_candle_lag": 1,
+  "incident": {
+    "order_id": 33,
+    "symbol": "PDDBUSDT",
+    "signal_id": 15,
+    "signal_candle": "2026-11-22 04:15 UTC (لمسة فيبو 0.618 @ 83.76)",
+    "discovered_at": "2026-11-30 18:33:59 UTC (تأخر 8.60 يوم = 826 شمعة 15m)",
+    "executed_at": "2026-11-30 18:34:21 UTC",
+    "fill_price": 87.82,
+    "deviation_pct": 4.85,
+    "root_cause": "بوابة السيولة (24h < 100K$) كتمت الإشارة 8.6 يوم حتى عبرتها — مؤكّد بسجل الظل radar_shadow_log"
+  },
+  "files": [
+    {
+      "path": "app/services/signal_freshness.py",
+      "status": "جديد",
+      "md5": "8fefee1f7c6545a0816ae532927fc9d1",
+      "bytes": 5210,
+      "role": "الوحدة المشتركة لحساب عمر شمعة الإشارة وقاعدة الصلاحية (نافذة الشمعة التالية فقط)"
+    },
+    {
+      "path": "app/engines/exec_supervisor.py",
+      "status": "معدّل فوق R70FIX8",
+      "md5": "f0a868b68b61beaa0dfa762d41f75358",
+      "bytes": 58701,
+      "role": "بابة signal_freshness في risk_gate + مرور signal_payload للبوابة + حارس نبضة التنفيذ التلقائي مع تدوين exec_events + لقطة إشارة مكتملة (timeframe/type/state)"
+    },
+    {
+      "path": "app/engines/radar_supervisor.py",
+      "status": "معدّل فوق R70FIX7",
+      "md5": "6bf135eb594958d154759c8e4bde1122",
+      "bytes": 66853,
+      "role": "نبضة إبطال المتقادم كل 10 ثوان (_sweep_stale_signals) + تخزين الإشارة المولودة متقادمة invalidated منذ الولادة"
+    },
+    {
+      "path": "app/routers/exec.py",
+      "status": "معدّل فوق R70FIX8",
+      "md5": "1cb85649d6d93a8b85e87b6d63a6a50b",
+      "bytes": 90425,
+      "role": "X19: العمر من شمعة الإشارة + استبعاد المتقادمة + حقول candle_age/discovery_age · X20: رفض EXEC_SIGNAL_STALE"
+    },
+    {
+      "path": "app/routers/radar.py",
+      "status": "معدّل فوق R70FIX8",
+      "md5": "3162c3a6f57bcd519f7755b60c010f4c",
+      "bytes": 37584,
+      "role": "R17 _live_signal_row: العمر من شمعة الإشارة + discovery_age_minutes + candle_age + علم stale"
+    }
+  ],
+  "diffs": [
+    "engines_exec_supervisor.R70FIX9.diff",
+    "engines_radar_supervisor.R70FIX9.diff",
+    "routers_exec.R70FIX9.diff",
+    "routers_radar.R70FIX9.diff",
+    "services_signal_freshness.R70FIX9.diff"
+  ]
+}

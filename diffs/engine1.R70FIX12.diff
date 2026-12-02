@@ -1,0 +1,164 @@
+--- pristine/engine1.py	2026-12-01 11:55:04.010688366 +0000
++++ /home/z/my-project/tool-results/evalscan/r70-project/app/backtest/engine1.py	2026-12-01 11:57:50.664041641 +0000
+@@ -231,6 +231,31 @@
+     return _n
+ 
+ 
++def _fixed_usd_amount_f12(config: "BacktestConfig") -> Optional[float]:
++    """✅ R70FIX12 — محلّل وضع «المبلغ الثابت بالدولار» (مصدر وحيد للحقيقة).
++
++    الوضع يُقرأ حرفياً من جذر الكونفيق: position_sizing='fixed_usd' +
++    position_size_usd رقمية صالحة ⇒ تُعاد القيمة الثابتة (كل دخول أساسي
++    أو إضافي 2..N بقيمتها حرفياً — بلا أي تراكم)، وإلا ⇒ None والسلوك
++    التاريخي (الرصيد × الكسر) بت-بت كما كان دائماً. التحقق الصارم
++    (المبلغ مطلوب والعلمان التراكميان مرفوضان مع الوضع) يعقده المعمّد
++    في schemas — هذه القراءة دفاعية فقط (سقف 422 لا يصل إليها أبداً).
++    """
++    try:
++        _mode_f12 = str(getattr(config, "position_sizing", "") or "").strip().lower()
++    except Exception:  # noqa: BLE001 — القراءة الدفاعية لا تنكسر أبداً
++        return None
++    if _mode_f12 != "fixed_usd":
++        return None
++    try:
++        _v_f12 = float(getattr(config, "position_size_usd", None))
++    except (TypeError, ValueError):
++        return None
++    if _v_f12 < 1.0:
++        return None
++    return _v_f12
++
++
+ def _trail_stop_mode(config: "BacktestConfig") -> Optional[str]:
+     """✅ TRAILMODE1 — نمط حساب خط التريلينق (عزل نظيف).
+ 
+@@ -1220,6 +1245,25 @@
+         # (البلاغ #10000042: حجم 100% بدل 1% + تداول بعد نهاية النافذة +
+         #  رصيد سالب استمر يتداول بأحجام سالبة وانعكست إشارة الربح)
+         _risk_frac = _resolve_risk_fraction(config)
++        # ✅ R70FIX12 — وضع المبلغ الثابت بالدولار (None = خامل بت-بت):
++        # كل دخول بقيمة اسمية ثابتة لا تتبع الرصيد؛ وعند نقص الرصيد
++        # المتاح دونها يُقيَّد الدخول بقدر المتاح فقط (بلا رافعة ضمنية —
++        # قيد فلسفة R58) ويُوسم الصفقة fixed_usd_clamped في metadata.
++        _fixed_usd_f12 = _fixed_usd_amount_f12(config)
++
++        def _entry_notional_f12(balance: float) -> Tuple[float, bool]:
++            """✅ R70FIX12 — القيمة الاسمية لدخول جديد + علم التقييد بالرصيد.
++
++            الوضع الخامل (كل الحمولات القائمة بت-بت): الرصيد × الكسر —
++            نفس حاصل ضرب المحرك التاريخي حرفياً. الوضع الثابت: المبلغ
++            حرفياً؛ وإن نقص الرصيد فبقدر المتاح + علم تقييد للصدى.
++            """
++            if _fixed_usd_f12 is None:
++                return balance * _risk_frac, False
++            if balance >= _fixed_usd_f12:
++                return _fixed_usd_f12, False
++            return max(balance, 0.0), True
++
+         _end_ts = None
+         _end_dt = getattr(config, "end_date", None)
+         if _end_dt is not None:
+@@ -2091,7 +2135,8 @@
+                 arm_low_since_entry = entry_price
+                 
+                 # ✅ R58 — دلالة موحّدة: percentage=1 ⇒ 1% فعلاً (كانت تُفهم 100%)
+-                risk_amount = account_balance * _risk_frac
++                # ✅ R70FIX12 — الوضع الثابت: المبلغ بالدولار حرفياً (خامل ⇒ الرصيد×الكسر بت-بت)
++                risk_amount, _f12_clamped = _entry_notional_f12(account_balance)
+                 position_size = risk_amount / entry_price 
+                 
+                 if sl_active and sl_frac is not None:
+@@ -2151,7 +2196,9 @@
+                         'strategy': config.strategy_config.get('name', 'Unknown'),
+                         'decision_reason': executed_decision.reason if executed_decision else None,
+                         'confidence': executed_decision.confidence if executed_decision else None,
+-                        'risk_reward_ratio': risk_reward_ratio
++                        'risk_reward_ratio': risk_reward_ratio,
++                        # ✅ R70FIX12 — يظهر فقط عند تقييد الدخول الثابت بالرصيد
++                        **({'fixed_usd_clamped': True} if _f12_clamped else {}),
+                     }
+                 )
+                 trades.append(trade)
+@@ -2194,7 +2241,8 @@
+             ):
+                 _x_entry = open_price
+                 _x_time = current_time
+-                _x_risk = account_balance * _risk_frac  # ✅ R58 — دلالة موحّدة
++                # ✅ R58 — دلالة موحّدة · ✅ R70FIX12 — الثابت إن كان مفعّلاً
++                _x_risk, _x_f12_clamped = _entry_notional_f12(account_balance)
+                 _x_size = _x_risk / _x_entry if _x_entry else 0.0
+                 _x_sl = 0.0
+                 _x_tp = 0.0
+@@ -2230,6 +2278,8 @@
+                         'confidence': executed_decision.confidence if executed_decision else None,
+                         'position_kind': 'additional',
+                         'risk_reward_ratio': 0.0,
++                        # ✅ R70FIX12 — يظهر فقط عند تقييد الدخول الثابت بالرصيد
++                        **({'fixed_usd_clamped': True} if _x_f12_clamped else {}),
+                     },
+                 )
+                 trades.append(_x_trade)
+@@ -2886,7 +2936,8 @@
+                     arm_high_since_entry = entry_price
+                     arm_low_since_entry = entry_price
+ 
+-                    risk_amount_sc = account_balance * _risk_frac  # ✅ R58 — دلالة موحّدة
++                    # ✅ R58 — دلالة موحّدة · ✅ R70FIX12 — الثابت إن كان مفعّلاً
++                    risk_amount_sc, _f12_clamped_sc = _entry_notional_f12(account_balance)
+                     position_size = risk_amount_sc / entry_price if entry_price else 0.0
+ 
+                     if sl_active and sl_frac is not None:
+@@ -2939,6 +2990,8 @@
+                             'decision_reason': decision_sc.reason,
+                             'confidence': decision_sc.confidence,
+                             'risk_reward_ratio': risk_reward_ratio_sc,
++                            # ✅ R70FIX12 — يظهر فقط عند تقييد الدخول الثابت بالرصيد
++                            **({'fixed_usd_clamped': True} if _f12_clamped_sc else {}),
+                         },
+                     )
+                     trades.append(trade_sc)
+@@ -2975,7 +3028,8 @@
+                 ):
+                     _x_entry = fill_price_sc
+                     _x_time = current_time
+-                    _x_risk = account_balance * _risk_frac  # ✅ R58 — دلالة موحّدة
++                    # ✅ R58 — دلالة موحّدة · ✅ R70FIX12 — الثابت إن كان مفعّلاً
++                    _x_risk, _x_f12_clamped_sc = _entry_notional_f12(account_balance)
+                     _x_size = _x_risk / _x_entry if _x_entry else 0.0
+                     _x_sl = 0.0
+                     _x_tp = 0.0
+@@ -3011,6 +3065,8 @@
+                             'confidence': decision_sc.confidence,
+                             'position_kind': 'additional',
+                             'risk_reward_ratio': 0.0,
++                            # ✅ R70FIX12 — يظهر فقط عند تقييد الدخول الثابت بالرصيد
++                            **({'fixed_usd_clamped': True} if _x_f12_clamped_sc else {}),
+                         },
+                     )
+                     trades.append(_x_trade)
+@@ -3531,8 +3587,25 @@
+                 if config.position_size_percent is not None else None
+             ),
+             "position_fraction_applied": _resolve_risk_fraction(config),
++            # ✅ R70FIX12 — صدى وضع المبلغ الثابت (يصل للفرونت والمكتبة):
++            # غياب الوضع ⇒ الحقلان null/False (خامل بت-بت)، والعدّاد
++            # يوسم الدخولات التي قُيَّدت بالرصيد المتاح عند النقص فقط.
++            "position_size_usd": _fixed_usd_amount_f12(config),
++            "fixed_usd_active": _fixed_usd_amount_f12(config) is not None,
++            "fixed_usd_clamped_entries": sum(
++                1 for tr in trades
++                if isinstance(getattr(tr, "metadata", None), dict)
++                and (tr.metadata or {}).get("fixed_usd_clamped")
++            ),
+             "position_size_semantics": (
+                 (
++                    f"R70FIX12: كل دخول = {_fixed_usd_amount_f12(config):g}$ ثابت بلا تراكم "
++                    "(لا يتبع الرصيد)؛ مقيد بالرصيد المتاح عند النقص — "
++                    "fixed_usd_clamped_entries يعدّ الدخولات المُقيَّدة"
++                    if _fixed_usd_amount_f12(config) is not None
++                    else None
++                )
++                or (
+                     f"R62: كل مركز جديد = الرصيد الجاري ÷ {_multi_position_compounding_enabled(config)} "
+                     "+ حتى N مراكز متزامنة (الحجم يتجدد بعد كل إقفال)"
+                     if _multi_position_compounding_enabled(config) is not None

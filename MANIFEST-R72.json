@@ -1,0 +1,48 @@
+{
+ "name": "MERGE-R72-LIQUIDITY",
+ "title": "ماسح السيولة الخام المستقل (Raw G-S1 / Liquidity Breakout Scanner)",
+ "date": "2026-12-02",
+ "type": "additive (3 new files + 2 pure edits)",
+ "files": [
+  {
+   "path": "app/engines/liquidity_supervisor.py",
+   "md5": "bcf1b05adbfd67af9c6be719c70855e4",
+   "bytes": 33856
+  },
+  {
+   "path": "app/models/liquidity_models.py",
+   "md5": "d0b63739e62c555e83045936fc60a36a",
+   "bytes": 5746
+  },
+  {
+   "path": "app/routers/liquidity.py",
+   "md5": "d8b84964b53a8607f1f3aded779eb990",
+   "bytes": 14800
+  },
+  {
+   "path": "app/models/__init__.py",
+   "md5": "922781ad92aa8b3a27e762fdb966028d",
+   "bytes": 2236
+  },
+  {
+   "path": "app/main.py",
+   "md5": "a4ac3a1ed4990898e2c79c9ef21aace9",
+   "bytes": 21174
+  }
+ ],
+ "new_files": [
+  "app/engines/liquidity_supervisor.py",
+  "app/models/liquidity_models.py",
+  "app/routers/liquidity.py"
+ ],
+ "edited_files": [
+  "app/models/__init__.py",
+  "app/main.py"
+ ],
+ "api": [
+  "GET /api/v1/radar/liquidity/live",
+  "GET /api/v1/radar/liquidity/status",
+  "POST /api/v1/radar/liquidity/engine",
+  "PUT /api/v1/radar/liquidity/config"
+ ]
+}

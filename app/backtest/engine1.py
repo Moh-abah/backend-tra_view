@@ -231,6 +231,31 @@ def _multi_position_compounding_enabled(config: "BacktestConfig") -> "int | None
     return _n
 
 
+def _fixed_usd_amount_f12(config: "BacktestConfig") -> Optional[float]:
+    """✅ R70FIX12 — محلّل وضع «المبلغ الثابت بالدولار» (مصدر وحيد للحقيقة).
+
+    الوضع يُقرأ حرفياً من جذر الكونفيق: position_sizing='fixed_usd' +
+    position_size_usd رقمية صالحة ⇒ تُعاد القيمة الثابتة (كل دخول أساسي
+    أو إضافي 2..N بقيمتها حرفياً — بلا أي تراكم)، وإلا ⇒ None والسلوك
+    التاريخي (الرصيد × الكسر) بت-بت كما كان دائماً. التحقق الصارم
+    (المبلغ مطلوب والعلمان التراكميان مرفوضان مع الوضع) يعقده المعمّد
+    في schemas — هذه القراءة دفاعية فقط (سقف 422 لا يصل إليها أبداً).
+    """
+    try:
+        _mode_f12 = str(getattr(config, "position_sizing", "") or "").strip().lower()
+    except Exception:  # noqa: BLE001 — القراءة الدفاعية لا تنكسر أبداً
+        return None
+    if _mode_f12 != "fixed_usd":
+        return None
+    try:
+        _v_f12 = float(getattr(config, "position_size_usd", None))
+    except (TypeError, ValueError):
+        return None
+    if _v_f12 < 1.0:
+        return None
+    return _v_f12
+
+
 def _trail_stop_mode(config: "BacktestConfig") -> Optional[str]:
     """✅ TRAILMODE1 — نمط حساب خط التريلينق (عزل نظيف).
 
@@ -477,7 +502,11 @@ class BacktestEngine:
             raws = []
             for key in ("zone_exit_resolution", "exit_resolution",
                         "zone_exit_tf", "zone_resolution",
-                        "entry_zone_resolution", "zone_tf"):
+                        "entry_zone_resolution", "zone_tf",
+                        # ✅ ZZ5-PEAK-EXIT1 — فريم قاطع القمة (إغلاق شمعة
+                        # الفريم الأدق تحت قمة آخر زقزاق ⇒ خروج وبيع) يحتاج
+                        # شموع الفريم الأدق الحقيقية من طبقة البيانات أيضاً.
+                        "peak_exit_resolution", "peak_break_resolution"):
                 val = params.get(key)
                 if val is not None and val not in raws:
                     raws.append(val)
@@ -1216,6 +1245,25 @@ class BacktestEngine:
         # (البلاغ #10000042: حجم 100% بدل 1% + تداول بعد نهاية النافذة +
         #  رصيد سالب استمر يتداول بأحجام سالبة وانعكست إشارة الربح)
         _risk_frac = _resolve_risk_fraction(config)
+        # ✅ R70FIX12 — وضع المبلغ الثابت بالدولار (None = خامل بت-بت):
+        # كل دخول بقيمة اسمية ثابتة لا تتبع الرصيد؛ وعند نقص الرصيد
+        # المتاح دونها يُقيَّد الدخول بقدر المتاح فقط (بلا رافعة ضمنية —
+        # قيد فلسفة R58) ويُوسم الصفقة fixed_usd_clamped في metadata.
+        _fixed_usd_f12 = _fixed_usd_amount_f12(config)
+
+        def _entry_notional_f12(balance: float) -> Tuple[float, bool]:
+            """✅ R70FIX12 — القيمة الاسمية لدخول جديد + علم التقييد بالرصيد.
+
+            الوضع الخامل (كل الحمولات القائمة بت-بت): الرصيد × الكسر —
+            نفس حاصل ضرب المحرك التاريخي حرفياً. الوضع الثابت: المبلغ
+            حرفياً؛ وإن نقص الرصيد فبقدر المتاح + علم تقييد للصدى.
+            """
+            if _fixed_usd_f12 is None:
+                return balance * _risk_frac, False
+            if balance >= _fixed_usd_f12:
+                return _fixed_usd_f12, False
+            return max(balance, 0.0), True
+
         _end_ts = None
         _end_dt = getattr(config, "end_date", None)
         if _end_dt is not None:
@@ -2087,7 +2135,8 @@ class BacktestEngine:
                 arm_low_since_entry = entry_price
                 
                 # ✅ R58 — دلالة موحّدة: percentage=1 ⇒ 1% فعلاً (كانت تُفهم 100%)
-                risk_amount = account_balance * _risk_frac
+                # ✅ R70FIX12 — الوضع الثابت: المبلغ بالدولار حرفياً (خامل ⇒ الرصيد×الكسر بت-بت)
+                risk_amount, _f12_clamped = _entry_notional_f12(account_balance)
                 position_size = risk_amount / entry_price 
                 
                 if sl_active and sl_frac is not None:
@@ -2147,7 +2196,9 @@ class BacktestEngine:
                         'strategy': config.strategy_config.get('name', 'Unknown'),
                         'decision_reason': executed_decision.reason if executed_decision else None,
                         'confidence': executed_decision.confidence if executed_decision else None,
-                        'risk_reward_ratio': risk_reward_ratio
+                        'risk_reward_ratio': risk_reward_ratio,
+                        # ✅ R70FIX12 — يظهر فقط عند تقييد الدخول الثابت بالرصيد
+                        **({'fixed_usd_clamped': True} if _f12_clamped else {}),
                     }
                 )
                 trades.append(trade)
@@ -2180,6 +2231,11 @@ class BacktestEngine:
             # كاملة (SL/TP/تريلينق خاصة به). بلغ N ⇒ التجاهل (لا فتح).
             # الشرط `not entering_trade` يضمن أن إشارة واحدة لا تفتح مركزين
             # في نفس الشمعة — الأساس يُفتح أولاً والإضافي في إشارة لاحقة.
+            _pyr_profit_ok = (
+                not bool(getattr(config, "pyramid_only_in_profit", False))
+                or (entry_price is None or entry_price <= 0)
+                or (open_price > entry_price if target_state == 'LONG' else open_price < entry_price)
+            )
             if (
                 max_concurrent > 1
                 and not entering_trade
@@ -2187,10 +2243,12 @@ class BacktestEngine:
                 and current_state == target_state
                 and (1 + len(extra_positions)) < max_concurrent
                 and account_balance > 0  # ✅ R58 — لا مراكز إضافية بحساب مفلس
+                and _pyr_profit_ok  # ✅ UNIV-PYR1 — تعزيز ذكي في الربح فقط عند التفعيل
             ):
                 _x_entry = open_price
                 _x_time = current_time
-                _x_risk = account_balance * _risk_frac  # ✅ R58 — دلالة موحّدة
+                # ✅ R58 — دلالة موحّدة · ✅ R70FIX12 — الثابت إن كان مفعّلاً
+                _x_risk, _x_f12_clamped = _entry_notional_f12(account_balance)
                 _x_size = _x_risk / _x_entry if _x_entry else 0.0
                 _x_sl = 0.0
                 _x_tp = 0.0
@@ -2226,6 +2284,8 @@ class BacktestEngine:
                         'confidence': executed_decision.confidence if executed_decision else None,
                         'position_kind': 'additional',
                         'risk_reward_ratio': 0.0,
+                        # ✅ R70FIX12 — يظهر فقط عند تقييد الدخول الثابت بالرصيد
+                        **({'fixed_usd_clamped': True} if _x_f12_clamped else {}),
                     },
                 )
                 trades.append(_x_trade)
@@ -2882,7 +2942,8 @@ class BacktestEngine:
                     arm_high_since_entry = entry_price
                     arm_low_since_entry = entry_price
 
-                    risk_amount_sc = account_balance * _risk_frac  # ✅ R58 — دلالة موحّدة
+                    # ✅ R58 — دلالة موحّدة · ✅ R70FIX12 — الثابت إن كان مفعّلاً
+                    risk_amount_sc, _f12_clamped_sc = _entry_notional_f12(account_balance)
                     position_size = risk_amount_sc / entry_price if entry_price else 0.0
 
                     if sl_active and sl_frac is not None:
@@ -2935,6 +2996,8 @@ class BacktestEngine:
                             'decision_reason': decision_sc.reason,
                             'confidence': decision_sc.confidence,
                             'risk_reward_ratio': risk_reward_ratio_sc,
+                            # ✅ R70FIX12 — يظهر فقط عند تقييد الدخول الثابت بالرصيد
+                            **({'fixed_usd_clamped': True} if _f12_clamped_sc else {}),
                         },
                     )
                     trades.append(trade_sc)
@@ -2961,6 +3024,11 @@ class BacktestEngine:
 
                 # ✅ R55 — مركز إضافي مستقل (مسار signal_close): إشارة جديدة
                 # بنفس الاتجاه والسعة متاحة ⇒ مركز مستقل بإدارة كاملة.
+                _pyr_profit_ok_sc = (
+                    not bool(getattr(config, "pyramid_only_in_profit", False))
+                    or (entry_price is None or entry_price <= 0)
+                    or (fill_price_sc > entry_price if target_state_sc == 'LONG' else fill_price_sc < entry_price)
+                )
                 if (
                     max_concurrent > 1
                     and not entering_trade
@@ -2968,10 +3036,12 @@ class BacktestEngine:
                     and current_state == target_state_sc
                     and (1 + len(extra_positions)) < max_concurrent
                     and account_balance > 0  # ✅ R58 — لا مراكز إضافية بحساب مفلس
+                    and _pyr_profit_ok_sc  # ✅ UNIV-PYR1 — تعزيز ذكي في الربح فقط عند التفعيل
                 ):
                     _x_entry = fill_price_sc
                     _x_time = current_time
-                    _x_risk = account_balance * _risk_frac  # ✅ R58 — دلالة موحّدة
+                    # ✅ R58 — دلالة موحّدة · ✅ R70FIX12 — الثابت إن كان مفعّلاً
+                    _x_risk, _x_f12_clamped_sc = _entry_notional_f12(account_balance)
                     _x_size = _x_risk / _x_entry if _x_entry else 0.0
                     _x_sl = 0.0
                     _x_tp = 0.0
@@ -3007,6 +3077,8 @@ class BacktestEngine:
                             'confidence': decision_sc.confidence,
                             'position_kind': 'additional',
                             'risk_reward_ratio': 0.0,
+                            # ✅ R70FIX12 — يظهر فقط عند تقييد الدخول الثابت بالرصيد
+                            **({'fixed_usd_clamped': True} if _x_f12_clamped_sc else {}),
                         },
                     )
                     trades.append(_x_trade)
@@ -3184,21 +3256,57 @@ class BacktestEngine:
             
                 # تسجيل صفقات الدخول
                 if entering_trade:
-                    visual_candle.trade_action = f"ENTRY_{current_state}"
-                    visual_candle.trade_id = trade_id
-                    visual_candle.trade_price = float(entry_price)
-                    visual_candle.trade_size = float(position_size)
+                    # ✅ R70FIX13 — «الدخول الذي أُغلق في شمعة دخوله نفسها»:
+                    # عند إغلاق قوس SL/TP الصلب لمسة الشمعة الأولى (شائع جداً
+                    # مع الأقوار الصغيرة 1%/2% على فريم 15m)، كانت المرحلة 2
+                    # تُصفّر متغيرات المركز (trade_id=None · entry_price=0.0 ·
+                    # current_state='NEUTRAL') قبل وصول التنفيذ إلى هنا، فتُصدَر
+                    # نقطة دخول وهمية بلا بصمة (price=0.0 · neutral) لا يستطيع
+                    # الفرونت ربطها بنقطة إغلاقها → تُعرض صفوف «المركز مفتوح
+                    # حتى نهاية الباك-تست» بسعر 0.0000 وتُعدّ مراكز وهمية في
+                    # رأس الجدول (139 مركز مقابل 91 بصمة). الحل: نفس أسلوب نقطة
+                    # الخروج حرفياً — إعادة القيم المحفوظة قبل التصفير (closed_*)
+                    # فيصدر الدخول ببصمته وأُسّه الحقيقيين ويرتبط بإغلاقه.
+                    # (مسار الحالة السليمة — الدخول ما زال مفتوحاً — بت-بت: نفس
+                    # القيم الحية تماماً، لا فرق ولا أثر على أي حساب.)
+                    if trade_id is not None:
+                        _en_tid = trade_id
+                        _en_ptype = current_state
+                        _en_price = entry_price
+                        _en_size = position_size
+                        _en_sl = sl_price
+                        _en_tp = tp_price
+                    elif exiting_trade and closed_trade_id is not None:
+                        # دخول افتُتح وأُغلق في نفس الشمعة — القيم المحفوظة قبل التصفير
+                        _en_tid = closed_trade_id
+                        _en_ptype = (closed_position_type or current_state or 'long')
+                        _en_price = closed_entry_price if closed_entry_price else entry_price
+                        _en_size = closed_size if closed_size else position_size
+                        _en_sl = closed_sl if closed_sl else sl_price
+                        _en_tp = closed_tp if closed_tp else tp_price
+                    else:
+                        # احتياط نظري (لا يحدث عملياً): دخول بلا بصمة ولا إغلاق محفوظ
+                        _en_tid = trade_id
+                        _en_ptype = current_state
+                        _en_price = entry_price
+                        _en_size = position_size
+                        _en_sl = sl_price
+                        _en_tp = tp_price
+                    visual_candle.trade_action = f"ENTRY_{_en_ptype}"
+                    visual_candle.trade_id = _en_tid
+                    visual_candle.trade_price = float(_en_price)
+                    visual_candle.trade_size = float(_en_size)
                 
                     trade_points.append({
                         "timestamp": current_time,
                         "type": "entry",
-                        "trade_id": trade_id,
-                        "price": float(entry_price),
-                        "position_type": current_state.lower(),
-                        "position_size": float(position_size),
-                        "entry_price": float(entry_price),
-                        "stop_loss": float(sl_price),
-                        "take_profit": float(tp_price),
+                        "trade_id": _en_tid,
+                        "price": float(_en_price),
+                        "position_type": str(_en_ptype).lower(),
+                        "position_size": float(_en_size),
+                        "entry_price": float(_en_price),
+                        "stop_loss": float(_en_sl),
+                        "take_profit": float(_en_tp),
                         "indicators_snapshot": indicators,
                         "decision_reason": executed_decision.reason if executed_decision else None,
                         "confidence": executed_decision.confidence if executed_decision else None,
@@ -3207,7 +3315,7 @@ class BacktestEngine:
                         "commission": 0.0,
                         # ✅ الجولة 12: الشفافية
                         "fill_entry": fill_model_str,
-                        "direction": current_state.lower(),
+                        "direction": str(_en_ptype).lower(),
                         # ✅ الجولة 12 (بند 5-ب.3): رمز النقطة
                         "symbol": symbol,
                     })
@@ -3527,8 +3635,25 @@ class BacktestEngine:
                 if config.position_size_percent is not None else None
             ),
             "position_fraction_applied": _resolve_risk_fraction(config),
+            # ✅ R70FIX12 — صدى وضع المبلغ الثابت (يصل للفرونت والمكتبة):
+            # غياب الوضع ⇒ الحقلان null/False (خامل بت-بت)، والعدّاد
+            # يوسم الدخولات التي قُيَّدت بالرصيد المتاح عند النقص فقط.
+            "position_size_usd": _fixed_usd_amount_f12(config),
+            "fixed_usd_active": _fixed_usd_amount_f12(config) is not None,
+            "fixed_usd_clamped_entries": sum(
+                1 for tr in trades
+                if isinstance(getattr(tr, "metadata", None), dict)
+                and (tr.metadata or {}).get("fixed_usd_clamped")
+            ),
             "position_size_semantics": (
                 (
+                    f"R70FIX12: كل دخول = {_fixed_usd_amount_f12(config):g}$ ثابت بلا تراكم "
+                    "(لا يتبع الرصيد)؛ مقيد بالرصيد المتاح عند النقص — "
+                    "fixed_usd_clamped_entries يعدّ الدخولات المُقيَّدة"
+                    if _fixed_usd_amount_f12(config) is not None
+                    else None
+                )
+                or (
                     f"R62: كل مركز جديد = الرصيد الجاري ÷ {_multi_position_compounding_enabled(config)} "
                     "+ حتى N مراكز متزامنة (الحجم يتجدد بعد كل إقفال)"
                     if _multi_position_compounding_enabled(config) is not None

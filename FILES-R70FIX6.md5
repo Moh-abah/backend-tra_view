@@ -1,0 +1,16 @@
+d41d8cd98f00b204e9800998ecf8427e  ./FILES-R70FIX6.md5
+3355e1244b1d734935bdb3f4e82fc64c  ./MANIFEST-R70FIX6.json
+c9ed887656858b4aecd1019963a41e83  ./app/engines/exec_supervisor.py
+601abbf5ca781f176e535b0a17968032  ./app/models/__init__.py
+eb681c9a1f4a7b8ce0474650c0b9679d  ./app/routers/exec.py
+2e13c802389bc93d9c7fd08a1f7f26ae  ./app/routers/live_strategy.py
+397065d8f31a39fefbf2e7bafaac0ad3  ./app/services/auth.py
+1ab408ecefaffcfb6ef4fb1edc0fb72c  ./app/services/eval_coordinator.py
+812b9ccbfff041a81c370e22394ee967  ./diffs/app_engines_exec_supervisor_py.R70FIX6.diff
+68a4fd052fe4e2f5262c43147775e8b9  ./diffs/app_models_init_py.R70FIX6.diff
+01f359626d5595d9699490552d657e84  ./diffs/app_routers_exec_py.R70FIX6.diff
+3658f222267eee3d17bb4be95520e721  ./diffs/app_routers_live_strategy_py.R70FIX6.diff
+d8c886f9284fa525ecc4cfd9328f1ddb  ./diffs/app_services_auth_py.R70FIX6.diff
+a59c78cea3a2b0f08635596ce1be6e4e  ./diffs/app_services_eval_coordinator_py.R70FIX6.diff
+7ae7520508a203501b051af6e1a76c0c  ./reports/REPORT-R70FIX6-AR.md
+96eb698105557ff2cef69526760009f0  ./reports/REPORT-R70FIX6-FRONTEND-AR.md

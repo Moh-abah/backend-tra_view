@@ -1,0 +1,140 @@
+--- evalfix1/package/app/services/eval_coordinator.py	2026-11-26 17:31:26.713173636 +0000
++++ evalfix2/package/app/services/eval_coordinator.py	2026-11-26 21:01:01.027986566 +0000
+@@ -55,6 +55,21 @@
+ """عمر النبض الذي يعتبر بعده أن العملية المالكة للتشغيلة ماتت (استشفاء الإقلاع E3)."""
+ _TICK_EVERY_S = 5.0  # إيقاع النبض الدوري أثناء الانتظار (E2)
+ 
++# ✅ EVAL-FIX2 — مقابض صيانة الجلب (بيئة قابلة للضبط بلا تغيير كود)
++_FETCH_POOL = max(1, min(6, int(_os.environ.get("R70_EVAL_FETCH_POOL", "3"))))
++"""F1 — عدد خيوط الجلب المتوازية. كانت 6 ثابتة فتستنزف تجمع اتصالات عامل
++uvicorn (فحوصات التغطية/الكتابات المتزامنة) فيتجمد المنسق كلياً بعد أول
++دفعة جلب شبكي — النبض والتوزيع والجلب معاً (مقتل التشغيلات 7/8/9).
++3 توازن بين سرعة الجلب وصون الاتصالات."""
++_SYMBOL_FETCH_TIMEOUT_S = max(120, int(_os.environ.get("R70_EVAL_SYMBOL_FETCH_TIMEOUT_S", "900")))
++"""F2 — سقف زمن جلب الرمز الواحد (كل الفريمات). بعده TimeoutError →
++إعادة محاولة (≤3) ثم failed معزول — لا تعليق أبدياً على الشبكة/القاعدة."""
++_DB_PROBE_TIMEOUT_S = max(30, int(_os.environ.get("R70_EVAL_DB_PROBE_TIMEOUT_S", "120")))
++"""F2 — سقف زمن فحص تغطية المتجر للرمز (استعلام LAG على جدول الشموع)."""
++_TICK_TIMEOUT_S = max(5, int(_os.environ.get("R70_EVAL_TICK_TIMEOUT_S", "15")))
++"""F4 — سقف زمن كتابة النبض نفسها: النبض best-effort لا يعلق حلقة المنسق
++أبداً حتى لو كانت الاتصالات مزدحمة (كان علقة فتجمّد كل شيء بعدها)."""
++
+ 
+ # ---------------------------------------------------------------------------
+ # طابع نسخة كود النواة (§1.3 — إسناد فقط، لا تكوين داخل الكود أبداً)
+@@ -188,6 +203,8 @@
+         self.last_tick_mono = 0.0         # آخر كتابة نبض (progress + heartbeat)
+         self.process_pid = _os.getpid()   # هوية العملية المالكة (للجدول E4)
+         self.process_started_at: Optional[datetime] = None
++        # ✅ EVAL-FIX2 (F3) — رؤية الجلب الحية في اللوحة
++        self.fetch_active = 0             # خيوط الجلب العاملة الآن
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -524,9 +541,33 @@
+             "last_heartbeat_at": _utcnow().isoformat(timespec="seconds"),
+             "workers_alive": alive_procs,
+             "owner_pid": ctx.process_pid,
++            # ✅ EVAL-FIX2 (F3) — رؤية الجلب: كم رمزاً ينتظر وكم خيطاً يعمل
++            # وكم مقطعاً جُلب حتى الآن — نهاية «الصمت أثناء الجلب الشبكي»:
++            # اللوحة ترى أن الجلب حيّ حتى لو لم تكتمل أي موجة بعد.
++            "fetch_pending": len(ctx.fetch_queue),
++            "fetch_active": getattr(ctx, "fetch_active", 0),
++            "fetch_chunks": ctx.fetch_stats.get("chunks", 0),
++            "fetch_candles": ctx.fetch_stats.get("candles", 0),
+         }
+ 
+     async def _progress_tick(self, ctx: _RunContext) -> None:
++        # ✅ EVAL-FIX2 (F4) — النبض محصون بمهلة قصيرة: كتابة النبض نفسها كانت
++        # تعلق على اتصال مزدحم فتسحب معها حلقة المنسق كلها (نبض/توزيع/جلب)
++        # إلى التجميد الأبدي. الآن: تجاوزت المهلة؟ تُسجَّل تحذيراً وتُعاد
++        # المحاولة في الدورة التالية — الحلقة لا تتوقف أبداً بسبب النبض.
++        try:
++            await asyncio.wait_for(
++                self._progress_tick_inner(ctx), timeout=_TICK_TIMEOUT_S
++            )
++        except asyncio.TimeoutError:
++            logger.warning(
++                "progress tick %s تجاوز %ds (اتصال مزدحم) — تخطٍ للمحاولة القادمة",
++                ctx.run_id, _TICK_TIMEOUT_S,
++            )
++        except Exception:  # noqa: BLE001
++            logger.exception("progress tick %s فشل (non-fatal)", ctx.run_id)
++
++    async def _progress_tick_inner(self, ctx: _RunContext) -> None:
+         try:
+             maker = r70_session_maker()
+             async with maker() as session:
+@@ -676,8 +717,14 @@
+         ctx.reader_thread.start()
+ 
+         # 3) مجمّعة الجلب (Fetch pool — prefetch للموجات القادمة §3.2 وحدة 4)
++        # ✅ EVAL-FIX2 (F1) — توازي الجلب مضبوط: 6 خيوط ثابتة كانت تستنزف
++        # تجمع اتصالات عامل uvicorn (فحوصات تغطية + كتابات شموع متزامنة
++        # لرموز متعددة بنوافذ 66k+ صف) فيتجمد المنسق كلياً بعد أول دفعة جلب
++        # شبكي — علامته: نبض مجمّد + وزن المصدر صفر + done لا يتحرك، بلا أي
++        # خطأ مسجل (مقتل التشغيلات 7/8/9). 3 خيوط (قابلة للضبط) تصون
++        # الاتصالات وتبقي الإنتاجية كافية (الجلب تسلسلي أصلاً لكل رمز).
+         fetch_pool = [asyncio.create_task(self._fetch_worker(ctx))
+-                      for _ in range(6)]
++                      for _ in range(_FETCH_POOL)]
+ 
+         # 4) حلقة الموجات
+         batch_size = max(1, ctx.workers_target * 2)  # B = W × 2 (§3.5)
+@@ -943,11 +990,19 @@
+             t.state = "fetching"
+             # توزيع المصدر: عملة المصدر المرجعية → بايننس حصراً (القفل الذهبي S5)
+             source_symbols = set((ctx.config_snapshot.get("symbols") or []))
++            # ✅ EVAL-FIX2 (F3) — عداد الخيوط العاملة (رؤية الجلب في اللوحة)
++            ctx.fetch_active = getattr(ctx, "fetch_active", 0) + 1
+             try:
+                 results = []
+                 for tf in ctx.needed_timeframes:
+-                    r = await dispatcher.fetch_series(
+-                        t.symbol, tf, t.from_ms, t.to_ms, ctx.quote_asset
++                    # ✅ EVAL-FIX2 (F2) — مهلة جلب الرمز/الفريم: أي علق شبكي
++                    # أو قاعدي يتحول TimeoutError → إعادة محاولة ثم failed
++                    # معزول. لا تعليق أبدياً لخيط جلب بعد الآن.
++                    r = await asyncio.wait_for(
++                        dispatcher.fetch_series(
++                            t.symbol, tf, t.from_ms, t.to_ms, ctx.quote_asset
++                        ),
++                        timeout=_SYMBOL_FETCH_TIMEOUT_S,
+                     )
+                     results.append(r)
+                     if r.get("fetched"):
+@@ -960,8 +1015,13 @@
+                     gaps.extend(r.get("unhealable") or [])
+                 t.data_gaps = gaps
+                 # هل توجد شموع أساسية فعلاً؟
+-                main_rows = await candle_store.inspect_coverage(
+-                    t.symbol, ctx.timeframe, t.from_ms, t.to_ms
++                # ✅ EVAL-FIX2 (F2) — فحص التغطية بمهلة كذلك (LAG على جدول
++                # الشموع قد يمسك اتصالاً دقائق على النوافذ الكاملة).
++                main_rows = await asyncio.wait_for(
++                    candle_store.inspect_coverage(
++                        t.symbol, ctx.timeframe, t.from_ms, t.to_ms
++                    ),
++                    timeout=_DB_PROBE_TIMEOUT_S,
+                 )
+                 if not main_rows["count"]:
+                     t.fetch_error = "no candles available for the effective window"
+@@ -982,7 +1042,7 @@
+                 # رفض خياطة S1 — لا يحدث من هذا المسار (الموزّع يحترم القفل)
+                 t.state = "failed"
+                 await self._record_fetch_failure(ctx, t)
+-            except Exception as exc:  # noqa: BLE001 — شبكة/بيانات → retry ≤3
++            except Exception as exc:  # noqa: BLE001 — شبكة/بيانات/مهلة → retry ≤3
+                 logger.warning("fetch %s فشل: %s", t.symbol, exc)
+                 t.fetch_error = f"{type(exc).__name__}: {exc}"[:400]
+                 t.fetch_attempts += 1
+@@ -993,6 +1053,9 @@
+                     t.state = "pending"
+                     await asyncio.sleep(2.0)
+                     ctx.fetch_queue.append(tid)
++            finally:
++                # ✅ EVAL-FIX2 (F3) — تحرير عداد الخيوط مهما كانت النتيجة
++                ctx.fetch_active = max(0, getattr(ctx, "fetch_active", 1) - 1)
+ 
+     async def _record_fetch_failure(self, ctx: _RunContext, t: _CoinTask) -> None:
+         maker = r70_session_maker()

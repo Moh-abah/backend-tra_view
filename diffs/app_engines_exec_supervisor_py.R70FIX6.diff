@@ -1,0 +1,115 @@
+--- R70FIX5-PACKAGE/app/engines/exec_supervisor.py      2026-11-26 15:25:00.000000000 +0000
++++ R70FIX6-PACKAGE/app/engines/exec_supervisor.py      2026-11-26 16:53:57.334500375 +0000
+@@ -170,15 +170,25 @@
+             reason="تجاوز حد الخسارة اليومي" if not daily_loss_ok else "")
+     # 7) حماية التكرار (إشارة واحدة = تنفيذ واحد لكل حساب — UNIQUE) —
+     #    أوامر الإغلاق ليست مصدرها إشارة أصلاً فالبوابة لا تنطبق عليها
++    # ✅ R70FIX6 — استثناءان حقيقيان:
++    #    (أ) صف الأمر نفسه: يُدخل ويُرتكب قبل البوابة (order_created) — بلا
++    #        استثنائه تحصي البوابة صفّها هي وتحجب نفسها (عطب اكتُشف حياً).
++    #    (ب) المحاولات المحجوبة (blocked): لم تلمس البورصة قط — سُمّها
++    #        لإعادة المحاولة خطأ (المالك صحّح المبلغ فتسمم المحاولة الأولى).
+     if order.get("source") == "signal" and order.get("signal_id"):
+         maker = r70_session_maker()
+         async with maker() as session:
+-            dup = (await session.execute(
+-                select(func.count(ExecOrder.id)).where(
++            dup_q = (
++                select(func.count(ExecOrder.id))
++                .where(
+                     ExecOrder.signal_id == str(order["signal_id"]),
+                     ExecOrder.account_id == int(account.id),
++                    ExecOrder.status != "blocked",
+                 )
+-            )).scalar() or 0
++            )
++            if order.get("order_id") is not None:
++                dup_q = dup_q.where(ExecOrder.id != int(order["order_id"]))
++            dup = (await session.execute(dup_q)).scalar() or 0
+         add("duplicate_protection", dup == 0,
+             reason="الإشارة منفَّذة على هذا الحساب سلفاً (UNIQUE — C15)"
+             if dup > 0 else "")
+@@ -573,31 +583,71 @@
+             order_spec["symbol"], order_spec["side"]
+         )
+         async with maker() as session:
+-            order = ExecOrder(
+-                account_id=int(account.id), mode=account.mode,
+-                source=order_spec.get("source", "manual"),
+-                signal_id=str(order_spec["signal_id"]) if order_spec.get("signal_id") else None,
+-                signal_payload=order_spec.get("signal_payload"),
+-                symbol=order_spec["symbol"], side=order_spec["side"],
+-                type=order_spec.get("type", "MARKET"), price=price,
+-                quote_amount=quote_amount, quantity=qty,
+-                status="created", client_order_id=client_order_id,
+-            )
+-            session.add(order)
++            # ✅ R70FIX6 — إحياء المحاولة المحجوبة بدل إدخال جديد:
++            # UNIQUE(signal_id, account_id) على مستوى قاعدة البيانات نفسها —
++            # كانت المحاولة المحجوبة (لم تلمس البورصة) تُسمّم كل إعادة محاولة
++            # مصحّحة بـIntegrityError. الآن: الصف المحجوب نفسه يُنشأ من جديد
++            # (نفس الهوية) وتكمل الدورة — التدقيق محفوظ في الأحداث (order_created
++            # لكل محاولة) والقيد UNIQUE محفوظ لكل (إشارة×حساب) فعلي.
++            prior = None
++            if order_spec.get("source") == "signal" and order_spec.get("signal_id"):
++                prior = (await session.execute(
++                    select(ExecOrder).where(
++                        ExecOrder.signal_id == str(order_spec["signal_id"]),
++                        ExecOrder.account_id == int(account.id),
++                    )
++                )).scalar_one_or_none()
++            resurrected = False
++            if prior is not None and prior.status == "blocked":
++                prior.mode = account.mode
++                prior.source = order_spec.get("source", "manual")
++                prior.signal_payload = order_spec.get("signal_payload")
++                prior.symbol = order_spec["symbol"]
++                prior.side = order_spec["side"]
++                prior.type = order_spec.get("type", "MARKET")
++                prior.price = price
++                prior.quote_amount = quote_amount
++                prior.quantity = qty
++                prior.status = "created"
++                prior.client_order_id = client_order_id
++                prior.binance_order_id = None
++                prior.filled_qty = None
++                prior.avg_fill_price = None
++                prior.error_code = None
++                prior.error_message = None
++                prior.submitted_at = None
++                prior.updated_at = _utcnow()
++                order = prior
++                resurrected = True
++            else:
++                order = ExecOrder(
++                    account_id=int(account.id), mode=account.mode,
++                    source=order_spec.get("source", "manual"),
++                    signal_id=str(order_spec["signal_id"]) if order_spec.get("signal_id") else None,
++                    signal_payload=order_spec.get("signal_payload"),
++                    symbol=order_spec["symbol"], side=order_spec["side"],
++                    type=order_spec.get("type", "MARKET"), price=price,
++                    quote_amount=quote_amount, quantity=qty,
++                    status="created", client_order_id=client_order_id,
++                )
++                session.add(order)
+             await session.flush()
+             await _event(session, "order_created",
+                          account_id=account.id, order_id=order.id,
+                          signal_id=order.signal_id,
+                          payload={"symbol": order.symbol, "side": order.side,
+-                                  "quote_amount": quote_amount})
++                                  "quote_amount": quote_amount,
++                                  **({"resurrected": True} if resurrected else {})})
+             await session.commit()
+             order_id = int(order.id)
+         # البوابة (C15) — كل أمر قبل أي نداء بورصة
++        # ✅ R70FIX6 — مرر هوية الأمر للبوابة لتستثنيها من عدّ التكرار
+         gate_payload = {
+             "symbol": order_spec["symbol"], "side": order_spec["side"],
+             "quote_amount": quote_amount, "quantity": qty,
+             "source": order_spec.get("source", "manual"),
+             "signal_id": order_spec.get("signal_id"),
++            "order_id": order_id,
+             # R70FIX5 — وضع الإغلاق: تخفيض مخاطر (يُعفي من بوابات زيادة المخاطرة)
+             "closing": bool(order_spec.get("closing")),
+         }

@@ -1,0 +1,15 @@
+--- /tmp/r70fix10/pristine/app/backtest/engine1.py	2026-12-01 09:03:32.602422565 +0000
++++ app/backtest/engine1.py	2026-12-01 08:26:31.154429332 +0000
+@@ -477,7 +477,11 @@
+             raws = []
+             for key in ("zone_exit_resolution", "exit_resolution",
+                         "zone_exit_tf", "zone_resolution",
+-                        "entry_zone_resolution", "zone_tf"):
++                        "entry_zone_resolution", "zone_tf",
++                        # ✅ ZZ5-PEAK-EXIT1 — فريم قاطع القمة (إغلاق شمعة
++                        # الفريم الأدق تحت قمة آخر زقزاق ⇒ خروج وبيع) يحتاج
++                        # شموع الفريم الأدق الحقيقية من طبقة البيانات أيضاً.
++                        "peak_exit_resolution", "peak_break_resolution"):
+                 val = params.get(key)
+                 if val is not None and val not in raws:
+                     raws.append(val)

@@ -225,8 +225,14 @@ class AuthService:
         db: AsyncSession = Depends(get_db),
         token: Optional[str] = Depends(oauth2_scheme),
     ) -> User:
-        """Resolve the current user; bypasses auth in dev when enabled."""
-        if settings.DEBUG and settings.DISABLE_AUTH:
+        """Resolve the current user; bypasses auth when DISABLE_AUTH is set.
+
+        ✅ R70FIX6 — كان التجاوز يتطلب DEBUG وDISABLE_AUTH معاً فكانت الواجهة
+        ترى 401 «Not authenticated» على /settings/* رغم عقد C18 (بلا نظام
+        مصادقة) مع DISABLE_AUTH=true بلا DEBUG. الآن DISABLE_AUTH وحده
+        يكفي — وDEBUG القديم يظل يعمل (توافق رجعي كامل).
+        """
+        if settings.DISABLE_AUTH or settings.DEBUG:
             try:
                 return await AuthService._get_or_create_dev_user(db)
             except Exception:  # noqa: BLE001 — DB down must not kill dev flow

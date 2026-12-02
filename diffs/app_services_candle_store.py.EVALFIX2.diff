@@ -1,0 +1,26 @@
+--- download/backend-new/extracted/app/services/candle_store.py	2026-11-26 09:28:20.000000000 +0000
++++ trading-system/evalfix2/package/app/services/candle_store.py	2026-11-26 21:01:23.156118754 +0000
+@@ -101,6 +101,23 @@
+                 Candle.symbol == symbol, Candle.timeframe == timeframe
+             ).order_by(Candle.open_time.asc()).limit(1)
+         )).fetchone()
++        # ✅ EVAL-FIX2 (F5) — اختصار الامتلاء: لو عدد الشموع داخل النافذة
++        # يساوي المتوقع حساباً فلا ثقوب أصلاً — نتجاوز استعلام LAG الذي كان
++        # يمسك اتصالاً وCPU طويلاً (66k+ صف لكل رمز/فريم على نوافذ السنتين)،
++        # ومع ستة خيوط جلب متزامنة كان يخنق تجمع اتصالات العامل كلياً.
++        # المسار الكامل بـ LAG يبقى للنواقص الحقيقية فقط (هو الحقيقة الوحيدة
++        # لتحديد مواضع الثقوب).
++        if from_ms is not None and to_ms is not None and to_ms >= from_ms:
++            expected_rows = (to_ms - from_ms) // step + 1
++            if int(cnt) >= expected_rows:
++                return {
++                    "count": int(cnt),
++                    "first": int(first_t),
++                    "last": int(last_t),
++                    "source": src_row[0] if src_row else None,
++                    "gaps": [],
++                    "within": [from_ms, to_ms],
++                }
+         # كشف الثقوب عبر دالة LAG النافذة (مقارنة تجاور الشموع داخل النافذة)
+         lag_q = text(
+             "SELECT open_time, LEAD(open_time) OVER (ORDER BY open_time) AS nt "
