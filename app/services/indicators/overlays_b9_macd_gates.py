@@ -285,6 +285,46 @@ def _ema_seeded(x: np.ndarray, period: int) -> np.ndarray:
     return out
 
 
+def _rsi_wilder_state(x: np.ndarray, period: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """✅ LIVE-RSI1: حساب Wilder RSI مع حفظ حالة (ag, al) عند كل شريط HTF مكتمل
+    لتحديث الشريط النامي لحظياً على فريم الدقيقة (1m) بدون أي استشراف مستقبلي.
+    """
+    n = x.size
+    rsi = np.full(n, np.nan, dtype=float)
+    ag_arr = np.full(n, np.nan, dtype=float)
+    al_arr = np.full(n, np.nan, dtype=float)
+    if period < 1 or n <= period:
+        return rsi, ag_arr, al_arr
+    d = np.diff(x)
+    g = np.clip(d, 0.0, None)
+    l = np.clip(-d, 0.0, None)
+    ag = float(np.mean(g[:period]))
+    al = float(np.mean(l[:period]))
+    ag_arr[period] = ag
+    al_arr[period] = al
+    rsi[period] = (50.0 if ag == 0.0 else 100.0) if al == 0.0 else (100.0 - 100.0 / (1.0 + ag / al))
+    for i in range(period, n - 1):
+        ag = (ag * (period - 1.0) + float(g[i])) / float(period)
+        al = (al * (period - 1.0) + float(l[i])) / float(period)
+        ag_arr[i + 1] = ag
+        al_arr[i + 1] = al
+        rsi[i + 1] = (50.0 if ag == 0.0 else 100.0) if al == 0.0 else (100.0 - 100.0 / (1.0 + ag / al))
+    return rsi, ag_arr, al_arr
+
+
+def _rolling_std_pop_nan(x: np.ndarray, period: int) -> np.ndarray:
+    """انحراف معياري سكّاني (ddof=0) لنافذة منزلقة لأشرطة بولينجر على RSI."""
+    n = x.size
+    out = np.full(n, np.nan, dtype=float)
+    if period < 1 or n < period:
+        return out
+    for i in range(period - 1, n):
+        win = x[i - period + 1 : i + 1]
+        if not np.any(np.isnan(win)):
+            out[i] = float(np.std(win, ddof=0))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # المحرك — B9 MACD Gates
 # ---------------------------------------------------------------------------
@@ -351,19 +391,42 @@ def b9_macd_gates(
             raw = dict(raw)
         if raw.get("enabled") is False:
             continue
-        try:
-            fast = max(1, int(raw.get("fast", 12)))
-            slow = max(1, int(raw.get("slow", 26)))
-            sig = max(1, int(raw.get("signal", raw.get("sig", 6))))
-        except (TypeError, ValueError):
-            continue
-        iid = str(raw.get("id") or raw.get("name") or
-                  f"macd_{fast}_{slow}_{sig}").strip().lower()
-        inst_list.append({
-            "id": iid, "timeframe": raw.get("timeframe", "240"),
-            "fast": fast, "slow": slow, "signal": sig,
-            "doc": raw.get("doc"),
-        })
+        kind_raw = str(raw.get("kind") or raw.get("type") or "macd").strip().lower()
+        if kind_raw == "rsi":
+            try:
+                period = max(1, int(raw.get("period", raw.get("length", 14))))
+                ma_length = max(1, int(raw.get("ma_length", raw.get("ma", 14))))
+                bb_std = float(raw.get("bb_std", raw.get("std", 2.0)))
+            except (TypeError, ValueError):
+                continue
+            tf_str = str(raw.get("timeframe", "1D")).strip()
+            iid = str(
+                raw.get("id") or raw.get("name") or f"rsi_{tf_str.lower()}_{period}_{ma_length}"
+            ).strip().lower()
+            inst_list.append({
+                "kind": "rsi",
+                "id": iid,
+                "timeframe": tf_str,
+                "period": period,
+                "ma_length": ma_length,
+                "bb_std": bb_std,
+                "doc": raw.get("doc"),
+            })
+        else:
+            try:
+                fast = max(1, int(raw.get("fast", 12)))
+                slow = max(1, int(raw.get("slow", 26)))
+                sig = max(1, int(raw.get("signal", raw.get("sig", 6))))
+            except (TypeError, ValueError):
+                continue
+            iid = str(raw.get("id") or raw.get("name") or
+                      f"macd_{fast}_{slow}_{sig}").strip().lower()
+            inst_list.append({
+                "kind": "macd",
+                "id": iid, "timeframe": raw.get("timeframe", "240"),
+                "fast": fast, "slow": slow, "signal": sig,
+                "doc": raw.get("doc"),
+            })
 
     tree = conditions if conditions is not None else B9_DEFAULT_CONDITIONS
     labels: List[str] = []
@@ -395,6 +458,83 @@ def b9_macd_gates(
         starts, closes, _bo, _bh, _bl, bc = _build_htf_bars(
             t, o, h, low, c, res)
         M = int(starts.size)
+        cutoff = t + base_step
+
+        if inst.get("kind") == "rsi":
+            period = int(inst["period"])
+            ma_len = int(inst["ma_length"])
+            bb_std = float(inst["bb_std"])
+            rsi_h = ag_h = al_h = ma_h = bbu_h = bbl_h = np.full(M, np.nan, dtype=float)
+            if M:
+                rsi_h, ag_h, al_h = _rsi_wilder_state(bc, period)
+                ma_h = _ema_seeded(rsi_h, ma_len)
+                sd_h = _rolling_std_pop_nan(rsi_h, ma_len)
+                bbu_h = ma_h + bb_std * sd_h
+                bbl_h = ma_h - bb_std * sd_h
+            if M:
+                j = np.searchsorted(closes, cutoff, side="right") - 1
+                valid = j >= 0
+                j_safe = np.clip(j, 0, M - 1)
+                v_val = np.where(valid, rsi_h[j_safe], np.nan)
+                v_ma = np.where(valid, ma_h[j_safe], np.nan)
+                v_bbu = np.where(valid, bbu_h[j_safe], np.nan)
+                v_bbl = np.where(valid, bbl_h[j_safe], np.nan)
+                if live_mode:
+                    # ✅ LIVE-RSI1: تحديث Wilder RSI + EMA(MA) على الشريط النامي لحظياً
+                    # بإغلاق شمعة الدقيقة الحالية (بدون أي استشراف مستقبلي — مطابق لـ TV الحي).
+                    k_dev = np.searchsorted(starts, t, side="right") - 1
+                    kd_safe = np.clip(k_dev, 0, M - 1)
+                    developing = (k_dev >= 0) & (closes[kd_safe] > cutoff)
+                    prev_ok = developing & (k_dev >= 1)
+                    kp = np.clip(np.where(prev_ok, k_dev - 1, 0), 0, M - 1)
+                    prev_c = np.where(prev_ok, bc[kp], np.nan)
+                    seed_ag = np.where(prev_ok, ag_h[kp], np.nan)
+                    seed_al = np.where(prev_ok, al_h[kp], np.nan)
+                    seed_ma = np.where(prev_ok, ma_h[kp], np.nan)
+                    delta_dev = c - prev_c
+                    g_dev = np.maximum(delta_dev, 0.0)
+                    l_dev = np.maximum(-delta_dev, 0.0)
+                    ag_dev = (seed_ag * (period - 1.0) + g_dev) / float(period)
+                    al_dev = (seed_al * (period - 1.0) + l_dev) / float(period)
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        rsi_dev = np.where(
+                            al_dev == 0.0,
+                            np.where(ag_dev == 0.0, 50.0, 100.0),
+                            100.0 - 100.0 / (1.0 + ag_dev / al_dev),
+                        )
+                    ok_rsi = developing & ~np.isnan(rsi_dev)
+                    v_val = np.where(ok_rsi, rsi_dev, v_val)
+                    a_ma = 2.0 / (ma_len + 1.0)
+                    ma_dev = a_ma * rsi_dev + (1.0 - a_ma) * seed_ma
+                    ok_ma = ok_rsi & ~np.isnan(ma_dev)
+                    v_ma = np.where(ok_ma, ma_dev, v_ma)
+            else:
+                v_val = v_ma = v_bbu = v_bbl = np.full(N, np.nan, dtype=float)
+
+            arr_val = np.where(np.isnan(v_val), np.nan, v_val)
+            arr_ma = np.where(np.isnan(v_ma), np.nan, v_ma)
+            arr_bbu = np.where(np.isnan(v_bbu), np.nan, v_bbu)
+            arr_bbl = np.where(np.isnan(v_bbl), np.nan, v_bbl)
+            lookup[f"osc:{iid}.value"] = arr_val
+            lookup[f"osc:{iid}.line"] = arr_val
+            lookup[f"osc:{iid}.ma"] = arr_ma
+            lookup[f"osc:{iid}.bb_upper"] = arr_bbu
+            lookup[f"osc:{iid}.bb_lower"] = arr_bbl
+            series[f"b9g_osc_{iid}_value"] = [_jsonable(x) for x in arr_val.tolist()]
+            series[f"b9g_osc_{iid}_ma"] = [_jsonable(x) for x in arr_ma.tolist()]
+            series[f"b9g_osc_{iid}_bb_upper"] = [_jsonable(x) for x in arr_bbu.tolist()]
+            series[f"b9g_osc_{iid}_bb_lower"] = [_jsonable(x) for x in arr_bbl.tolist()]
+            fv = next((int(i) for i, x in enumerate(series[f"b9g_osc_{iid}_value"])
+                       if x is not None), None)
+            meta_instances.append({
+                "kind": "rsi", "id": iid, "timeframe": res["label"],
+                "period": period, "ma_length": ma_len, "bb_std": bb_std,
+                "htf_bars": M, "first_valid_index": fv,
+                "first_valid_time": (int(t[fv]) if fv is not None and fv < N else None),
+                "doc": inst.get("doc"),
+            })
+            continue
+
         line = sig = hist = np.full(M, np.nan, dtype=float)
         ef = es = np.full(M, np.nan, dtype=float)
         if M:
@@ -405,7 +545,6 @@ def b9_macd_gates(
             hist = line - sig
 
         # الإسقاط السببي: آخر شريط HTF مكتمل فقط عند كل شمعة قاعدة
-        cutoff = t + base_step
         if M:
             j = np.searchsorted(closes, cutoff, side="right") - 1
             valid = j >= 0

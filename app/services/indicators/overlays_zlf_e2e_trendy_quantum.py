@@ -481,6 +481,17 @@ def zigzag_fib_e2e_trendy_quantum(
     #      None/فارغ/«none»/«base»/«chart» = فريم الشارت (السلوك التاريخي بت-بت).
     zone_resolution: Any = None,
     zone_length: Any = None,
+    # ✅ LL-BREAK-GATE1 — اختيار بوابة الدخول المسموحة (قابلة للتبديل):
+    #      "hh_hl" (الافتراضي — السلوك التاريخي بت-بت): قمة أعلى من قمة وقاع أعلى من قاع.
+    #      "ll_high_break" (بوابة «تجاوز أدنى قمة (LL)»): كسر قمة الزقزاق الكاسر
+    #      الذي يحمل أدنى قاع في المنطقة بإغلاق شمعة عندها أو فوقها (close >= ll_gate_level).
+    zone_mode: Any = "hh_hl",
+    # ✅ MTF-STRUCT1 + LL-BREAK-GREEN2 — فصل فريم الهيكل (الزقزاق + الفيبو + LL)
+    # وفتح بوابة LL بعدد شموع قابل للتخصيص مع اشتراط اللون الأخضر (close > open).
+    # الافتراضيات (None / 1 / False) تحفظ السلوك التاريخي بت-بت بلا أي كسر.
+    structure_resolution: Any = None,
+    ll_break_bars: int = 1,
+    ll_break_require_green: bool = False,
 ) -> Dict[str, Any]:
     """ZLF-End-To-End-Trendy-Quantum — الترندية بحذافيرها + بوابة المنطقة الكمومية.
 
@@ -521,12 +532,19 @@ def zigzag_fib_e2e_trendy_quantum(
         trend_periods=trend_periods,
         trend_confirm=trend_confirm,
         trend_gate=trend_gate,
+        structure_resolution=structure_resolution,
     )
     base_series: Dict[str, List[Optional[float]]] = base.get("series") or {}
 
     t, o, h, l, c = norm_candles(candles)
     N = len(c)
     zone_cells = _norm_zone_gate(zone_gate)
+    _zm_raw = str(zone_mode if zone_mode is not None else "hh_hl").strip().lower()
+    zone_mode_norm = (
+        "ll_high_break"
+        if _zm_raw in ("ll_high_break", "ll_break", "ll", "lowest_high_break", "ll_peak_break")
+        else "hh_hl"
+    )
 
     # ------------------------------------------------------------------
     # 2) منطق المنطقة الكمومية — من محاور الزقزاق المؤكدة (سببية كاملة:
@@ -550,12 +568,70 @@ def zigzag_fib_e2e_trendy_quantum(
 
     last_high: Optional[float] = None
     last_low: Optional[float] = None
+    last_high_bar: Optional[int] = None
+    last_low_bar: Optional[int] = None
     prev_high: Optional[float] = None   # آخر قمة قبل الأخيرة (سلف المقارنة)
     prev_low: Optional[float] = None    # آخر قاع قبل الأخيرة (سلف المقارنة)
     high_state: Optional[float] = None   # +1 صاعد / −1 هابط لآخر مقارنة قمة
     low_state: Optional[float] = None   # +1 صاعد / −1 هابط لآخر مقارنة قاع
     zone_on = False
     zone_struct = 0.0
+
+    # ✅ LL-BREAK-GATE1 — آلة بوابة «تجاوز أدنى قمة (LL)» (سببية كاملة بلا استشراف):
+    # تُحسب دائماً بشفافية كاملة؛ وعند zone_mode="ll_high_break" تحل محل HH+HL كبوابة دخول.
+    ll_gate_level_arr: List[Optional[float]] = [None] * N
+    ll_gate_low_arr: List[Optional[float]] = [None] * N
+    ll_gate_on_arr: List[float] = [0.0] * N
+    ll_gate_enter_arr: List[float] = [0.0] * N
+    ll_gate_exit_arr: List[float] = [0.0] * N
+    ll_gate_armed_arr: List[float] = [0.0] * N
+    ll_gate_break_arr: List[float] = [0.0] * N
+    ll_lines: List[Dict[str, Any]] = []
+    ll_zones: List[Dict[str, Any]] = []
+    ll_breakouts: List[Dict[str, Any]] = []
+    ll_zone_on = False
+    ll_level: Optional[float] = None
+    ll_low_px: Optional[float] = None
+    ll_peak_bar: Optional[int] = None
+    ll_low_bar: Optional[int] = None
+    ll_active_line_idx: Optional[int] = None
+    ll_cur_zone_start: int = 0
+    ll_cur_zone_state: str = "forbidden"
+    _ll_break_bars: int = max(1, int(ll_break_bars or 1))
+    _ll_req_green: bool = bool(ll_break_require_green)
+    ll_break_streak: int = 0
+
+    def _bar_time(idx: Optional[int]) -> Optional[int]:
+        if idx is None or idx < 0 or idx >= len(t):
+            return None
+        try:
+            return int(t[idx])
+        except (TypeError, ValueError):
+            return None
+
+    def _close_ll_zone(end_idx: int, new_state: str, break_idx: Optional[int] = None) -> None:
+        nonlocal ll_cur_zone_start, ll_cur_zone_state
+        if N == 0:
+            return
+        e_i = max(ll_cur_zone_start, min(end_idx, N - 1))
+        ll_zones.append({
+            "state": ll_cur_zone_state,
+            "label_ar": (
+                "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)"
+                if ll_cur_zone_state == "allowed"
+                else "منطقة ممنوعة (تحت أدنى قمة LL)"
+            ),
+            "start_bar": int(ll_cur_zone_start),
+            "start_time": _bar_time(ll_cur_zone_start),
+            "end_bar": int(e_i),
+            "end_time": _bar_time(e_i),
+            "gate_level": clean_float(ll_level),
+            "low_price": clean_float(ll_low_px),
+            "break_bar": int(break_idx) if break_idx is not None else None,
+            "break_time": _bar_time(break_idx) if break_idx is not None else None,
+        })
+        ll_cur_zone_start = min(e_i, N - 1)
+        ll_cur_zone_state = new_state
 
     pi = 0
     for i in range(N):
@@ -565,11 +641,13 @@ def zigzag_fib_e2e_trendy_quantum(
             pi += 1
             price = clean_float(p.get("price"))
             kind = str(p.get("kind") or "")
+            p_bar = int(p.get("bar") if p.get("bar") is not None else i)
             if price is None:
                 continue
             if kind in ("top", "high"):
                 prev_high = last_high
                 last_high = price
+                last_high_bar = p_bar
                 if prev_high is not None:
                     up = price > prev_high
                     high_state = 1.0 if up else -1.0
@@ -580,6 +658,7 @@ def zigzag_fib_e2e_trendy_quantum(
             else:
                 prev_low = last_low
                 last_low = price
+                last_low_bar = p_bar
                 if prev_low is not None:
                     up = price > prev_low
                     low_state = 1.0 if up else -1.0
@@ -617,6 +696,127 @@ def zigzag_fib_e2e_trendy_quantum(
                     "prev_low": clean_float(prev_low),
                     "zone_struct": zone_struct,
                 })
+
+            # ✅ LL-BREAK-GATE1 — تحديث حالة بوابة «تجاوز أدنى قمة (LL)» عند المحور المؤكد:
+            if both_down and last_high is not None and last_low is not None:
+                if ll_zone_on:
+                    # تغيّر الاتجاه (LL+LH) → إغلاق البوابة وفتح منطقة ممنوعة جديدة بخط مقاومة جديد
+                    if ll_active_line_idx is not None:
+                        ll_lines[ll_active_line_idx]["extend_to_bar"] = int(i)
+                        ll_lines[ll_active_line_idx]["extend_to_time"] = _bar_time(i)
+                    _close_ll_zone(i, "forbidden")
+                    ll_zone_on = False
+                    ll_break_streak = 0
+                    ll_gate_exit_arr[i] = 1.0
+                    ll_gate_armed_arr[i] = 1.0
+                    ll_level = float(last_high)
+                    ll_low_px = float(last_low)
+                    ll_peak_bar = last_high_bar if last_high_bar is not None else i
+                    ll_low_bar = last_low_bar if last_low_bar is not None else i
+                    ll_lines.append({
+                        "id": len(ll_lines) + 1,
+                        "price": clean_float(ll_level),
+                        "start_bar": int(ll_peak_bar),
+                        "start_time": _bar_time(ll_peak_bar),
+                        "confirmed_bar": int(i),
+                        "confirmed_time": _bar_time(i),
+                        "end_bar": int(i),
+                        "end_time": _bar_time(i),
+                        "extend_to_bar": int(i),
+                        "extend_to_time": _bar_time(i),
+                        "low_price": clean_float(ll_low_px),
+                        "low_bar": int(ll_low_bar),
+                        "low_time": _bar_time(ll_low_bar),
+                        "status": "active",
+                        "break_bar": None,
+                        "break_time": None,
+                        "break_price": None,
+                        "style": {"color": "#E53935", "dash": "dashed", "width": 2},
+                    })
+                    ll_active_line_idx = len(ll_lines) - 1
+                else:
+                    # داخل منطقة ممنوعة: إذا تشكّل زقزاق كاسر جديد بقاع أدنى → نحدّث خط المقاومة لقمته
+                    if ll_level is None or ll_low_px is None or float(last_low) < float(ll_low_px):
+                        if ll_active_line_idx is not None and ll_lines[ll_active_line_idx]["status"] == "active":
+                            ll_lines[ll_active_line_idx]["status"] = "superseded"
+                            ll_lines[ll_active_line_idx]["end_bar"] = int(i)
+                            ll_lines[ll_active_line_idx]["end_time"] = _bar_time(i)
+                            ll_lines[ll_active_line_idx]["extend_to_bar"] = int(i)
+                            ll_lines[ll_active_line_idx]["extend_to_time"] = _bar_time(i)
+                        ll_level = float(last_high)
+                        ll_break_streak = 0
+                        ll_gate_armed_arr[i] = 1.0
+                        ll_low_px = float(last_low)
+                        ll_peak_bar = last_high_bar if last_high_bar is not None else i
+                        ll_low_bar = last_low_bar if last_low_bar is not None else i
+                        ll_lines.append({
+                            "id": len(ll_lines) + 1,
+                            "price": clean_float(ll_level),
+                            "start_bar": int(ll_peak_bar),
+                            "start_time": _bar_time(ll_peak_bar),
+                            "confirmed_bar": int(i),
+                            "confirmed_time": _bar_time(i),
+                            "end_bar": int(i),
+                            "end_time": _bar_time(i),
+                            "extend_to_bar": int(i),
+                            "extend_to_time": _bar_time(i),
+                            "low_price": clean_float(ll_low_px),
+                            "low_bar": int(ll_low_bar),
+                            "low_time": _bar_time(ll_low_bar),
+                            "status": "active",
+                            "break_bar": None,
+                            "break_time": None,
+                            "break_price": None,
+                            "style": {"color": "#E53935", "dash": "dashed", "width": 2},
+                        })
+                        ll_active_line_idx = len(ll_lines) - 1
+            elif both_up and (not ll_zone_on) and ll_level is None:
+                # بداية التاريخ قبل أول موجة هابطة LL+LH — السماح بالدخول إن بدأ السوق صاعداً
+                _close_ll_zone(i, "allowed")
+                ll_zone_on = True
+                ll_gate_enter_arr[i] = 1.0
+
+        # ✅ LL-BREAK-GATE1 + LL-BREAK-GREEN2 — فحص اختراق المقاومة بإغلاق _ll_break_bars
+        # شموع متتالية عند/فوق الخط (مع خيار اشتراط اللون الأخضر close > open).
+        if (not ll_zone_on) and ll_level is not None and i < len(c):
+            ci_val = float(c[i])
+            oi_val = float(o[i]) if i < len(o) and o[i] is not None else None
+            _ll_bar_ok = ci_val >= float(ll_level) and (
+                (not _ll_req_green) or (oi_val is not None and ci_val > oi_val)
+            )
+            if _ll_bar_ok:
+                ll_break_streak += 1
+            else:
+                ll_break_streak = 0
+            if ll_break_streak >= _ll_break_bars:
+                ll_break_streak = 0
+                _close_ll_zone(i, "allowed", break_idx=i)
+                ll_zone_on = True
+                ll_gate_enter_arr[i] = 1.0
+                ll_gate_break_arr[i] = 1.0
+                if ll_active_line_idx is not None:
+                    ll_lines[ll_active_line_idx]["status"] = "broken"
+                    ll_lines[ll_active_line_idx]["end_bar"] = int(i)
+                    ll_lines[ll_active_line_idx]["end_time"] = _bar_time(i)
+                    ll_lines[ll_active_line_idx]["extend_to_bar"] = int(i)
+                    ll_lines[ll_active_line_idx]["extend_to_time"] = _bar_time(i)
+                    ll_lines[ll_active_line_idx]["break_bar"] = int(i)
+                    ll_lines[ll_active_line_idx]["break_time"] = _bar_time(i)
+                    ll_lines[ll_active_line_idx]["break_price"] = clean_float(ci_val)
+                ll_breakouts.append({
+                    "bar": int(i),
+                    "time": _bar_time(i),
+                    "close": clean_float(ci_val),
+                    "gate_level": clean_float(ll_level),
+                    "peak_bar": int(ll_peak_bar) if ll_peak_bar is not None else None,
+                    "peak_time": _bar_time(ll_peak_bar),
+                    "low_price": clean_float(ll_low_px),
+                    "low_bar": int(ll_low_bar) if ll_low_bar is not None else None,
+                    "low_time": _bar_time(ll_low_bar),
+                    "bars_required": _ll_break_bars,
+                    "require_green": _ll_req_green,
+                })
+
         # ختم قيم الحالة عند كل شمعة (استمرارية كاملة للأعمدة)
         z_last_high[i] = clean_float(last_high)
         z_prev_high[i] = clean_float(prev_high)
@@ -624,6 +824,70 @@ def zigzag_fib_e2e_trendy_quantum(
         z_prev_low[i] = clean_float(prev_low)
         z_on[i] = 1.0 if zone_on else 0.0
         z_struct[i] = zone_struct
+        ll_gate_level_arr[i] = clean_float(ll_level)
+        ll_gate_low_arr[i] = clean_float(ll_low_px)
+        ll_gate_on_arr[i] = 1.0 if ll_zone_on else 0.0
+
+    # إغلاق آخر منطقة وآخر خط ممتد عند نهاية البيانات
+    if N > 0:
+        if ll_active_line_idx is not None:
+            if ll_lines[ll_active_line_idx]["status"] == "active":
+                ll_lines[ll_active_line_idx]["end_bar"] = N - 1
+                ll_lines[ll_active_line_idx]["end_time"] = _bar_time(N - 1)
+            ll_lines[ll_active_line_idx]["extend_to_bar"] = N - 1
+            ll_lines[ll_active_line_idx]["extend_to_time"] = _bar_time(N - 1)
+        _close_ll_zone(N - 1, ll_cur_zone_state)
+
+    ll_break_gate_section: Dict[str, Any] = {
+        "enabled": (zone_mode_norm == "ll_high_break"),
+        "zone_mode": zone_mode_norm,
+        "name_ar": "تجاوز أدنى قمة (LL)",
+        "spec": "LL-BREAK-GATE1",
+        "params": {
+            "zone_mode": zone_mode_norm,
+            "length": int(length),
+            "structure_resolution": (base.get("structure_mtf") or {}).get("resolution"),
+            "ll_break_bars": _ll_break_bars,
+            "ll_break_require_green": _ll_req_green,
+        },
+        "lines": ll_lines,
+        "zones": ll_zones,
+        "breakouts": ll_breakouts,
+        "current": {
+            "zone_on": bool(ll_zone_on),
+            "state": "allowed" if ll_zone_on else "forbidden",
+            "gate_level": clean_float(ll_level),
+            "low_price": clean_float(ll_low_px),
+        },
+        "counts": {
+            "lines_total": len(ll_lines),
+            "breakouts": len(ll_breakouts),
+            "superseded": sum(1 for ln in ll_lines if ln["status"] == "superseded"),
+            "active": sum(1 for ln in ll_lines if ln["status"] == "active"),
+            "forbidden_zones": sum(1 for zn in ll_zones if zn["state"] == "forbidden"),
+            "allowed_zones": sum(1 for zn in ll_zones if zn["state"] == "allowed"),
+        },
+    }
+
+    # ✅ LL-BREAK-GATE1 — عند تفعيل zone_mode="ll_high_break"، تحل البوابة الجديدة
+    #    محل بوابة HH+HL بالكامل في z_on / z_enter / z_exit (وبالتالي في كل إشارات s1/s2/s3).
+    if zone_mode_norm == "ll_high_break":
+        z_on = list(ll_gate_on_arr)
+        z_enter = list(ll_gate_enter_arr)
+        z_exit = list(ll_gate_exit_arr)
+        zone_signals = [
+            {
+                "bar": br["bar"],
+                "time": br["time"],
+                "side": "zone",
+                "signal": "LL-BREAK-GATE1 Zone ENTER (تجاوز أدنى قمة LL)",
+                "engine": ZLF_E2E_TRENDY_QUANTUM_ENGINE_NAME,
+                "gate_level": br["gate_level"],
+                "low_price": br["low_price"],
+                "close": br["close"],
+            }
+            for br in ll_breakouts
+        ]
 
     # ------------------------------------------------------------------
     # 2-ب) ✅ ZONE-ENTRY-MTF1 — فريم المنطقة المسموحة للدخول (HH+HL على أي
@@ -833,6 +1097,12 @@ def zigzag_fib_e2e_trendy_quantum(
     quantum_series["zzfetq_zone_struct"] = z_struct
     quantum_series["zzfetq_zone_enter"] = z_enter
     quantum_series["zzfetq_zone_exit"] = z_exit
+    # ✅ LL-BREAK-GATE1 — أعمدة بوابة «تجاوز أدنى قمة (LL)»
+    quantum_series["zzfetq_ll_gate_level"] = ll_gate_level_arr
+    quantum_series["zzfetq_ll_gate_low"] = ll_gate_low_arr
+    quantum_series["zzfetq_ll_gate_on"] = ll_gate_on_arr
+    quantum_series["zzfetq_ll_gate_armed"] = ll_gate_armed_arr
+    quantum_series["zzfetq_ll_gate_break"] = ll_gate_break_arr
     # (ج-1-ب) ✅ ZONE-ENTRY-MTF1 — مرايا النسخة الأصلية على فريم الشارت
     #      (شفافية A/B والرسم) — تُضاف فقط عند تفعيل الفريم المستقل.
     if zone_entry_section.get("enabled"):
@@ -990,6 +1260,9 @@ def zigzag_fib_e2e_trendy_quantum(
     # ✅ ZONE-EXIT-TF1 — صدى فريم هيكل الخروج (None = فريم الشارت)
     params_echo["zone_exit_resolution"] = (
         zone_exit_section.get("resolution") if zone_exit_section.get("enabled") else None)
+    params_echo["zone_mode"] = zone_mode_norm
+    params_echo["ll_break_bars"] = _ll_break_bars
+    params_echo["ll_break_require_green"] = _ll_req_green
     try:
         params_echo["zone_exit_length"] = (
             int(zone_exit_section.get("length")) if zone_exit_section.get("enabled") else None)
@@ -1006,6 +1279,7 @@ def zigzag_fib_e2e_trendy_quantum(
         "core": {"spec": ZIGZAG_FIB_CORE_SPEC, "version": ZIGZAG_FIB_CORE_VERSION},
         "volume_available": bool(base.get("volume_available")),
         "params": params_echo,
+        "structure_mtf": base.get("structure_mtf"),
         "legs": base.get("legs") or [],
         "pivots": pivots,
         "window": dict(base.get("window") or {}),
@@ -1020,6 +1294,8 @@ def zigzag_fib_e2e_trendy_quantum(
         "zone_entry": zone_entry_section,
         # ✅ ZONE-EXIT-TF1 — قسم فريم هيكل الخروج (CHoCH على أي فريم):
         "zone_exit": zone_exit_section,
+        # ✅ LL-BREAK-GATE1 — قسم بوابة «تجاوز أدنى قمة (LL)» الكامل للرسم بالواجهة:
+        "ll_break_gate": ll_break_gate_section,
         "zone": {
             "enabled": True,
             "engine": ZLF_E2E_TRENDY_QUANTUM_ENGINE_NAME,

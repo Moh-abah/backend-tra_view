@@ -226,6 +226,35 @@ def _to_ms(v: Any) -> int:
         return 0
 
 
+def _times_ms_fast(src: Any) -> Optional[np.ndarray]:
+    """✅ FIX-PERF1 — طوابع → مصفوفة int64 (ms) بنفس دلالات _to_ms بت-بت.
+
+    · DatetimeIndex/عمود datetime64 ⇒ asi8//10⁶ (ns→ms) — مطابق رياضياً
+      لـ int(v.timestamp()*1000) لطوابع Binance الصحيحة المليثانية.
+    · عمود رقمي ⇒ دلالات _to_ms الرقمية حرفياً: f<1e11 ⇒ int(f*1000) وإلا
+      int(f) (والقيم غير المنتهية تصبح 0 كما في مسار الاستثناء).
+    · أي حالة أخرى (نصوص/مختلط) ⇒ None فيُستخدم مسار الصفوف الأصلي.
+    """
+    try:
+        import pandas as pd  # مؤجل — الوحدة نواة بلا pandas عند الاستيراد
+
+        if isinstance(src, pd.DatetimeIndex):
+            return (src.asi8 // 10**6).astype(np.int64)
+        if hasattr(src, "dtype"):
+            s = str(src.dtype)
+            if s.startswith("datetime64"):
+                di = pd.DatetimeIndex(np.asarray(src))
+                return (di.asi8 // 10**6).astype(np.int64)
+            if np.issubdtype(src.dtype, np.number):
+                nums = np.asarray(src, dtype=float)
+                nums = np.where(np.isfinite(nums), nums, 0.0)
+                out = np.where(nums < 1e11, np.trunc(nums * 1000.0), np.trunc(nums))
+                return out.astype(np.int64)
+        return None
+    except Exception:
+        return None
+
+
 def _norm_candles_arrays(candles: Any) -> Tuple[np.ndarray, ...]:
     """(t_ms, open, high, low, close) كمصفوفات numpy — بلا تلفيق أي شمعة."""
     if candles is None:
@@ -251,6 +280,27 @@ def _norm_candles_arrays(candles: Any) -> Tuple[np.ndarray, ...]:
             raise ValueError(
                 "MTF-EMA: أعمدة الشموع غير مكتملة — مطلوب open/high/low/close"
             )
+        # ✅ FIX-PERF1 — مسار متجه سريع (قيم بت-بت مطابقة لمسار الصفوف):
+        # to_numeric/coerce + إسقاط غير المنتهية = NaN (دلالات _num) ·
+        # الطوابع عبر _times_ms_fast (دلالات _to_ms). أي فشل/غموض ⇒ السقوط
+        # للمسار الأصلي أدناه حرفياً. كان iterrows يستهلك دقائق و~500MB
+        # تشظٍّ لكل استدعاء على نوافذ 182 ألف شمعة.
+        try:
+            import pandas as _pd  # مؤجل — النواة بلا pandas عند الاستيراد
+
+            _o = _pd.to_numeric(candles[ocol], errors="coerce").to_numpy(dtype=float)
+            _h = _pd.to_numeric(candles[hcol], errors="coerce").to_numpy(dtype=float)
+            _l = _pd.to_numeric(candles[lcol], errors="coerce").to_numpy(dtype=float)
+            _c = _pd.to_numeric(candles[ccol], errors="coerce").to_numpy(dtype=float)
+            if len(_o) == len(_h) == len(_l) == len(_c) and len(_o) > 0:
+                for _arr in (_o, _h, _l, _c):
+                    _arr[~np.isfinite(_arr)] = np.nan
+                _t = _times_ms_fast(
+                    candles[tcol] if tcol is not None else candles.index)
+                if _t is not None and len(_t) == len(_o):
+                    return _t, _o, _h, _l, _c
+        except Exception:
+            pass  # الغموض ⇒ مسار الصفوف الأصلي أدناه بت-بت
         for idx, row in candles.iterrows():
             rows.append((
                 _to_ms(row[tcol] if tcol is not None else idx),

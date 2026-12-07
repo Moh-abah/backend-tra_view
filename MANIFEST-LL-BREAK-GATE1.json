@@ -1,0 +1,42 @@
+[
+ {
+  "path": "app/backtest/engine1.py",
+  "md5": "9b7d896cb46c9ddf6e9a0d969804a8bb",
+  "size": 300827
+ },
+ {
+  "path": "app/backtest/schemas.py",
+  "md5": "f89396aba4b3c544ca68eca587af3f7f",
+  "size": 70358
+ },
+ {
+  "path": "app/tasks/backtest_tasks.py",
+  "md5": "583331851f67d349fda445cf4bc3aa63",
+  "size": 28310
+ },
+ {
+  "path": "app/services/indicators/overlay_columns.py",
+  "md5": "0ef52797c99eb2c219e1daa582194ddc",
+  "size": 97761
+ },
+ {
+  "path": "app/services/indicators/overlays.py",
+  "md5": "22ab85e9d0d8d18fb9d7844b4808170e",
+  "size": 91876
+ },
+ {
+  "path": "app/services/indicators/overlays_zlf_e2e_trendy_quantum.py",
+  "md5": "fd5b747d3ef55446f22f0042d450747c",
+  "size": 68802
+ },
+ {
+  "path": "app/services/indicators/overlays_zlf_e2e_trendy_quantum_ema.py",
+  "md5": "464cd96116f6a0311066fed84d688612",
+  "size": 85092
+ },
+ {
+  "path": "app/services/indicators/overlays_zlf_e2e_trendy_quantum_ema_mom.py",
+  "md5": "ef7f7e91319cfc4f3071b60798f8120f",
+  "size": 25054
+ }
+]

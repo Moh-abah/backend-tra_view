@@ -1,0 +1,7 @@
+legacy R72 table created with 2 rows (no path columns)
+ensure_liquidity_path_columns() ran twice (idempotent)
+PASS migration — all 8 path columns present: ['clean_run_gain_pct', 'clean_run_price', 'max_dd_before_peak_pct', 'max_drawdown_pct', 'minutes_to_peak', 'path_type', 'peak_at_ms', 'trough_price']
+PASS backward-compat — legacy rows intact, path fields NULL
+PASS ORM roundtrip — new columns read/write · UNIQUE survived
+
+ALL MIGRATION TESTS PASSED

@@ -21,6 +21,21 @@ warnings.filterwarnings('ignore')
 
 logger = logging.getLogger(__name__)
 
+
+def _dbg_rss(tag: str) -> None:
+    """✅ تشخيص OOM — مجس RSS خفيف (stderr · بلا أي أثر على النتائج)."""
+    try:
+        import sys
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    print(f"[rss] {tag}: {int(line.split()[1]) // 1024}MB",
+                          file=sys.stderr, flush=True)
+                    return
+    except Exception:
+        pass
+
+
 # حدود قصوى للحفاظ على زمن تشغيل معقول (Runtime bounds)
 MAX_WALK_FORWARD_WINDOWS = 20
 MAX_MONTE_CARLO_SIMULATIONS = 500
@@ -427,6 +442,11 @@ class BacktestEngine:
             self._trf_drawings_by_symbol: Dict[str, Any] = {}
             self._gate_skipped_by_symbol: Dict[str, Any] = {}
             self._gate_stats_by_symbol: Dict[str, Any] = {}
+            # ✅ EXEC-1M — قناة سياق فريم التنفيذ الأدق (لكل رمز على حدة):
+            # إطار شموع التنفيذ (مثلاً 1m) + أحداث فتح بوابة LL بشموع خضراء
+            # متتالية + إحصاءات الإسقاط السببي — تقرأها _create_backtest_result
+            # في chart_data.exec_ltf.
+            self._exec1m_ctx_by_symbol: Dict[str, Any] = {}
 
             for symbol, data in all_data.items():
  
@@ -580,6 +600,494 @@ class BacktestEngine:
                     "سيُستخدم التقييد التاريخي", tf, symbol)
         return out
 
+    # ------------------------------------------------------------------
+    # ✅ EXEC-1M — فريم تنفيذ الشارت على الدقيقة (الجولة الكاملة):
+    #   · الشارت والدخول/الخروج/إدارة المخاطر على شموع فريم أدق حقيقية
+    #     (مثلاً 1m مع شارت 15m) — «الشارت فريم دقيقه».
+    #   · الفيبو والزقزاق وخط ll_high_break وبقية بوابات الهيكل تبقى
+    #     محسوبة على فريم الشارت (15m) كما هي بت-بت — «الفيبو والزقزاق
+    #     كما هي فريم 15» — وتُسقط سببياً على شموع التنفيذ (قيمة آخر شريط
+    #     15m مكتمل فقط — بلا أي استشراف).
+    #   · بوابة «تجاوز أدنى قمة (LL)» (zone_mode=ll_high_break) تُفتح على
+    #     فريم التنفيذ بإغلاق green_confirm_candles شمعة خضراء متتالية
+    #     فوق الخط (طلب الجولة: شمعتان خضراء دقيقه 1m) — وتُعاد تركيبة
+    #     أعمدة دخول s1/s2/s3 على شموع التنفيذ بهذه البوابة («s1,s2,s3
+    #     بدخول دقيقه»).
+    #   · دخول s1/s2/s3 يُقيَّم وينفَّذ على شموع التنفيذ (next-open بمقاس
+    #     فريم التنفيذ — دخول خلال دقيقة من تحقق الشروط بدل ربع ساعة).
+    # غياب execution_timeframe ⇒ إطار التنفيذ لا يُبنى أصلاً والحلقة
+    # الرئيسية تبقى على شموع فريم الشارت بت-بت (صفر فرق على أي تكوين قائم).
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _requested_execution_timeframe(config: "BacktestConfig") -> Optional[str]:
+        """فريم التنفيذ المطلوب (مُطبَّع) — None عند الغياب/التعطيل."""
+        raw = getattr(config, "execution_timeframe", None)
+        if raw is None:
+            return None
+        raw_s = str(raw).strip()
+        if not raw_s or raw_s.lower() in ("none", "off", "false", "0", "same", "chart"):
+            return None
+        try:
+            from app.services.indicators.overlays_mtf_ema import _parse_resolution
+            chart_step = _parse_resolution(str(config.timeframe)).get("step_ms")
+            info = _parse_resolution(raw_s)
+            exec_step = info.get("step_ms")
+            label = info.get("label") or raw_s
+        except Exception:  # noqa: BLE001 — تحليل عرَضي
+            return None
+        if chart_step is None or exec_step is None or exec_step >= chart_step:
+            return None
+        return label
+
+    @staticmethod
+    def _requested_lmr_htf_contexts(config: "BacktestConfig") -> Dict[str, int]:
+        """✅ LMR-GATES1 — فريمات الإحماء الحقيقية المطلوبة لمؤشر lmr_gates.
+
+        يمسح params مؤشرات الاستراتيجية بحثاً عن lmr_gates (ومرادفاته)
+        فيرجع {label: warmup_days} حيث label = التسمية القانونية من
+        _parse_resolution لكل فريم مطلوب (الماكد العلوي 3D · الماكد السفلي
+        1D · RSI 1D) — دلو واحد لكل فريم فريد (بلا تكرار). غياب المؤشر ⇒
+        {} (لا جلب ولا سياق — السلوك التاريخي بت-بت).
+        """
+        wanted: Dict[str, int] = {}
+        try:
+            indicators = (config.strategy_config or {}).get("indicators") or []
+        except Exception:
+            indicators = []
+        for ind_cfg in indicators:
+            try:
+                name = str((ind_cfg or {}).get("name") or "").strip().lower()
+            except Exception:
+                continue
+            if name not in ("lmr_gates", "lmr", "macd_rsi_live",
+                            "live_macd_rsi_gate"):
+                continue
+            params = (ind_cfg or {}).get("params") or {}
+            try:
+                warm = int(params.get("warmup_days", 180) or 180)
+            except (TypeError, ValueError):
+                warm = 180
+            for key in ("macd_upper_timeframe", "macd_lower_timeframe",
+                        "rsi_timeframe"):
+                raw = params.get(key)
+                if raw is None:
+                    continue
+                try:
+                    from app.services.indicators.overlays_mtf_ema import (
+                        _parse_resolution,
+                    )
+                    info = _parse_resolution(str(raw))
+                except Exception:
+                    continue
+                if info.get("kind") != "fixed" or not info.get("step_ms"):
+                    continue
+                label = str(info.get("label"))
+                if label not in wanted:
+                    wanted[label] = max(0, warm)
+        return wanted
+
+    async def _fetch_lmr_htf_candles(
+        self, symbol: str, config: "BacktestConfig",
+        contexts: Dict[str, int],
+    ) -> Dict[str, Any]:
+        """✅ LMR-GATES1 — جلب شموع فريمات الإحماء الحقيقية (1D/3D...).
+
+        نفس مصدر بيانات الباك-تست (get_historicallastvirsion بنفس نافذة
+        النهاية) لكن بداية ممتدة إلى الخلف بمقدار warmup_days لكل فريم —
+        إحماء MACD(12/26/4) اليومي و MACD(5/11/4) الثلاثي و RSI(10) بقيم
+        حقيقية متقاربة تماماً كما يراها TradingView بالتاريخ الكامل (بلا
+        تلفيق). فشل جلب فريم ⇒ يُتخطى (المحرك يسقط إلى تجميع شموع القاعدة
+        داخل النافذة — فشل-إغلاق حتى الجاهزية).
+        """
+        out: Dict[str, Any] = {}
+        from app.services.indicators.overlays_mtf_ema import _to_ms
+        for label, warm_days in contexts.items():
+            try:
+                start = config.start_date
+                if start is None:
+                    continue
+                from datetime import timedelta as _td
+                fetch_start = start - _td(days=int(warm_days))
+                # ✅ FIX-LMR-WARMUP-TF — التسمية القانونية (1D/3D/1W من
+                # _parse_resolution) لا يقبلها مزوّد البيانات (يتطلب صيغة
+                # Binance الأصلية الصغيرة: 1d/3d/1w) — أي تمريرها كما هي
+                # يفشل الجلب بصمت ويسقط الإحماء الحقيقي كله إلى تجميع شموع
+                # القاعدة داخل النافذة (فشل-إغلاق أول ~26 يوماً + قيم غير
+                # مطابقة لـ TV). نحوّل حرف الوحدة الكبير إلى صغير فقط
+                # ('1D'→'1d' · '3D'→'3d' · '2W'→'2w') — '1M' (شهر تقويمي)
+                # و'45m' وغيرهما لا يُمسّان (آمن بت-بت لكل الفريمات الأخرى).
+                _tf_provider = str(label)
+                if _tf_provider and _tf_provider[-1] in ("D", "W"):
+                    _tf_provider = _tf_provider[:-1] + _tf_provider[-1].lower()
+                htf_df = await self.data_service.get_historicallastvirsion(
+                    symbol=symbol,
+                    timeframe=_tf_provider,
+                    market=config.market,
+                    start_date=fetch_start,
+                    end_date=config.end_date,
+                    use_cache=True,
+                    tz_offset_minutes=int(getattr(config, "tz_offset_minutes", 0) or 0),
+                )
+                if htf_df is None or getattr(htf_df, "empty", True):
+                    logger.warning(
+                        "LMR-GATES: لا بيانات إحماء لفريم %s (%s) — التجميع من "
+                        "شموع القاعدة داخل النافذة (فشل-إغلاق حتى الجاهزية)",
+                        label, symbol)
+                    continue
+                candles = []
+                has_ts_col = "timestamp" in getattr(htf_df, "columns", [])
+                for idx, row in htf_df.iterrows():
+                    try:
+                        candles.append({
+                            "time": _to_ms(row["timestamp"] if has_ts_col else idx),
+                            "open": float(row["open"]),
+                            "high": float(row["high"]),
+                            "low": float(row["low"]),
+                            "close": float(row["close"]),
+                            "volume": float(row.get("volume") or 0),
+                        })
+                    except Exception:
+                        continue
+                if not candles:
+                    logger.warning(
+                        "LMR-GATES: تحويل فريم الإحماء %s (%s) أعطى صفر شمعة",
+                        label, symbol)
+                    continue
+                out[label] = candles
+                logger.info(
+                    "LMR-GATES: %s — %d شمعة إحماء حقيقية لفريم %s (نافذة "
+                    "ممتدة %d يوماً للخلف)", symbol, len(candles), label,
+                    warm_days)
+            except Exception as exc:  # noqa: BLE001 — فريم فاشل لا يكسر الجولة
+                logger.warning(
+                    "LMR-GATES: فشل جلب إحماء فريم %s (%s): %s", label, symbol,
+                    exc)
+                continue
+        return out
+
+    async def _build_execution_ltf_frame(
+        self,
+        symbol: str,
+        config: "BacktestConfig",
+        data15: pd.DataFrame,
+        full15: Optional[pd.DataFrame],
+        exec_label: str,
+    ) -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
+        """بناء إطار شموع التنفيذ الأدق + الإسقاط السببي لأعمدة فريم الشارت.
+
+        يرجع (إطار التنفيذ أو None عند الفشل/الغياب، سياق EXEC-1M).
+        الإطار: شموع OHLCV حقيقية لفريم التنفيذ (نفس طبقة بيانات الباك-تست)
+        + كل أعمدة مؤشرات فريم الشارت مسقطة سببياً: شمعة التنفيذ t تقرأ قيم
+        آخر شريط من فريم الشارت أُغلق عند/قبل إغلاقها (بلا استشراف) +
+        أعمدة بوابة LL على فريم التنفيذ (إغلاق شموع خضراء متتالية فوق الخط)
+        + أعمدة الدخول s1/s2/s3 معاد تركيبها بالبوابة الجديدة.
+        """
+        from app.services.indicators.overlays_mtf_ema import _parse_resolution
+
+        try:
+            chart_step = int(_parse_resolution(str(config.timeframe)).get("step_ms") or 0)
+            exec_step = int(_parse_resolution(str(exec_label)).get("step_ms") or 0)
+        except Exception:  # noqa: BLE001 — عقد محفوظ مسبقاً؛ دفاع نهائي
+            chart_step, exec_step = 0, 0
+        if chart_step <= 0 or exec_step <= 0 or exec_step >= chart_step:
+            logger.warning(
+                "EXEC-1M: فريم التنفيذ %s غير أدق من فريم الشارت %s (%s) — "
+                "يُتجاهل فريم التنفيذ (سلوك فريم الشارت التاريخي)",
+                exec_label, config.timeframe, symbol)
+            return None, {}
+
+        # 1) جلب شموع فريم التنفيذ الحقيقية (نفس مصدر بيانات الباك-تست)
+        ltf_map = await self._fetch_zone_exit_ltf_candles(symbol, config, [exec_label])
+        candles = (ltf_map or {}).get(exec_label) or []
+        if not candles:
+            logger.warning(
+                "EXEC-1M: لا شموع %s متاحة (%s) — يُتجاهل فريم التنفيذ "
+                "(سلوك فريم الشارت التاريخي)", exec_label, symbol)
+            return None, {}
+
+        # 2) إطار شموع التنفيذ داخل نافذة شموع فريم الشارت نفسها
+        t_start = data15.index[0]
+        t_end_exclusive = data15.index[-1] + pd.Timedelta(milliseconds=chart_step)
+        rows = []
+        idx_times = []
+        for c in candles:
+            try:
+                ts = pd.Timestamp(int(c.get("time")), unit="ms", tz="UTC")
+            except (TypeError, ValueError):
+                continue
+            if ts < t_start or ts >= t_end_exclusive:
+                continue
+            rows.append((
+                float(c.get("open") or 0.0),
+                float(c.get("high") or 0.0),
+                float(c.get("low") or 0.0),
+                float(c.get("close") or 0.0),
+                float(c.get("volume") or 0.0),
+            ))
+            idx_times.append(ts)
+        if len(rows) < 2:
+            logger.warning(
+                "EXEC-1M: تحويل %s (%s) أعطى صفر/شمعتين فقط — يُتجاهل فريم "
+                "التنفيذ", exec_label, symbol)
+            return None, {}
+        exec_df = pd.DataFrame(
+            rows, index=pd.DatetimeIndex(idx_times, name="time"),
+            columns=["open", "high", "low", "close", "volume"])
+        # تفريد الطوابع (البقعة الدفاعية ضد أي تكرار من المزود)
+        exec_df = exec_df[~exec_df.index.duplicated(keep="first")]
+
+        n_exec = len(exec_df)
+        open_x = exec_df["open"].to_numpy(dtype=np.float64)
+        close_x = exec_df["close"].to_numpy(dtype=np.float64)
+
+        # 3) الإسقاط السببي: آخر شريط فريم الشارت مكتمل عند إغلاق شمعة التنفيذ
+        n15 = len(data15)
+        # (فهرس tz-aware: to_numpy(dtype=datetime64[ns]) يرجع ns UTC — بلا object)
+        closes15_ns = (
+            data15.index.to_numpy(dtype="datetime64[ns]") + np.timedelta64(chart_step, "ms")
+        ).astype("int64")
+        # إغلاق شمعة التنفيذ = افتتاحها + خطوة فريم التنفيذ (الفجوات الطبيعية
+        # لا تكسر السببية — الشمعة تُغلق عند نهايتها الفعلية)
+        close_exec_ns = (
+            exec_df.index.to_numpy(dtype="datetime64[ns]") + np.timedelta64(exec_step, "ms")
+        ).astype("int64")
+        parent_idx = np.searchsorted(closes15_ns, close_exec_ns, side="right") - 1
+        p_clip = np.clip(parent_idx, 0, n15 - 1)
+        p_valid = parent_idx >= 0
+
+        # 4) إسقاط كل أعمدة مؤشرات فريم الشارت على شموع التنفيذ
+        src15 = full15 if (full15 is not None and len(full15) == n15) else data15
+        mapped = {}
+        for col in src15.columns:
+            if col in ("open", "high", "low", "close", "volume"):
+                continue
+            try:
+                s15 = src15[col]
+                if pd.api.types.is_bool_dtype(s15.dtype):
+                    arr15 = s15.to_numpy(dtype=np.float64)
+                    vals = arr15[p_clip]
+                    vals[~p_valid] = np.nan
+                elif pd.api.types.is_numeric_dtype(s15.dtype):
+                    arr15 = pd.to_numeric(s15, errors="coerce").to_numpy(dtype=np.float64)
+                    vals = arr15[p_clip]
+                    vals[~p_valid] = np.nan
+                else:
+                    obj = s15.to_numpy(dtype=object)
+                    vals = obj[p_clip]
+                    if (~p_valid).any():
+                        vals = np.array(
+                            [v if ok else None for v, ok in zip(vals, p_valid)],
+                            dtype=object)
+                mapped[col] = vals
+            except Exception:  # noqa: BLE001 — عمود شاذ لا يكسر الإطار أبداً
+                continue
+        if mapped:
+            exec_df = exec_df.assign(**mapped)
+
+        # 5) سياق EXEC-1M + آلة بوابة LL على شموع التنفيذ (شمعات خضراء متتالية)
+        green_confirm = int(getattr(config, "green_confirm_candles", 2) or 2)
+        green_confirm = max(1, min(green_confirm, 20))
+        ll_mode = False
+        try:
+            for _ind_cfg in ((config.strategy_config or {}).get("indicators") or []):
+                if isinstance(_ind_cfg, dict) and "quantum" in str(_ind_cfg.get("name") or ""):
+                    _zm = str((_ind_cfg.get("params") or {}).get("zone_mode") or "").strip().lower()
+                    if _zm in ("ll_high_break", "ll_break", "ll", "lowest_high_break", "ll_peak_break"):
+                        ll_mode = True
+                    break
+        except Exception:  # noqa: BLE001
+            ll_mode = False
+
+        ctx: Dict[str, Any] = {
+            "enabled": True,
+            "spec": "EXEC-1M",
+            "timeframe": exec_label,
+            "chart_timeframe": str(config.timeframe),
+            "green_confirm_candles": green_confirm,
+            "ll_mode": ll_mode,
+            "candles_exec": int(n_exec),
+            "candles_chart": int(n15),
+            "causality": (
+                "شمعة التنفيذ تقرأ قيم آخر شريط فريم الشارت المكتمل عند/قبل "
+                "إغلاقها — بلا أي استشراف"
+            ),
+            "ll_gate_1m": {
+                "enabled": bool(ll_mode),
+                "green_confirm_candles": green_confirm,
+                "rule_ar": (
+                    "بوابة تجاوز أدنى قمة (LL) تُفتح على فريم التنفيذ بإغلاق "
+                    f"{green_confirm} شمعة خضراء متتالية فوق الخط (close >= level)"
+                ),
+                "breakouts": [],
+                "counts": {"breakouts": 0},
+            },
+            "entry_columns_overridden": bool(ll_mode),
+        }
+
+        if ll_mode:
+            def _col15(name: str) -> Optional[np.ndarray]:
+                v = mapped.get(name)
+                if v is None:
+                    return None
+                try:
+                    return np.asarray(v, dtype=np.float64)
+                except Exception:  # noqa: BLE001
+                    return None
+
+            ll_level = _col15("ind_zzfetqe_ll_gate_level")
+            ll_on15 = _col15("ind_zzfetqe_ll_gate_on")
+            ll_armed = _col15("ind_zzfetqe_ll_gate_armed")
+            stack_ok = _col15("ind_zzfetqe_ema_stack_ok")
+
+            ll_on_1m = np.zeros(n_exec, dtype=np.float64)
+            ll_break_1m = np.zeros(n_exec, dtype=np.float64)
+            breakouts: List[Dict[str, Any]] = []
+            gate_open = False
+            streak = 0
+            level_now = float("nan")
+            prev_p = -2
+            ts_exec = exec_df.index
+
+            for j in range(n_exec):
+                p = int(parent_idx[j])
+                if p >= 0 and p != prev_p:
+                    # أحداث شريط فريم الشارت p صارت مرئية عند إغلاقه (= أول
+                    # شمعة تنفيذ والدورها p): تسليح خط جديد (LL+LH أو إحلال
+                    # بقاع أدنى) ⇒ البوابة تُغلق ويتجدد الخط.
+                    if ll_armed is not None and float(ll_armed[j] or 0.0) > 0.5:
+                        gate_open = False
+                        streak = 0
+                    if ll_on15 is not None and float(ll_on15[j] or 0.0) > 0.5:
+                        lev_v = ll_level[j] if ll_level is not None else None
+                        if lev_v is None or (isinstance(lev_v, float) and np.isnan(lev_v)):
+                            # بداية التاريخ بلا خط مقاومة — بوابة مفتوحة (نفس
+                            # دلالات آلة 15m عند both_up قبل أول موجة هابطة)
+                            gate_open = True
+                            streak = 0
+                    lev_v = ll_level[j] if ll_level is not None else None
+                    level_now = float(lev_v) if (lev_v is not None and not (isinstance(lev_v, float) and np.isnan(lev_v))) else float("nan")
+                    prev_p = p
+                if (not gate_open) and (not np.isnan(level_now)):
+                    cj = float(close_x[j])
+                    oj = float(open_x[j])
+                    if cj > oj and cj >= level_now:
+                        streak += 1
+                        if streak >= green_confirm:
+                            gate_open = True
+                            streak = 0
+                            ll_break_1m[j] = 1.0
+                            first_j = j - green_confirm + 1
+                            breakouts.append({
+                                "bar": int(j),
+                                "time": int(ts_exec[j].timestamp() * 1000),
+                                "close": float(cj),
+                                "gate_level": float(level_now),
+                                "green_candles": [
+                                    {
+                                        "bar": int(k),
+                                        "time": int(ts_exec[k].timestamp() * 1000),
+                                        "open": float(open_x[k]),
+                                        "close": float(close_x[k]),
+                                    }
+                                    for k in range(max(0, first_j), j + 1)
+                                ],
+                                "label_ar": (
+                                    "فتح بوابة LL على فريم التنفيذ — إغلاق "
+                                    f"{green_confirm} شمعة خضراء متتالية فوق الخط"
+                                ),
+                            })
+                    else:
+                        streak = 0
+                ll_on_1m[j] = 1.0 if gate_open else 0.0
+
+            ctx["ll_gate_1m"]["breakouts"] = breakouts
+            ctx["ll_gate_1m"]["counts"] = {"breakouts": len(breakouts)}
+
+            # 6) أعمدة البوابة/المنطقة على فريم التنفيذ + نسخ شفافة لقيم 15m
+            for _pref in ("ind_zzfetqe_", "ind_zzfetq_"):
+                _zone = f"{_pref}zone_on"
+                _zenter = f"{_pref}zone_enter"
+                _llon = f"{_pref}ll_gate_on"
+                _llbrk = f"{_pref}ll_gate_break"
+                if _zone in exec_df.columns:
+                    exec_df[f"{_zone}_m15"] = exec_df[_zone]
+                    exec_df[_zone] = ll_on_1m
+                if _zenter in exec_df.columns:
+                    exec_df[_zenter] = ll_break_1m
+                if _llon in exec_df.columns:
+                    exec_df[f"{_llon}_m15"] = exec_df[_llon]
+                    exec_df[_llon] = ll_on_1m
+                if _llbrk in exec_df.columns:
+                    exec_df[_llbrk] = ll_break_1m
+
+            # 7) إعادة تركيب أعمدة الدخول s1/s2/s3 على فريم التنفيذ بالبوابة
+            #    الجديدة: نمط الدخول الترندي (نهائي/ممنوع منطقة/ممنوع رصة EMA
+            #    من آخر شريط 15m مكتمل) ∧ بوابة LL المفتوحة (شموع خضراء فوق
+            #    الخط) ∧ رصة EMA — أي أن الحدث الترندي يبقى من فريم الشارت
+            #    والبوابة تُفتح/تُغلق على فريم التنفيذ («s1,s2,s3 بدخول دقيقه»).
+            ema_cells = set()
+            try:
+                for _ind_cfg in ((config.strategy_config or {}).get("indicators") or []):
+                    if isinstance(_ind_cfg, dict) and "quantum_ema" in str(_ind_cfg.get("name") or ""):
+                        _eg = (_ind_cfg.get("params") or {}).get("ema_gate")
+                        if isinstance(_eg, list):
+                            ema_cells = {str(x).strip().lower() for x in _eg}
+                        break
+            except Exception:  # noqa: BLE001
+                ema_cells = set()
+
+            if stack_ok is None:
+                stack_ok = np.ones(n_exec, dtype=np.float64)
+            stack_ok_v = np.where(np.isnan(stack_ok), 1.0, stack_ok)
+
+            for _pref in ("ind_zzfetqe_", "ind_zzfetq_"):
+                _has_any = any(f"{_pref}entry_s{n}" in exec_df.columns for n in (1, 2, 3))
+                if not _has_any:
+                    continue
+                entry_any = np.zeros(n_exec, dtype=np.float64)
+                for n in (1, 2, 3):
+                    _ecol = f"{_pref}entry_s{n}"
+                    if _ecol not in exec_df.columns:
+                        continue
+                    _final = np.nan_to_num(
+                        pd.to_numeric(exec_df[_ecol], errors="coerce")
+                        .to_numpy(dtype=np.float64), nan=0.0)
+                    _zb = _zbc = _eb = np.zeros(n_exec)
+                    _zbcol = f"{_pref}entry_zblocked_s{n}"
+                    if _zbcol in exec_df.columns:
+                        _zb = np.nan_to_num(
+                            pd.to_numeric(exec_df[_zbcol], errors="coerce")
+                            .to_numpy(dtype=np.float64), nan=0.0)
+                    _ebcol = f"{_pref}entry_eblocked_s{n}"
+                    if _ebcol in exec_df.columns:
+                        _eb = np.nan_to_num(
+                            pd.to_numeric(exec_df[_ebcol], errors="coerce")
+                            .to_numpy(dtype=np.float64), nan=0.0)
+                    # الحدث الترندي (قبل بوابة المنطقة) من آخر شريط 15m مكتمل
+                    _trendy = ((_final > 0.5) | (_zb > 0.5) | (_eb > 0.5)).astype(np.float64)
+                    _ema_ok = np.ones(n_exec, dtype=np.float64)
+                    if f"s{n}" in ema_cells:
+                        _ema_ok = (stack_ok_v > 0.5).astype(np.float64)
+                    _entry_1m = ((_trendy > 0.5) & (_ema_ok > 0.5) & (ll_on_1m > 0.5)).astype(np.float64)
+                    exec_df[f"{_ecol}_m15"] = exec_df[_ecol]
+                    exec_df[_ecol] = _entry_1m
+                    entry_any = np.maximum(entry_any, _entry_1m)
+                _acol = f"{_pref}entry"
+                if _acol in exec_df.columns:
+                    exec_df[f"{_acol}_m15"] = exec_df[_acol]
+                    exec_df[_acol] = entry_any
+
+        # خرائط الأبوة دائماً في السياق (تخدم إسقاط أحداث SPLIT-ZZ1 على
+        # شموع التنفيذ وغير ذلك — حتى في غير وضع LL)
+        ctx["parent_idx"] = parent_idx
+        logger.info(
+            "EXEC-1M: %s — %d شمعة تنفيذ %s مبنية ومسقطة سببياً على %d شريط "
+            "%s (بوابة LL %s — %d اختراق بشموع خضراء)",
+            symbol, n_exec, exec_label, n15, config.timeframe,
+            "مفعلة" if ll_mode else "غير مفعلة (zone_mode ليس ll_high_break)",
+            len(ctx["ll_gate_1m"]["breakouts"]))
+        return exec_df, ctx
+
     async def _compute_structure_split_events(
         self,
         symbol: str,
@@ -714,21 +1222,34 @@ class BacktestEngine:
         يُمسح في finally (لا تسريب حالة بين المهام/الرموز أبداً).
         """
         resolutions = self._requested_ltf_exit_resolutions(config)
-        if not resolutions:
+        # ✅ LMR-GATES1 — فريمات إحماء حقيقية (1D/3D...) لمؤشر lmr_gates
+        # إن وُجد في تكوين الاستراتيجية (غيابه ⇒ {} — بلا أي جلب).
+        lmr_contexts = self._requested_lmr_htf_contexts(config)
+        if not resolutions and not lmr_contexts:
             return await strategy_engine._prepare_indicators(data)
-        ltf_map = await self._fetch_zone_exit_ltf_candles(symbol, config, resolutions)
-        if not ltf_map:
+        ltf_map = await self._fetch_zone_exit_ltf_candles(symbol, config, resolutions) \
+            if resolutions else {}
+        lmr_map = await self._fetch_lmr_htf_candles(symbol, config, lmr_contexts) \
+            if lmr_contexts else {}
+        if not ltf_map and not lmr_map:
             return await strategy_engine._prepare_indicators(data)
         from app.services.indicators.overlays_zone_exit_mtf import (
             clear_zone_exit_ltf_context,
             set_zone_exit_ltf_context,
         )
+        from app.services.indicators.overlays_lmr_gates import (
+            clear_lmr_htf_context as _clear_lmr_ctx,
+            set_lmr_htf_context as _set_lmr_ctx,
+        )
         for label, candles in ltf_map.items():
             set_zone_exit_ltf_context(candles, label)
+        for label, candles in lmr_map.items():
+            _set_lmr_ctx(candles, label)
         try:
             return await strategy_engine._prepare_indicators(data)
         finally:
             clear_zone_exit_ltf_context()
+            _clear_lmr_ctx()
 
     async def _simulate_with_strategy(
         self,
@@ -833,6 +1354,44 @@ class BacktestEngine:
                     ).get("trend_fractal") or None
                 except Exception:
                     pass
+                # ✅ LL-BREAK-GATE1 — التقاط قسم رسم بوابة «تجاوز أدنى قمة (LL)» لهذا الرمز
+                try:
+                    _ll_map = getattr(self, "_ll_gate_drawings_by_symbol", None)
+                    if not isinstance(_ll_map, dict):
+                        _ll_map = {}
+                        self._ll_gate_drawings_by_symbol = _ll_map
+                    _ll_map[symbol] = (
+                        getattr(strategy_engine, "indicator_sections", None) or {}
+                    ).get("ll_break_gate") or None
+                except Exception:
+                    pass
+                # ✅ MTF-STRUCT1 — التقاط إحداثيات الزقزاق + الفيبو (15m/1m) للرسم على شارت الباك-تست
+                try:
+                    _st_map = getattr(self, "_structure_drawings_by_symbol", None)
+                    if not isinstance(_st_map, dict):
+                        _st_map = {}
+                        self._structure_drawings_by_symbol = _st_map
+                    _st_map[symbol] = (
+                        getattr(strategy_engine, "indicator_sections", None) or {}
+                    ).get("structure_drawings") or None
+                except Exception:
+                    pass
+                # ✅ LMR-GATES1 — التقاط قسم بوابة MACD الحية + RSI الحية
+                # (صدى المعاملات + الإسقاط live + أحداث العبور الصعودي +
+                # فترات فتح البوابة + مصدر الإحماء) من indicator_sections
+                # لمحرك الاستراتيجية — يصل إلى نتيجة الباك-تست في
+                # chart_data.lmr_gates كي يرسمه/يقرأه الفرونت. غياب lmr_gates
+                # في الاستراتيجية ⇒ None (بت-بت مع السابق).
+                try:
+                    _lmr_map = getattr(self, "_lmr_drawings_by_symbol", None)
+                    if not isinstance(_lmr_map, dict):
+                        _lmr_map = {}
+                        self._lmr_drawings_by_symbol = _lmr_map
+                    _lmr_map[symbol] = (
+                        getattr(strategy_engine, "indicator_sections", None) or {}
+                    ).get("lmr_gates") or None
+                except Exception:
+                    pass
 
             render_data = {}
             volume_bars_dict = {}
@@ -848,6 +1407,69 @@ class BacktestEngine:
                 '{"type": "and" | "or", "conditions": [...]} وأسماء المؤشرات '
                 "(استخدم POST /api/v1/strategies1/validate للتحقق المسبق)"
             ) from e
+
+        # ==============================================================
+        # ✅ EXEC-1M — فريم تنفيذ الشارت على الدقيقة (عقد اختياري):
+        # execution_timeframe (مثلاً "1m" مع شارت 15m) ⇒ نُبني إطار شموع
+        # التنفيذ الحقيقية مع إسقاط سببي لكل أعمدة فريم الشارت (الفيبو
+        # والزقزاق وخط ll_high_break تبقى محسوبة على 15m كما هي)، وبوابة
+        # LL تُفتح على شموع التنفيذ بإغلاق شمعتين خضراء متتاليتين فوق
+        # الخط، وأعمدة دخول s1/s2/s3 تُعاد تركيبتها بهذه البوابة — ثم
+        # تصبح حلقة المحاكاة الرئيسية كلها (تقييم القواعد + التنفيذ +
+        # إدارة المخاطر + الرسومات) على شموع فريم التنفيذ («الشارت فريم
+        # دقيقه»). غياب الحقل ⇒ هذه الكتلة لا تعمل أصلاً والحلقة تبقى
+        # على شموع فريم الشارت بت-بت (صفر فرق على أي تكوين قائم).
+        # فشل جلب شموع فريم التنفيذ ⇒ سقوط دفاعي كامل إلى سلوك فريم
+        # الشارت التاريخي (تشغيل صحيح دائماً — لا كسر أبداً).
+        # ==============================================================
+        _data15 = data
+        _exec1m_on = False
+        _exec1m_label: Optional[str] = None
+        _exec1m_ctx: Dict[str, Any] = {}
+        try:
+            _exec1m_label = self._requested_execution_timeframe(config)
+        except Exception:  # noqa: BLE001 — عقد مُتحقق مسبقاً في السكيما
+            _exec1m_label = None
+        if _exec1m_label is not None:
+            try:
+                data_exec, _exec1m_ctx = await self._build_execution_ltf_frame(
+                    symbol, config, _data15, full_calculated_data, _exec1m_label)
+            except Exception:  # noqa: BLE001 — سقوط دفاعي (لا كسر للجولة)
+                logger.exception(
+                    "EXEC-1M: فشل بناء إطار التنفيذ (%s) — سقوط دفاعي إلى "
+                    "سلوك فريم الشارت التاريخي", symbol)
+                data_exec = None
+            if data_exec is not None and len(data_exec) >= 50:
+                _exec1m_on = True
+                data = data_exec
+                full_calculated_data = data_exec
+                strategy_engine.full_data = data_exec
+                # إعادة اشتقاق مصفوفات الحلقة على شموع فريم التنفيذ
+                open_prices = data['open'].values.astype(np.float64)
+                high_prices = data['high'].values.astype(np.float64)
+                low_prices = data['low'].values.astype(np.float64)
+                close_prices = data['close'].values.astype(np.float64)
+                volume_vals = data['volume'].values.astype(np.float64)
+                timestamps_sec = [int(ts.timestamp()) for ts in data.index]
+                visual_step = 1
+                if len(data) > _VISUAL_CAP:
+                    visual_step = int(np.ceil(len(data) / _VISUAL_CAP))
+                try:
+                    _x1_map = getattr(self, "_exec1m_ctx_by_symbol", None)
+                    if not isinstance(_x1_map, dict):
+                        _x1_map = {}
+                        self._exec1m_ctx_by_symbol = _x1_map
+                    _x1_map[symbol] = _exec1m_ctx
+                except Exception:  # noqa: BLE001
+                    pass
+                logger.info(
+                    "EXEC-1M: %s — حلقة المحاكاة الآن على %d شمعة %s "
+                    "(الاستراتيجية 15m مسقطة سببياً)",
+                    symbol, len(data), _exec1m_label)
+            else:
+                logger.warning(
+                    "EXEC-1M: إطار التنفيذ غير متاح (%s) — السلوك التاريخي "
+                    "على شموع فريم الشارت يسود", symbol)
 
 
 
@@ -897,13 +1519,24 @@ class BacktestEngine:
                     if not _col:
                         continue
                     _req = str(_g.get("require", "price_above")).strip().lower()
-                    if _req not in ("price_above", "price_below"):
+                    if _req not in ("price_above", "price_below",
+                                    # ✅ LMR-GATES1 — بوابات قيمية: قيمة العمود
+                                    # نفسها فوق/تحت عتبة (مثل ind_lmr_gate > 0.5 —
+                                    # بوابة MACD/RSI الحية قبل أي شراء).
+                                    "value_above", "value_below"):
                         continue
+                    _thr = 0.5
+                    if _req in ("value_above", "value_below"):
+                        try:
+                            _thr = float(_g.get("value", _g.get("threshold", 0.5)))
+                        except (TypeError, ValueError):
+                            _thr = 0.5
                     _exec_gates.append({
                         "name": str(_g.get("name") or f"gate:{_col}"),
                         "side": str(_g.get("side", "both")).strip().lower(),
                         "column": _col,
                         "require": _req,
+                        "value": float(_thr),
                     })
         except Exception:
             _exec_gates = []
@@ -931,18 +1564,35 @@ class BacktestEngine:
 
             def _entry_gate_check(
                 side: str, fill_px: float, bar_i: int,
+                fill_at_close: bool = False,
             ) -> Optional[Dict[str, Any]]:
-                """تقييم بوابات التنفيذ عند شمعة الدخول — None = مسموح، وإلا وصف الرفض."""
+                """تقييم بوابات التنفيذ عند شمعة الدخول — None = مسموح، وإلا وصف الرفض.
+
+                ✅ LMR-GATES1 — بوابات قيمية (value_above/value_below): قيمة
+                العمود نفسها فوق/تحت العتبة (بوابات «قيمة جاهزة» مثل
+                ind_lmr_gate — لا تعتمد على سعر التنفيذ). فهرس القراءة سببي
+                بدقة لحظة التعبئة:
+                  · تعبئة عند افتتاح شمعة الدخول (next_open): آخر قيمة معروفة
+                    للبوت الحي = قيمة عمود شمعة الإغلاق السابقة (bar_i − 1).
+                  · تعبئة عند إغلاق الشمعة نفسها (signal_close/الاختيار
+                    الأخضر): القيمة المعروفة لحظتها = عمود الشمعة نفسها
+                    (bar_i) — وهي قيمة حية تتضمن إغلاقها للتو.
+                بوابات السعر (price_above/price_below) تظل تقرأ bar_i نفسه
+                بت-بت مع السلوك التاريخي (لا أي تغيير عليها).
+                """
                 for _g in _exec_gates:
                     _side = _g["side"]
                     if _side == "long" and side != "LONG":
                         continue
                     if _side == "short" and side != "SHORT":
                         continue
+                    _is_value_gate = _g["require"] in ("value_above", "value_below")
+                    _read_i = (bar_i if fill_at_close else max(0, bar_i - 1)) \
+                        if _is_value_gate else bar_i
                     _arr = _gate_cols_arrays.get(_g["column"])
                     _line_v = None
-                    if _arr is not None and 0 <= bar_i < len(_arr):
-                        _lv = float(_arr[bar_i])
+                    if _arr is not None and 0 <= _read_i < len(_arr):
+                        _lv = float(_arr[_read_i])
                         if not (np.isnan(_lv) or np.isinf(_lv)):
                             _line_v = _lv
                     if _line_v is None:
@@ -952,10 +1602,36 @@ class BacktestEngine:
                             "line_value": None,
                             "fill_price": float(fill_px),
                             "reason": (
+                                "بوابة التنفيذ: قيمة العمود غير متاحة عند لحظة "
+                                "التعبئة — الدخول مرفوض تحفظاً (لا دخول بلا قيمة "
+                                "قابلة للتحقق)"
+                                if _is_value_gate else
                                 "B9-T100-GATE1: قيمة الخط غير متاحة عند شمعة الدخول "
                                 "— الدخول مرفوض تحفظاً (لا دخول بلا خط قابل للتحقق)"
                             ),
                         }
+                    if _is_value_gate:
+                        _thr = float(_g.get("value", 0.5))
+                        _ok = (
+                            (_line_v > _thr)
+                            if _g["require"] == "value_above"
+                            else (_line_v < _thr)
+                        )
+                        if not _ok:
+                            return {
+                                "gate": _g["name"],
+                                "column": _g["column"],
+                                "line_value": float(_line_v),
+                                "threshold": float(_thr),
+                                "fill_price": float(fill_px),
+                                "reason": (
+                                    "بوابة قيمية عند التنفيذ: قيمة العمود "
+                                    f"{_g['column']} = {_line_v:.6g} ليست "
+                                    f"{'فوق' if _g['require'] == 'value_above' else 'تحت'} "
+                                    f"العتبة {_thr:.6g} — الدخول مرفوض"
+                                ),
+                            }
+                        continue
                     _ok = (
                         (fill_px > _line_v)
                         if _g["require"] == "price_above"
@@ -1097,9 +1773,34 @@ class BacktestEngine:
         structure_split_meta: List[Optional[Dict[str, Any]]] = []
         if structure_split_active:
             try:
+                # ✅ EXEC-1M — أحداث انعكاس الهيكل تُحسب على شموع فريم
+                # الاستراتيجية (15m) كما هي دائماً؛ وعند تفعيل فريم التنفيذ
+                # تُسقط سببياً على شموع التنفيذ (الحدث يظهر من أول شمعة
+                # تنفيذ والدورها شريط الحدث — نفس دلالات قرار-إغلاق/
+                # تنفيذ-open التالية بمقاس فريم التنفيذ).
                 structure_split_events, structure_split_meta = (
                     await self._compute_structure_split_events(
-                        symbol, config, data, structure_split_rules))
+                        symbol, config,
+                        (_data15 if _exec1m_on else data), structure_split_rules))
+                if _exec1m_on and structure_split_events:
+                    _p_idx = np.asarray(
+                        (_exec1m_ctx.get("parent_idx")
+                         if isinstance(_exec1m_ctx, dict) else None) or [],
+                        dtype=np.int64)
+                    if _p_idx.size == len(data):
+                        for _ri in range(len(structure_split_events)):
+                            _ev = structure_split_events[_ri]
+                            if _ev is None:
+                                continue
+                            _ev_arr = np.asarray(_ev, dtype=np.float64)
+                            if _ev_arr.size == len(_data15):
+                                _p_clip = np.clip(_p_idx, 0, len(_data15) - 1)
+                                _v_ok = _p_idx >= 0
+                                _ev_ltf = np.nan_to_num(
+                                    _ev_arr[_p_clip], nan=0.0)
+                                _ev_ltf[~_v_ok] = 0.0
+                                structure_split_events[_ri] = [
+                                    float(v) for v in _ev_ltf]
             except Exception:  # noqa: BLE001 — لا تكسر المحرك أبداً
                 logger.exception(
                     "SPLIT-ZZ1: فشل حساب أحداث انعكاس الهيكل — القواعد تُسقط "
@@ -1146,7 +1847,137 @@ class BacktestEngine:
             max_concurrent = int(config.max_positions) if (config.max_positions or 0) > 1 else 1
         extra_positions: List[Dict[str, Any]] = []  # المراكز الإضافية 2..N
         max_open_observed = 0
+        # ✅ TRAIL-RECLAIM1 — بوابة استرداد شمعة التريلينق (اختيارية · False = بت-بت):
+        _tr_reclaim_on = bool(getattr(config, "trailing_reclaim_gate", False))
+        _tr_reclaim_bars = max(1, int(getattr(config, "trailing_reclaim_bars", 2) or 2))
+        _tr_auto_buy_on = bool(getattr(config, "trailing_reclaim_auto_buy", False)) and _tr_reclaim_on
+        _tr_gate_locked = False
+        _tr_gate_ref_price: Optional[float] = None
+        _tr_gate_dir: Optional[str] = None
+        _tr_gate_consec = 0
+        _tr_gate_lock_bar = -1
+        # ✅ EXEC-1M — استرداد التريلينق على فريم التنفيذ: العدّ يشترط شموعاً
+        # خضراء متتالية فوق الخط وعددها green_confirm_candles (طلب الجولة:
+        # تجاوز خط الكسر الخاص بالتريلينق ⇒ دخول شراء بإغلاق شمعتين خضراء
+        # دقيقه 1m فوق الخط)، والدخول يتنفذ عند إغلاق الشمعة الخضراء الثانية
+        # نفسها (سعر/وقت إغلاقها) — الماركر يحمل سعر ووقت الإغلاق المُؤكد.
+        _tr_reclaim_req_green = bool(getattr(config, "trailing_reclaim_require_green", False))
+        _tr_exec_green = _exec1m_on or _tr_reclaim_req_green
+        _tr_exec_needed = (
+            max(1, min(int(getattr(config, "green_confirm_candles", 2) or 2), 20))
+            if _exec1m_on else _tr_reclaim_bars)
+        _tr_ab_fill: Optional[Dict[str, Any]] = None
+        # ✅ TRAIL-RECLAIM-CYCLE1 — تحجيم الدورة المزدوج ($10 أولي → $100 بعد استرداد التريلينق → تصفير بتغيّر الاتجاه):
+        _tr_cycle_init_raw = getattr(config, "trailing_reclaim_initial_usd", None)
+        _tr_cycle_boost_raw = getattr(config, "trailing_reclaim_boosted_usd", None)
+        _tr_cycle_sizing_on = (_tr_cycle_init_raw is not None and float(_tr_cycle_init_raw) > 0)
+        _tr_cycle_init_usd: Optional[float] = float(_tr_cycle_init_raw) if _tr_cycle_sizing_on else None
+        _tr_cycle_boost_usd: Optional[float] = None
+        if _tr_cycle_sizing_on:
+            if _tr_cycle_boost_raw is not None and float(_tr_cycle_boost_raw) > 0:
+                _tr_cycle_boost_usd = float(_tr_cycle_boost_raw)
+            else:
+                _f12_tmp = _fixed_usd_amount_f12(config)
+                _tr_cycle_boost_usd = float(_f12_tmp) if _f12_tmp is not None else float(_tr_cycle_init_usd)
+        _tr_cycle_boosted = False
+        _tr_cycle_reclaim_level: Optional[float] = None
+        _tr_cycle_col_resolved: Optional[str] = None
+        _tr_cycle_arr = None
+        if _tr_cycle_sizing_on:
+            _req_col = getattr(config, "trailing_reclaim_cycle_col", None)
+            _cand_cols = ([_req_col] if _req_col else []) + [
+                "ind_zzfetqe_zone_on",
+                "ind_zzfetq_zone_on",
+            ]
+            _src_df = full_calculated_data if 'full_calculated_data' in locals() and full_calculated_data is not None else data
+            for _cc in _cand_cols:
+                if _cc and _cc in _src_df.columns:
+                    _tr_cycle_col_resolved = _cc
+                    _tr_cycle_arr = pd.to_numeric(_src_df[_cc], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                    break
+        # ✅ TRAIL-RECLAIM-AUTOBUY1 — مصفوفات التحقق السريع من رصة EMA و EMA(1500) عند الدخول المباشر
+        _tr_ab_stack_arr = None
+        _tr_ab_e500_arr = None
+        _tr_ab_e1500_arr = None
+        _tr_ab_lmr_arr = None
+        _tr_ab_b9_arr = None
+        if _tr_auto_buy_on:
+            _ab_src_df = full_calculated_data if 'full_calculated_data' in locals() and full_calculated_data is not None else data
+            # التحقق إن كانت بوابة EMA مفعّلة في إعدادات المؤشر (لا نفرض الرصة إذا كان المستخدم عطّلها)
+            _ab_ema_gate_enabled = True
+            for _ind_cfg in ((config.strategy_config or {}).get("indicators") or []):
+                if isinstance(_ind_cfg, dict) and "quantum_ema" in str(_ind_cfg.get("name") or ""):
+                    _eg = (_ind_cfg.get("params") or {}).get("ema_gate")
+                    if isinstance(_eg, str) and _eg.strip().lower() in ("none", "off", "false", "0", ""):
+                        _ab_ema_gate_enabled = False
+                    elif isinstance(_eg, list) and len(_eg) == 0:
+                        _ab_ema_gate_enabled = False
+            if _ab_ema_gate_enabled and "ind_zzfetqe_ema_stack_ok" in _ab_src_df.columns:
+                _tr_ab_stack_arr = pd.to_numeric(_ab_src_df["ind_zzfetqe_ema_stack_ok"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            if "ind_zzfetqe_ema_500" in _ab_src_df.columns:
+                _tr_ab_e500_arr = pd.to_numeric(_ab_src_df["ind_zzfetqe_ema_500"], errors="coerce").to_numpy(dtype=np.float64)
+            if "ind_mtfema_value" in _ab_src_df.columns:
+                _tr_ab_e1500_arr = pd.to_numeric(_ab_src_df["ind_mtfema_value"], errors="coerce").to_numpy(dtype=np.float64)
+            if "ind_lmr_gate" in _ab_src_df.columns:
+                _tr_ab_lmr_arr = pd.to_numeric(_ab_src_df["ind_lmr_gate"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            if "ind_b9g_buy" in _ab_src_df.columns:
+                _tr_ab_b9_arr = pd.to_numeric(_ab_src_df["ind_b9g_buy"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+        _tr_gate_stats: Dict[str, Any] = {
+            "enabled": _tr_reclaim_on,
+            "bars_required": _tr_exec_needed,
+            "require_green": _tr_exec_green,
+            "auto_buy_enabled": _tr_auto_buy_on,
+            "auto_buys": 0,
+            "locks": 0,
+            "unlocks": 0,
+            "blocked_entries": 0,
+            "cycle_sizing_enabled": _tr_cycle_sizing_on,
+            "initial_usd": _tr_cycle_init_usd,
+            "boosted_usd": _tr_cycle_boost_usd,
+            "cycle_col": _tr_cycle_col_resolved,
+            "initial_entries": 0,
+            "boosted_entries": 0,
+            "reclaim_breaks": 0,
+            "cycle_resets": 0,
+            # ✅ EXEC-1M — صدى وضع الاسترداد على فريم التنفيذ
+            "exec_ltf_enabled": bool(_tr_exec_green),
+            "exec_ltf_timeframe": (_exec1m_label if _tr_exec_green else None),
+            "exec_ltf_green_required": bool(_tr_exec_green),
+            "exec_ltf_bars_required": (int(_tr_exec_needed) if _tr_exec_green else None),
+            "exec_ltf_fill": ("close_of_confirming_candle" if _tr_exec_green else "next_open"),
+        }
+        # ✅ TRAIL-RECLAIM-AUTOBUY1 — بيانات رسم خطوط قفل التريلينق ونقاط الشراء المباشر لشارت الباك-تست
+        _tr_reclaim_lines: List[Dict[str, Any]] = []
+        _tr_reclaim_active_idx: Optional[int] = None
+        _tr_auto_buy_markers: List[Dict[str, Any]] = []
+        _tr_last_recorded_lock_bar: int = -1
+
+        def _tr_open_draw_line(bar_i: int, bar_ts: int, ref_px: float, direction: str, kind: str) -> None:
+            nonlocal _tr_reclaim_active_idx, _tr_last_recorded_lock_bar
+            if _tr_reclaim_active_idx is not None and _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] == "active":
+                _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] = "superseded"
+                _tr_reclaim_lines[_tr_reclaim_active_idx]["end_bar"] = int(bar_i)
+                _tr_reclaim_lines[_tr_reclaim_active_idx]["end_time"] = int(bar_ts)
+            _tr_reclaim_lines.append({
+                "id": len(_tr_reclaim_lines) + 1,
+                "direction": str(direction or "LONG").lower(),
+                "ref_price": float(ref_px),
+                "lock_bar": int(bar_i),
+                "lock_time": int(bar_ts),
+                "end_bar": int(bar_i),
+                "end_time": int(bar_ts),
+                "status": "active",
+                "reclaim_bar": None,
+                "reclaim_time": None,
+                "reclaim_close": None,
+                "auto_buy_triggered": False,
+                "kind": kind,
+                "style": {"color": "#FF9800", "dash": "dotted", "width": 2},
+            })
+            _tr_reclaim_active_idx = len(_tr_reclaim_lines) - 1
+            _tr_last_recorded_lock_bar = int(bar_i)
         risk_echo = {
+            "trailing_reclaim_gate": _tr_gate_stats,
             "stop_loss_percent": float(_sl_cfg) if _sl_cfg is not None else None,
             "stop_loss_active": bool(sl_active),
             "take_profit_percent": float(_tp_cfg) if _tp_cfg is not None else None,
@@ -1257,7 +2088,18 @@ class BacktestEngine:
             الوضع الخامل (كل الحمولات القائمة بت-بت): الرصيد × الكسر —
             نفس حاصل ضرب المحرك التاريخي حرفياً. الوضع الثابت: المبلغ
             حرفياً؛ وإن نقص الرصيد فبقدر المتاح + علم تقييد للصدى.
+            ✅ TRAIL-RECLAIM-CYCLE1: عند تفعيل تحجيم الدورة المزدوج، يستخدم
+            المبلغ الأولي ($10) قبل الاسترداد والمعزّز ($100) بعده.
             """
+            if _tr_cycle_sizing_on:
+                _target_usd = float(_tr_cycle_boost_usd if _tr_cycle_boosted else _tr_cycle_init_usd)
+                if _tr_cycle_boosted:
+                    _tr_gate_stats["boosted_entries"] += 1
+                else:
+                    _tr_gate_stats["initial_entries"] += 1
+                if balance >= _target_usd:
+                    return _target_usd, False
+                return max(balance, 0.0), True
             if _fixed_usd_f12 is None:
                 return balance * _risk_frac, False
             if balance >= _fixed_usd_f12:
@@ -2126,9 +2968,49 @@ class BacktestEngine:
                         _gate_block.get("reason"),
                     )
                     target_state = 'NEUTRAL'   # ← الدخول مرفوض: لا فتح مركز
+            # ✅ TRAIL-RECLAIM1 — فحص بوابة استرداد شمعة التريلينق (مسار next_open)
+            if _tr_reclaim_on and _tr_gate_locked and target_state != 'NEUTRAL':
+                _tr_gate_stats["blocked_entries"] += 1
+                _skipped_store.append({
+                    "timestamp": current_time,
+                    "type": "skipped_entry",
+                    "symbol": symbol,
+                    "direction": str(target_state).lower(),
+                    "would_be_price": float(open_price),
+                    "position_type": str(target_state).lower(),
+                    "decision_reason": (
+                        executed_decision.reason if executed_decision else None
+                    ),
+                    "fill_entry": fill_model_str,
+                    "gate_name": "trailing_reclaim_gate",
+                    "line_value": _tr_gate_ref_price,
+                    "reason": (
+                        f"TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — "
+                        f"بانتظار إغلاق {_tr_reclaim_bars} شموع متتالية فوق {_tr_gate_ref_price:.8g}"
+                        if _tr_gate_ref_price is not None else "TRAIL-RECLAIM1: locked"
+                    ),
+                })
+                target_state = 'NEUTRAL'
             if target_state != 'NEUTRAL' and current_state == 'NEUTRAL' and account_balance > 0:
                 entry_price = open_price
                 entry_time = current_time
+                _entry_ab_fill_used = False
+                # ✅ EXEC-1M — دخول الأوتو-باي بإغلاق الشمعة الخضراء المُؤكِدة:
+                # طلب الجولة «تجاوز خط الكسر الخاص بالتريلينق يتم دخوله الشراء
+                # باغلاق شمعتين خضراء دقيقه 1m فوق الخط» — سعر/وقت الدخول =
+                # إغلاق الشمعة الخضراء الثانية (من الماركر الذي وضعه كتلة
+                # الاسترداد في الشمعة السابقة) بدل open الشمعة الحالية.
+                if (_tr_ab_fill is not None and executed_decision is not None
+                        and isinstance(getattr(executed_decision, "metadata", None), dict)
+                        and executed_decision.metadata.get("trigger") == "trailing_reclaim_auto_buy"):
+                    try:
+                        entry_price = float(_tr_ab_fill.get("price"))
+                        entry_time = _tr_ab_fill.get("time") or current_time
+                        _entry_ab_fill_used = True
+                    except Exception:  # noqa: BLE001 — دفاعي
+                        entry_price = open_price
+                        entry_time = current_time
+                    _tr_ab_fill = None
                 # ✅ ZONE-EXIT-ARM1 — بدء الأطراف التراكمية من سعر تنفيذ الدخول
                 # (قمة/قاع شمعة الدخول نفسها تُحتسب بعد الدخول عند open — مشروعة)
                 arm_high_since_entry = entry_price
@@ -2197,6 +3079,10 @@ class BacktestEngine:
                         'decision_reason': executed_decision.reason if executed_decision else None,
                         'confidence': executed_decision.confidence if executed_decision else None,
                         'risk_reward_ratio': risk_reward_ratio,
+                        # ✅ EXEC-1M — شفافية أساس التعبئة (دخول الأوتو-باي
+                        # بإغلاق الشمعة الخضراء المُؤكِدة)
+                        **({'exec1m_fill': 'close_of_confirming_candle'}
+                           if _entry_ab_fill_used else {}),
                         # ✅ R70FIX12 — يظهر فقط عند تقييد الدخول الثابت بالرصيد
                         **({'fixed_usd_clamped': True} if _f12_clamped else {}),
                     }
@@ -2326,6 +3212,11 @@ class BacktestEngine:
                     "position_kind": "additional",
                 })
 
+            # ✅ EXEC-1M — الماركر يستهلك مرة واحدة فقط (كتلة الدخول أعلاه)؛
+            # أي ماركر لم يستهلكه دخول هذه الشمعة يُبطل هنا (منع أي تعبئة
+            # شاردة في شموع لاحقة).
+            _tr_ab_fill = None
+
             # ==========================================================
             # المرحلة 2: إدارة المخاطر (SL/TP) - داخل الشمعة
             # ==========================================================
@@ -2379,6 +3270,13 @@ class BacktestEngine:
                             exit_price = close_price
                             exit_reason = "Trailing Stop"
                             trail_hit = True
+                            if _tr_reclaim_on:
+                                _tr_gate_locked = True
+                                _tr_gate_dir = 'LONG'
+                                _tr_gate_ref_price = float(high_price)
+                                _tr_gate_consec = 0
+                                _tr_gate_lock_bar = i
+                                _tr_gate_stats["locks"] += 1
                     elif current_state == 'SHORT':
                         if low_price < trail_peak:
                             trail_peak = low_price
@@ -2389,6 +3287,13 @@ class BacktestEngine:
                             exit_price = close_price
                             exit_reason = "Trailing Stop"
                             trail_hit = True
+                            if _tr_reclaim_on:
+                                _tr_gate_locked = True
+                                _tr_gate_dir = 'SHORT'
+                                _tr_gate_ref_price = float(low_price)
+                                _tr_gate_consec = 0
+                                _tr_gate_lock_bar = i
+                                _tr_gate_stats["locks"] += 1
                 
                 if not stop_hit and not trail_hit and current_state == 'LONG':
                     # ✅ SPLIT-TP1 — الجني المقسم (جزئي) قبل التيبي الكامل:
@@ -2632,6 +3537,13 @@ class BacktestEngine:
                         if close_price <= _x_line:
                             _x_exit = close_price
                             _x_reason = "Trailing Stop (additional position)"
+                            if _tr_reclaim_on:
+                                _tr_gate_locked = True
+                                _tr_gate_dir = 'LONG'
+                                _tr_gate_ref_price = float(high_price)
+                                _tr_gate_consec = 0
+                                _tr_gate_lock_bar = i
+                                _tr_gate_stats["locks"] += 1
                     # ✅ SPLIT-TP1 — الجني المقسم للمركز الإضافي (بين الستوب
                     # والتيبي — نفس أولوية المركز الأساسي داخل الشمعة)
                     if (_x_exit is None and split_tp_active
@@ -2666,6 +3578,13 @@ class BacktestEngine:
                         if close_price >= _x_line:
                             _x_exit = close_price
                             _x_reason = "Trailing Stop (additional position)"
+                            if _tr_reclaim_on:
+                                _tr_gate_locked = True
+                                _tr_gate_dir = 'SHORT'
+                                _tr_gate_ref_price = float(low_price)
+                                _tr_gate_consec = 0
+                                _tr_gate_lock_bar = i
+                                _tr_gate_stats["locks"] += 1
                     # ✅ SPLIT-TP1 — الجني المقسم للمركز الإضافي — SHORT
                     if (_x_exit is None and split_tp_active
                             and _xp.get('splits_pending')):
@@ -2916,7 +3835,11 @@ class BacktestEngine:
                 if (_exec_gates_active and target_state_sc != 'NEUTRAL'
                         and current_state == 'NEUTRAL' and account_balance > 0):
                     _gate_block_sc = _entry_gate_check(
-                        target_state_sc, float(fill_price_sc), i)
+                        target_state_sc, float(fill_price_sc), i,
+                        # ✅ LMR-GATES1 — تعبئة مسار signal_close عند إغلاق
+                        # الشمعة نفسها ⇒ البوابات القيمية تقرأ عمود الشمعة
+                        # نفسها (القيمة الحية لحظة التعبئة — سببية تامة).
+                        fill_at_close=True)
                     _gate_stats_ref["checked"] = int(_gate_stats_ref.get("checked") or 0) + 1
                     if _gate_block_sc is not None:
                         _gate_stats_ref["blocked"] = int(_gate_stats_ref.get("blocked") or 0) + 1
@@ -2934,9 +3857,44 @@ class BacktestEngine:
                             **_gate_block_sc,
                         })
                         target_state_sc = 'NEUTRAL'   # ← الدخول مرفوض: لا فتح مركز
+                # ✅ TRAIL-RECLAIM1 — فحص بوابة استرداد شمعة التريلينق (مسار signal_close)
+                if _tr_reclaim_on and _tr_gate_locked and target_state_sc != 'NEUTRAL':
+                    _tr_gate_stats["blocked_entries"] += 1
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": str(target_state_sc).lower(),
+                        "would_be_price": float(fill_price_sc),
+                        "position_type": str(target_state_sc).lower(),
+                        "decision_reason": (
+                            decision_sc.reason if decision_sc is not None else None
+                        ),
+                        "fill_entry": fill_model_str,
+                        "gate_name": "trailing_reclaim_gate",
+                        "line_value": _tr_gate_ref_price,
+                        "reason": (
+                            f"TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — "
+                            f"بانتظار إغلاق {_tr_reclaim_bars} شموع متتالية فوق {_tr_gate_ref_price:.8g}"
+                            if _tr_gate_ref_price is not None else "TRAIL-RECLAIM1: locked"
+                        ),
+                    })
+                    target_state_sc = 'NEUTRAL'
                 if target_state_sc != 'NEUTRAL' and current_state == 'NEUTRAL' and account_balance > 0:  # ✅ R58
                     entry_price = fill_price_sc
                     entry_time = current_time
+                    # ✅ EXEC-1M — نفس تعبئة الأوتو-باي بإغلاق الشمعة
+                    # الخضراء المُؤكِدة على مسار signal_close أيضاً.
+                    if (_tr_ab_fill is not None and decision_sc is not None
+                            and isinstance(getattr(decision_sc, "metadata", None), dict)
+                            and decision_sc.metadata.get("trigger") == "trailing_reclaim_auto_buy"):
+                        try:
+                            entry_price = float(_tr_ab_fill.get("price"))
+                            entry_time = _tr_ab_fill.get("time") or current_time
+                        except Exception:  # noqa: BLE001 — دفاعي
+                            entry_price = fill_price_sc
+                            entry_time = current_time
+                        _tr_ab_fill = None
                     # ✅ ZONE-EXIT-ARM1 — بدء الأطراف التراكمية من سعر التنفيذ
                     # (إغلاق الشمعة — قمة/قاع الشمعة نفسها سبقا التنفيذ فلا يُحتسبان)
                     arm_high_since_entry = entry_price
@@ -3123,15 +4081,183 @@ class BacktestEngine:
 
 
 
+            # ✅ TRAIL-RECLAIM1 + TRAIL-RECLAIM-CYCLE1 — تحديث عداد الاسترداد ودورة الزقزاق عند إغلاق كل شمعة
+            # (TRAIL-RECLAIM1 — تحديث عداد الاسترداد)
+            if _tr_reclaim_on and _tr_gate_locked and _tr_gate_lock_bar == i and _tr_gate_ref_price is not None and _tr_last_recorded_lock_bar != i:
+                _tr_open_draw_line(i, current_time_sec, float(_tr_gate_ref_price), _tr_gate_dir or 'LONG', 'trailing_stop')
+            _tr_cycle_reset_bar = False
+            if _tr_cycle_sizing_on and _tr_cycle_arr is not None and i < len(_tr_cycle_arr):
+                if float(_tr_cycle_arr[i]) < 0.5:
+                    # تغيّر اتجاه الزقزاق (خروج من منطقة HH+HL إلى LL+LH) → تصفير الدورة للبدء من جديد بـ $10
+                    if _tr_cycle_boosted or _tr_gate_locked or _tr_cycle_reclaim_level is not None:
+                        if _tr_reclaim_active_idx is not None and _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] == "active":
+                            _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] = "reset_by_trend"
+                            _tr_reclaim_lines[_tr_reclaim_active_idx]["end_bar"] = int(i)
+                            _tr_reclaim_lines[_tr_reclaim_active_idx]["end_time"] = int(current_time_sec)
+                            _tr_reclaim_active_idx = None
+                        _tr_cycle_boosted = False
+                        _tr_cycle_reclaim_level = None
+                        _tr_gate_locked = False
+                        _tr_gate_ref_price = None
+                        _tr_gate_consec = 0
+                        _tr_gate_stats["cycle_resets"] += 1
+                    _tr_cycle_reset_bar = True
+
+            if not _tr_cycle_reset_bar:
+                if _tr_reclaim_on and _tr_gate_locked and _tr_gate_ref_price is not None and i > _tr_gate_lock_bar:
+                    _reclaim_hit = (
+                        (close_price > _tr_gate_ref_price)
+                        if _tr_gate_dir == 'LONG'
+                        else (close_price < _tr_gate_ref_price)
+                    )
+                    # ✅ EXEC-1M — استرداد التريلينق على فريم التنفيذ: الشمعة
+                    # يجب أن تكون خضراء (close>open للشراء) وفوق الخط معاً —
+                    # طلب الجولة: «باغلاق شمعتين خضراء دقيقه 1m فوق الخط».
+                    if _tr_exec_green and _reclaim_hit:
+                        _green_dir_ok = (
+                            (close_price > open_price)
+                            if _tr_gate_dir == 'LONG'
+                            else (close_price < open_price)
+                        )
+                        if not _green_dir_ok:
+                            _reclaim_hit = False
+                    if _reclaim_hit:
+                        _tr_gate_consec += 1
+                        if _tr_gate_consec >= _tr_exec_needed:
+                            _tr_gate_locked = False
+                            _tr_gate_consec = 0
+                            _tr_gate_stats["unlocks"] += 1
+                            if _tr_cycle_sizing_on:
+                                _tr_cycle_boosted = True
+                                _tr_cycle_reclaim_level = _tr_gate_ref_price
+                            # ✅ TRAIL-RECLAIM-AUTOBUY1 — دخول شراء مباشر عند افتتاح الشمعة التالية
+                            # ✅ EXEC-1M — وعلى فريم التنفيذ يتنفذ الدخول عند
+                            # إغلاق الشمعة الخضراء المُؤكِدة نفسها (سعر إغلاقها)
+                            # — الماركر يحمل السعر/الوقت لاستهلاكه في كتلة الدخول.
+                            if _tr_auto_buy_on:
+                                _ab_ok = True
+                                if _tr_ab_stack_arr is not None and i < len(_tr_ab_stack_arr):
+                                    if float(_tr_ab_stack_arr[i]) < 0.5:
+                                        _ab_ok = False
+                                if _ab_ok and _tr_ab_e1500_arr is not None and i < len(_tr_ab_e1500_arr):
+                                    _v1500 = float(_tr_ab_e1500_arr[i])
+                                    if not np.isnan(_v1500):
+                                        if close_price < _v1500:
+                                            _ab_ok = False
+                                        elif _tr_ab_e500_arr is not None and i < len(_tr_ab_e500_arr):
+                                            _v500 = float(_tr_ab_e500_arr[i])
+                                            if (not np.isnan(_v500)) and _v500 <= _v1500:
+                                                _ab_ok = False
+                                if _ab_ok and _tr_ab_lmr_arr is not None and i < len(_tr_ab_lmr_arr):
+                                    if float(_tr_ab_lmr_arr[i]) < 0.5:
+                                        _ab_ok = False
+                                if _ab_ok and _tr_ab_b9_arr is not None and i < len(_tr_ab_b9_arr):
+                                    if float(_tr_ab_b9_arr[i]) < 0.5:
+                                        _ab_ok = False
+                                _has_exit_pending = bool(
+                                    pending_decision is not None
+                                    and isinstance(getattr(pending_decision, "metadata", None), dict)
+                                    and pending_decision.metadata.get("trigger") == "exit_rule"
+                                )
+                                _has_entry_pending = bool(
+                                    pending_decision is not None
+                                    and pending_decision.action in (DecisionAction.BUY, DecisionAction.SELL)
+                                )
+                                if _ab_ok and (not _has_exit_pending) and (not _has_entry_pending):
+                                    _ab_act = DecisionAction.BUY if (_tr_gate_dir or 'LONG') == 'LONG' else DecisionAction.SELL
+                                    _ab_reason = (
+                                        (f"EXEC-1M TRAIL-RECLAIM-AUTOBUY: إغلاق {_tr_exec_needed} شمعة خضراء متتالية فوق خط كسر التريلينق "
+                                         f"({_tr_gate_ref_price:.8g}) على {_exec1m_label} — دخول بإغلاق الشمعة المُؤكِدة")
+                                        if _tr_exec_green else
+                                        (f"TRAIL-RECLAIM-AUTOBUY1: إغلاق {_tr_reclaim_bars} شموع متتالية فوق قمة شمعة التريلينق "
+                                         f"({_tr_gate_ref_price:.8g}) — دخول مباشر")
+                                    )
+                                    pending_decision = Decision(
+                                        timestamp=current_time,
+                                        action=_ab_act,
+                                        confidence=1.0,
+                                        reason=_ab_reason,
+                                        metadata={
+                                            "trigger": "trailing_reclaim_auto_buy",
+                                            "reclaim_level": float(_tr_gate_ref_price),
+                                        },
+                                    )
+                                    if _tr_exec_green:
+                                        _tr_ab_fill = {
+                                            "price": float(close_price),
+                                            "time": current_time,
+                                            "bar": int(i),
+                                            "level": float(_tr_gate_ref_price),
+                                        }
+                                    _tr_gate_stats["auto_buys"] += 1
+                                    _tr_auto_buy_markers.append({
+                                        "bar": int(i),
+                                        "time": int(current_time_sec),
+                                        "ref_price": float(_tr_gate_ref_price),
+                                        "close": float(close_price),
+                                        "usd": float(_tr_cycle_boost_usd if _tr_cycle_sizing_on and _tr_cycle_boost_usd is not None else (_fixed_usd_f12 or 0.0)),
+                                        "label_ar": (
+                                            (f"شراء مباشر بإغلاق {_tr_exec_needed} شمعة خضراء متتالية فوق خط كسر التريلينق ({_tr_gate_ref_price:.8g}) على {_exec1m_label}")
+                                            if _tr_exec_green else
+                                            (f"شراء مباشر بعد استرداد التريلينق ({_tr_reclaim_bars} شمعة فوق {_tr_gate_ref_price:.8g})")
+                                        ),
+                                    })
+                                    if _tr_reclaim_active_idx is not None:
+                                        _tr_reclaim_lines[_tr_reclaim_active_idx]["auto_buy_triggered"] = True
+                            if _tr_reclaim_active_idx is not None and _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] == "active":
+                                _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] = "reclaimed"
+                                _tr_reclaim_lines[_tr_reclaim_active_idx]["end_bar"] = int(i)
+                                _tr_reclaim_lines[_tr_reclaim_active_idx]["end_time"] = int(current_time_sec)
+                                _tr_reclaim_lines[_tr_reclaim_active_idx]["reclaim_bar"] = int(i)
+                                _tr_reclaim_lines[_tr_reclaim_active_idx]["reclaim_time"] = int(current_time_sec)
+                                _tr_reclaim_lines[_tr_reclaim_active_idx]["reclaim_close"] = float(close_price)
+                                _tr_reclaim_active_idx = None
+                    else:
+                        _tr_gate_consec = 0
+                elif (
+                    _tr_cycle_sizing_on
+                    and _tr_reclaim_on
+                    and (not _tr_gate_locked)
+                    and _tr_cycle_boosted
+                    and _tr_cycle_reclaim_level is not None
+                ):
+                    # كسر مستوى شمعة التريلينق المستردّة → يتكرر نمط القفل حتى إغلاق شمعتين فوقها
+                    _reclaim_broken = (
+                        (close_price < _tr_cycle_reclaim_level)
+                        if (_tr_gate_dir or 'LONG') == 'LONG'
+                        else (close_price > _tr_cycle_reclaim_level)
+                    )
+                    if _reclaim_broken:
+                        _tr_gate_locked = True
+                        _tr_gate_ref_price = _tr_cycle_reclaim_level
+                        _tr_gate_consec = 0
+                        _tr_gate_lock_bar = i
+                        _tr_gate_stats["reclaim_breaks"] += 1
+                        _tr_open_draw_line(i, current_time_sec, float(_tr_cycle_reclaim_level), _tr_gate_dir or 'LONG', 'reclaim_break')
+
             # ==========================================================
             # المرحلة 4: البيانات البصرية (Visuals) — تُبنى لعينات فقط على البيانات الضخمة
             # ==========================================================
+            # ✅ EXEC-1M — شموع حدّ فريم الشارت إلزامية في العيّنة البصرية:
+            # أول شمعة تنفيذ بعد إغلاق شريط 15m هي التي تحمل القيم المسقطة
+            # الجديدة (زقزاق/فيبو/خط LL/بوابات) — تضمينها يضمن أن انتقالات
+            # الرسم تظهر عند إحداثيات فريمها الحقيقية على شارت الدقيقة بلا
+            # انزياح بالعيّنة (حتى لو كان رقم العيّنة يفوّت بعض الدقائق).
+            _exec_boundary_visual = False
+            if _exec1m_on:
+                _p_arr = (_exec1m_ctx.get("parent_idx")
+                          if isinstance(_exec1m_ctx, dict) else None)
+                if _p_arr is not None and i < len(_p_arr) and len(_p_arr) == len(data):
+                    _p_i = int(_p_arr[i])
+                    _p_prev = int(_p_arr[i - 1]) if i > 0 else -1
+                    _exec_boundary_visual = (_p_i != _p_prev)
             create_visual = (
                 visual_step == 1
                 or (i % visual_step == 0)
                 or entering_trade or exiting_trade
                 or extra_entries_bar or extra_exits_bar  # ✅ R55 — شموع أحداث المراكز الإضافية دائماً مرئية
                 or split_exits_bar  # ✅ SPLIT-TP1 — شموع الجني المقسم دائماً مرئية
+                or _exec_boundary_visual  # ✅ EXEC-1M — شموع حدّ فريم الشارت (انتقالات الزقزاق/الفيبو عند إحداثياتها)
                 or i == 0 or i == len(data) - 1
             )
             if create_visual:
@@ -3219,6 +4345,63 @@ class BacktestEngine:
 
 
 
+                # ✅ CANDLE-AUDIT1 — تشخيص تفصيلي لسبب المنع/عدم الدخول على هذه الشمعة للعرض في الواجهة
+                _vc_blockers: List[str] = []
+                if entering_trade or extra_entries_bar:
+                    _vc_is_ab = bool(
+                        executed_decision is not None
+                        and isinstance(getattr(executed_decision, "metadata", None), dict)
+                        and executed_decision.metadata.get("trigger") == "trailing_reclaim_auto_buy"
+                    )
+                    _vc_summary = (
+                        "دخول شراء مباشر بعد استرداد التريلينق ($100)"
+                        if _vc_is_ab else "دخول مُنفّذ"
+                    )
+                else:
+                    _z_on_v = indicators.get("ind_zzfetqe_zone_on")
+                    if _z_on_v is None:
+                        _z_on_v = indicators.get("ind_zzfetq_zone_on")
+                    if _z_on_v is not None and float(_z_on_v) < 0.5:
+                        _vc_blockers.append("بوابة المنطقة/LL مغلقة (منطقة ممنوعة)")
+                    if _tr_reclaim_on and _tr_gate_locked and _tr_gate_ref_price is not None:
+                        _green_tag = " خضراء" if _tr_exec_green else ""
+                        _vc_blockers.append(
+                            f"بوابة التريلينق مغلقة ({_tr_gate_consec}/{_tr_exec_needed} شمعة{_green_tag} فوق {_tr_gate_ref_price:.8g})"
+                        )
+                    _st_v = indicators.get("ind_zzfetqe_ema_stack_ok")
+                    if _st_v is not None and float(_st_v) < 0.5:
+                        _vc_blockers.append("رصة EMA الخمسة على الساعة غير مرتبة")
+                    _lmr_v = indicators.get("ind_lmr_gate")
+                    if _lmr_v is not None and float(_lmr_v) < 0.5:
+                        _vc_blockers.append("بوابة الماكد والـ RSI الحية مغلقة (LMR-GATES1)")
+                    _b9_v = indicators.get("ind_b9g_buy")
+                    if _b9_v is not None and float(_b9_v) < 0.5:
+                        _vc_blockers.append("بوابة الماكد والـ RSI الحية غير محققة (b9_macd_gates)")
+                    _e1500_v = indicators.get("ind_mtfema_value")
+                    _e500_v = indicators.get("ind_zzfetqe_ema_500")
+                    if _e1500_v is not None and not np.isnan(float(_e1500_v)):
+                        if close_price < float(_e1500_v):
+                            _vc_blockers.append("السعر تحت خط EMA(1500)")
+                        elif _e500_v is not None and (not np.isnan(float(_e500_v))) and float(_e500_v) <= float(_e1500_v):
+                            _vc_blockers.append("EMA(500) تحت أو عند EMA(1500)")
+                    _p200_v = indicators.get("ind_trf_p200_lower")
+                    if _p200_v is not None and (not np.isnan(float(_p200_v))) and close_price <= float(_p200_v):
+                        _vc_blockers.append("السعر تحت خط الترند السفلي (trendfloor-p200)")
+                    _open_cnt_vc = (1 if current_state != 'NEUTRAL' else 0) + len(extra_positions)
+                    if _open_cnt_vc >= max_concurrent:
+                        _vc_blockers.append(f"بلوغ الحد الأقصى للمراكز المفتوحة ({max_concurrent})")
+                    if not _vc_blockers:
+                        _has_sig_vc = any(
+                            float(indicators.get(k) or 0) > 0
+                            for k in ("ind_zzfetqe_entry_s1", "ind_zzfetqe_entry_s2", "ind_zzfetqe_entry_s3",
+                                      "ind_zzfetq_entry_s1", "ind_zzfetq_entry_s2", "ind_zzfetq_entry_s3")
+                        )
+                        if not _has_sig_vc:
+                            _vc_blockers.append("لم تتكوّن إشارة فيبو S1/S2/S3 على هذه الشمعة")
+                        elif pending_decision is not None and pending_decision.action in (DecisionAction.BUY, DecisionAction.SELL):
+                            _vc_blockers.append("إشارة جاهزة للتنفيذ عند افتتاح الشمعة التالية")
+                    _vc_summary = ("ممنوع: " + " + ".join(_vc_blockers)) if _vc_blockers else "لا توجد إشارة دخول"
+
                 visual_candle = VisualCandle(
                     timestamp=current_time,
                     open=open_price,
@@ -3229,6 +4412,8 @@ class BacktestEngine:
                     indicators=indicators,
                     # ✅ الجولة 12 (بند 5-ب.3): وسم كل شمعة برمزها
                     symbol=symbol,
+                    entry_blockers=_vc_blockers,
+                    entry_audit_summary=_vc_summary,
                     strategy_decision=pending_decision.action.value if pending_decision else None,
                     triggered_rules=getattr(pending_decision, 'triggered_rules', []) if pending_decision else [],
                     confidence=pending_decision.confidence if pending_decision else None,
@@ -3549,6 +4734,33 @@ class BacktestEngine:
             account_balance = 0.0
         if account_blown:
             equity_curve[:] = [max(0.0, float(v)) for v in equity_curve]
+
+        # ✅ TRAIL-RECLAIM-AUTOBUY1 — حفظ بيانات رسم خطوط التريلينق ونقاط الشراء المباشر لهذا الرمز
+        if _tr_reclaim_on:
+            if _tr_reclaim_active_idx is not None and _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] == "active" and len(timestamps_sec) > 0:
+                _tr_reclaim_lines[_tr_reclaim_active_idx]["end_bar"] = len(timestamps_sec) - 1
+                _tr_reclaim_lines[_tr_reclaim_active_idx]["end_time"] = int(timestamps_sec[-1])
+            _tr_draw_map = getattr(self, "_tr_reclaim_drawings_by_symbol", None)
+            if not isinstance(_tr_draw_map, dict):
+                _tr_draw_map = {}
+                self._tr_reclaim_drawings_by_symbol = _tr_draw_map
+            _tr_draw_map[symbol] = {
+                "enabled": _tr_reclaim_on,
+                "bars_required": _tr_exec_needed,
+                "auto_buy_enabled": _tr_auto_buy_on,
+                "cycle_sizing_enabled": _tr_cycle_sizing_on,
+                "initial_usd": _tr_cycle_init_usd,
+                "boosted_usd": _tr_cycle_boost_usd,
+                # ✅ EXEC-1M — صدى وضع الاسترداد على فريم التنفيذ
+                "exec_ltf_enabled": bool(_tr_exec_green),
+                "exec_ltf_timeframe": (_exec1m_label if _tr_exec_green else None),
+                "exec_ltf_green_required": bool(_tr_exec_green),
+                "exec_ltf_bars_required": (int(_tr_exec_needed) if _tr_exec_green else None),
+                "exec_ltf_fill": ("close_of_confirming_candle" if _tr_exec_green else "next_open"),
+                "lines": _tr_reclaim_lines,
+                "auto_buy_markers": _tr_auto_buy_markers,
+                "stats": dict(_tr_gate_stats),
+            }
 
         return trades, equity_curve, visual_candles, trade_points
 
@@ -3941,8 +5153,10 @@ class BacktestEngine:
         from datetime import datetime
         from typing import Dict
         
+        _dbg_rss("result:start")  # ✅ تشخيص OOM — مجس RSS
         # 1. استخدام حاسبة المقاييس
         metrics = self.metrics_calculator.calculate(trades, config.initial_capital)
+        _dbg_rss("result:metrics")
         
         execution_time = (datetime.utcnow() - execution_start).total_seconds()
         
@@ -4078,6 +5292,11 @@ class BacktestEngine:
         # كل خط ترند وُلد (x/t/y للطرفين + الميل + لحظة الولادة + الإحلال)
         # لكل فترة — يصل إلى chart_data.trend_lines كي يرسمه الفرونت اند.
         _trend_drawings: Optional[Dict[str, Any]] = None
+        _ll_gate_drawings: Optional[Dict[str, Any]] = None
+        _tr_reclaim_drawings: Optional[Dict[str, Any]] = None
+        _exec_ltf_drawings: Optional[Dict[str, Any]] = None
+        _structure_drawings: Optional[Dict[str, Any]] = None
+        _lmr_drawings: Optional[Dict[str, Any]] = None
         _skipped_entry_points: List[Dict[str, Any]] = []
         _gate_echo: Optional[Dict[str, Any]] = None
         try:
@@ -4100,6 +5319,119 @@ class BacktestEngine:
                     },
                 }
             _sk_by_sym = getattr(self, "_gate_skipped_by_symbol", None) or {}
+            # ✅ LL-BREAK-GATE1 — تجميع بيانات رسم بوابة «تجاوز أدنى قمة (LL)» لكل رمز
+            _ll_by_sym = getattr(self, "_ll_gate_drawings_by_symbol", None) or {}
+            # ✅ MTF-STRUCT1 — تجميع إحداثيات الزقزاق + الفيبو لكل رمز
+            _st_by_sym = getattr(self, "_structure_drawings_by_symbol", None) or {}
+            _st_ok = {s: v for s, v in _st_by_sym.items() if isinstance(v, dict)}
+            if _st_ok:
+                _st_first = next(iter(_st_ok.values()))
+                _structure_drawings = {
+                    "spec": "MTF-STRUCT1",
+                    "engine": _st_first.get("engine"),
+                    "structure_mtf": _st_first.get("structure_mtf"),
+                    "params": _st_first.get("params"),
+                    "by_symbol": _st_ok,
+                }
+            # ✅ LMR-GATES1 — تجميع قسم بوابة MACD الحية + RSI الحية لكل رمز
+            _lmr_by_sym = getattr(self, "_lmr_drawings_by_symbol", None) or {}
+            _lmr_ok = {s: v for s, v in _lmr_by_sym.items() if isinstance(v, dict)}
+            if _lmr_ok:
+                _lmr_first = next(iter(_lmr_ok.values()))
+                _lmr_drawings = {
+                    "spec": "LMR-GATES1",
+                    "engine": _lmr_first.get("engine"),
+                    "name": _lmr_first.get("name"),
+                    "strategy_ar_name": _lmr_first.get("strategy_ar_name"),
+                    "htf_mode": _lmr_first.get("htf_mode"),
+                    "projection": _lmr_first.get("projection"),
+                    "warmup_policy": _lmr_first.get("warmup_policy"),
+                    "by_symbol": _lmr_ok,
+                }
+            # ✅ TRAIL-RECLAIM-AUTOBUY1 — تجميع بيانات رسم التريلينق لكل رمز
+            _tr_d_by_sym = getattr(self, "_tr_reclaim_drawings_by_symbol", None) or {}
+            # ✅ EXEC-1M — سياق فريم التنفيذ لكل رمز (أحداث شموع الدقيقة)
+            _exec1m_by_sym = getattr(self, "_exec1m_ctx_by_symbol", None) or {}
+            _exec1m_ok = {
+                s: v for s, v in _exec1m_by_sym.items()
+                if isinstance(v, dict) and v.get("enabled")
+            }
+            if _exec1m_ok:
+                _x_first = next(iter(_exec1m_ok.values()))
+                _exec_ltf_drawings = {
+                    "enabled": True,
+                    "spec": "EXEC-1M",
+                    "timeframe": _x_first.get("timeframe"),
+                    "chart_timeframe": _x_first.get("chart_timeframe"),
+                    "green_confirm_candles": _x_first.get("green_confirm_candles"),
+                    "ll_mode": bool(_x_first.get("ll_mode")),
+                    "entry_columns_overridden": bool(_x_first.get("entry_columns_overridden")),
+                    "causality": _x_first.get("causality"),
+                    "rule_ar": (
+                        "الشارت على فريم الدقيقة: الفيبو والزقزاق وخط ll_high_break "
+                        "محسوبة على فريم الشارت (15m) وتُرسم بإحداثياتها نفسها؛ "
+                        "بوابة LL تُفتح على الدقيقة بإغلاق شمعتين خضراء متتالية "
+                        "فوق الخط؛ s1/s2/s3 دخول دقيقة؛ استرداد التريلينق ودخوله "
+                        "بإغلاق شمعتين خضراء فوق الخط."
+                    ),
+                    "by_symbol": {
+                        s: {
+                            "timeframe": v.get("timeframe"),
+                            "chart_timeframe": v.get("chart_timeframe"),
+                            "candles_exec": v.get("candles_exec"),
+                            "candles_chart": v.get("candles_chart"),
+                            "green_confirm_candles": v.get("green_confirm_candles"),
+                            "ll_gate_1m": v.get("ll_gate_1m"),
+                        }
+                        for s, v in _exec1m_ok.items()
+                    },
+                }
+            _tr_d_ok = {s: v for s, v in _tr_d_by_sym.items() if isinstance(v, dict)}
+            if _tr_d_ok:
+                _tr_first = next(iter(_tr_d_ok.values()))
+                _tr_reclaim_drawings = {
+                    "enabled": bool(_tr_first.get("enabled")),
+                    "bars_required": _tr_first.get("bars_required"),
+                    "require_green": bool((_tr_first.get("stats") or {}).get("require_green")),
+                    "auto_buy_enabled": bool(_tr_first.get("auto_buy_enabled")),
+                    "cycle_sizing_enabled": bool(_tr_first.get("cycle_sizing_enabled")),
+                    "initial_usd": _tr_first.get("initial_usd"),
+                    "boosted_usd": _tr_first.get("boosted_usd"),
+                    "spec": "TRAIL-RECLAIM-AUTOBUY1",
+                    "by_symbol": _tr_d_ok,
+                }
+            _ll_ok = {s: v for s, v in _ll_by_sym.items() if isinstance(v, dict)}
+            if _ll_ok:
+                _ll_first = next(iter(_ll_ok.values()))
+                _ll_gate_drawings = {
+                    "enabled": bool(_ll_first.get("enabled")),
+                    "zone_mode": _ll_first.get("zone_mode"),
+                    "name_ar": _ll_first.get("name_ar"),
+                    "spec": _ll_first.get("spec"),
+                    "params": _ll_first.get("params"),
+                    # ✅ EXEC-1M — فتح البوابة على الدقيقة: أحداث فتح البوابة
+                    # بشموع خضراء متتالية فوق الخط (بأوقات وأسعار شموع الدقيقة
+                    # نفسها) تصل الفرونت هنا إلى جانب خطوط/مناطق/اختراقات 15m.
+                    "exec_ltf_enabled": bool(_exec_ltf_drawings),
+                    "exec_ltf_timeframe": (
+                        _exec_ltf_drawings.get("timeframe")
+                        if _exec_ltf_drawings else None),
+                    "by_symbol": {
+                        s: {
+                            "enabled": bool(v.get("enabled")),
+                            "zone_mode": v.get("zone_mode"),
+                            "lines": v.get("lines") or [],
+                            "zones": v.get("zones") or [],
+                            "breakouts": v.get("breakouts") or [],
+                            "breakouts_1m": (
+                                (_exec1m_ok.get(s) or {}).get("ll_gate_1m", {}).get("breakouts") or []
+                            ),
+                            "current": v.get("current"),
+                            "counts": v.get("counts"),
+                        }
+                        for s, v in _ll_ok.items()
+                    },
+                }
             for _s, _lst in _sk_by_sym.items():
                 if isinstance(_lst, list):
                     _skipped_entry_points.extend(_lst)
@@ -4174,6 +5506,7 @@ class BacktestEngine:
         
         # 3. حساب منحنى الانخفاض
         drawdown_curve = self.metrics_calculator._calculate_drawdown_curve(equity_curve)
+        _dbg_rss("result:drawdown")
         
         # 4. حساب الحقول الإضافية المطلوبة
         basic_metrics = self.metrics_calculator._calculate_basic_metrics(trades)
@@ -4187,8 +5520,10 @@ class BacktestEngine:
         
         # 6. حساب أداء الرموز
         symbols_performance = self._calculate_symbols_performance(trades, config, visual_candles)
+        _dbg_rss("result:symbols_perf")
 
         indicator_data = {}
+        _dbg_rss("result:inddata_start")
         if visual_candles:
             # استخراج أسماء جميع المؤشرات من أول شمعة
             first_candle = visual_candles[0]
@@ -4214,7 +5549,8 @@ class BacktestEngine:
 
 
         # 7. إنشاء BacktestResult الكامل
-        return BacktestResult(
+        _dbg_rss("result:inddata_end")
+        _res = BacktestResult(
             # ★ الحقول الأساسية
             id=str(uuid.uuid4()),
             config=config,
@@ -4231,7 +5567,19 @@ class BacktestEngine:
             # الدخول المرفوضة بالبوابة — تصل إلى chart_data للفرونت اند.
             # None/[] عند استراتيجيات بلا trend_fractal/execution_gates (بت-بت).
             trend_drawings=_trend_drawings,
+            ll_gate_drawings=_ll_gate_drawings,
+            trailing_reclaim_drawings=_tr_reclaim_drawings,
             skipped_entry_points=(_skipped_entry_points or None),
+            # ✅ EXEC-1M — سياق فريم التنفيذ (الشارت على الدقيقة): أحداث فتح
+            # بوابة LL بشموع خضراء متتالية + إحصاءات الإسقاط السببي —
+            # تصل chart_data.exec_ltf للفرونت اند. None عند غياب execution_timeframe.
+            exec_ltf_drawings=_exec_ltf_drawings,
+            structure_drawings=_structure_drawings,
+            # ✅ LMR-GATES1 — قسم بوابة MACD الحية (3D فوق 1D) + RSI الحية
+            # فوق 50 لكل رمز (صدى المعاملات + الإسقاط الحي + أحداث العبور
+            # + فترات الفتح + الإحماء) — تصل chart_data.lmr_gates للفرونت.
+            # None عند استراتيجيات بلا lmr_gates (بت-بت).
+            lmr_drawings=_lmr_drawings,
             # ★ الأداء العام
             initial_capital=config.initial_capital,
             final_capital=final_capital,
@@ -4302,6 +5650,8 @@ class BacktestEngine:
             # ✅ R55 — صدى إعدادات المخاطر المطبّقة فعلاً (نفس risk_echo)
             effective_config=dict(math_audit.get("risk_echo") or {}),
         )
+        _dbg_rss("result:built")
+        return _res
 
 
 

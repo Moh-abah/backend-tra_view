@@ -225,7 +225,12 @@ class RadarSupervisor:
         return True
 
     def _run_thread(self) -> None:
-        self._loop = asyncio.new_event_loop()
+        try:
+            self._loop = asyncio.new_event_loop()
+        except OSError:
+            logger.exception("🛰️ R70 تعذر إنشاء حلقة asyncio (نقص واصفات ملفات / موارد)")
+            self._loop = None
+            return
         asyncio.set_event_loop(self._loop)
         try:
             self._loop.run_until_complete(self._supervise())
@@ -233,7 +238,8 @@ class RadarSupervisor:
             logger.exception("🛰️ R70 خيط الماسح انهار — الكلب سيتولى الإحياء")
         finally:
             try:
-                self._loop.close()
+                if self._loop is not None:
+                    self._loop.close()
             except Exception:  # noqa: BLE001
                 pass
             self._loop = None
@@ -260,18 +266,19 @@ class RadarSupervisor:
                 if now_mono - self._revive_window_start > 900.0:
                     self._revive_window_start = now_mono
                     self._revive_window_count = 0
-                # خيط ميت = إحياء فوري دائماً؛ النبض المتوقف وحده يخضع لهدنة الدوران
-                if stale and not dead:
-                    self._revive_window_count += 1
-                    if self._revive_window_count > 5:
-                        logger.critical(
-                            "🛰️ R70 كلب المراقبة: نبض متوقف (%.0fs) مع دوران إحياء "
-                            "(%d خلال 15 دقيقة) — تخطّ هذه الجولة (آخر نشاط: %s)",
-                            time.time() - self.last_beat,
-                            self._revive_window_count,
-                            self.busy_note or "غير معروف",
-                        )
-                        continue
+                # ✅ FD-FIX1: حماية ضد حلقة الإحياء اللانهائية حتى عند موت الخيط
+                # (مثل Errno 24 Too many open files) — تهدئة 60 ثانية بدل إحياء كل 15 ثانية للأبد
+                self._revive_window_count += 1
+                if self._revive_window_count > 5:
+                    logger.critical(
+                        "🛰️ R70 كلب المراقبة: دوران إحياء متكرر (%d خلال 15 دقيقة · dead=%s) "
+                        "— تهدئة 60s لحماية الموارد (آخر نشاط: %s)",
+                        self._revive_window_count,
+                        dead,
+                        self.busy_note or "غير معروف",
+                    )
+                    time.sleep(45.0)
+                    continue
                 self.revives += 1
                 logger.warning(
                     "🛰️ R70 كلب المراقبة: نبض متوقف (%.0fs) — إحياء #%d (آخر نشاط: %s)",

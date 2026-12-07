@@ -152,6 +152,11 @@ OVERLAY_ALIASES: Dict[str, str] = {
     "b9_macd_gates": "b9_macd_gates",
     "b9": "b9_macd_gates",
     "b9_macd": "b9_macd_gates",
+    # ✅ LMR-GATES1 — بوابة MACD الحية (3D فوق 1D) + RSI الحية فوق 50.
+    "lmr_gates": "lmr_gates",
+    "lmr": "lmr_gates",
+    "macd_rsi_live": "lmr_gates",
+    "live_macd_rsi_gate": "lmr_gates",
 }
 
 KNOWN_OVERLAY_BASES = ("zigzag", "fib", "trendline", "zzfib", "zzfib_e2e",
@@ -162,7 +167,8 @@ KNOWN_OVERLAY_BASES = ("zigzag", "fib", "trendline", "zzfib", "zzfib_e2e",
                        "zzfib_e2e_trendy_quantum_ema_mom",  # QMOM1 — quantum momentum first: quantum-EMA + flexible conditions gate
                        "mtf_ema",  # ✅ MTFEMA1 — MTF EMA متعدد الفريمات
                        "trend_fractal",  # ✅ ROUND32 — مؤشر الترند المستقل (فراكتالات)
-                       "b9_macd_gates")  # ✅ B9 — «ماكد 9B» بوابات MACD متعددة الفريمات
+                       "b9_macd_gates",  # ✅ B9 — «ماكد 9B» بوابات MACD متعددة الفريمات
+                       "lmr_gates")  # ✅ LMR-GATES1 — بوابة MACD الحية + RSI الحية
 
 # أسماء الأعمدة التعاقدية لكل base (للتوثيق والفحص)
 CONTRACT_COLUMNS: Dict[str, List[str]] = {
@@ -250,6 +256,9 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         "ind_zzfetq_zone_lh", "ind_zzfetq_zone_ll",
         "ind_zzfetq_zone_on", "ind_zzfetq_zone_struct",
         "ind_zzfetq_zone_enter", "ind_zzfetq_zone_exit",
+        # ✅ LL-BREAK-GATE1 — أعمدة بوابة «تجاوز أدنى قمة (LL)»
+        "ind_zzfetq_ll_gate_level", "ind_zzfetq_ll_gate_low",
+        "ind_zzfetq_ll_gate_on", "ind_zzfetq_ll_gate_armed", "ind_zzfetq_ll_gate_break",
         # ✅ ZONE-EXIT-TF1 — أعمدة فريم هيكل الخروج (CHoCH على أي فريم)
         "ind_zzfetq_zone_exit_base", "ind_zzfetq_zone_exit_htf_enter",
         "ind_zzfetq_zone_exit_htf_on",
@@ -323,6 +332,9 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         "ind_zzfetqe_zone_lh", "ind_zzfetqe_zone_ll",
         "ind_zzfetqe_zone_on", "ind_zzfetqe_zone_struct",
         "ind_zzfetqe_zone_enter", "ind_zzfetqe_zone_exit",
+        # ✅ LL-BREAK-GATE1 — أعمدة بوابة «تجاوز أدنى قمة (LL)»
+        "ind_zzfetqe_ll_gate_level", "ind_zzfetqe_ll_gate_low",
+        "ind_zzfetqe_ll_gate_on", "ind_zzfetqe_ll_gate_armed", "ind_zzfetqe_ll_gate_break",
         # ✅ ZONE-EXIT-TF1 — أعمدة فريم هيكل الخروج (CHoCH على أي فريم):
         # النسخة الأصلية على فريم الشارت + أحداث/حالة HTF المسقطة سببياً.
         "ind_zzfetqe_zone_exit_base", "ind_zzfetqe_zone_exit_htf_enter",
@@ -376,6 +388,9 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         "ind_zzfetq_zone_lh", "ind_zzfetq_zone_ll",
         "ind_zzfetq_zone_on", "ind_zzfetq_zone_struct",
         "ind_zzfetq_zone_enter", "ind_zzfetq_zone_exit",
+        # ✅ LL-BREAK-GATE1 — أعمدة بوابة «تجاوز أدنى قمة (LL)»
+        "ind_zzfetq_ll_gate_level", "ind_zzfetq_ll_gate_low",
+        "ind_zzfetq_ll_gate_on", "ind_zzfetq_ll_gate_armed", "ind_zzfetq_ll_gate_break",
         "ind_zzfet_dir", "ind_zzfet_p1", "ind_zzfet_p2", "ind_zzfet_i1", "ind_zzfet_i2",
         "ind_zzfet_anchor", "ind_zzfet_range_index",
         "ind_zzfet_level_0", "ind_zzfet_level_0236", "ind_zzfet_level_0382",
@@ -493,6 +508,15 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         "ind_b9g_sub_w_pos", "ind_b9g_sub_d_pos",
         "ind_b9g_sub_4h_core", "ind_b9g_sub_any_above_4h",
         # الديناميكية: ind_b9g_osc_<id>_line|signal|hist لكل نسخة
+    ],
+    "lmr_gates": [
+        "ind_lmr_gate", "ind_lmr_macd_ok", "ind_lmr_rsi_ok",
+        "ind_lmr_macd_upper_line", "ind_lmr_macd_upper_signal",
+        "ind_lmr_macd_upper_hist", "ind_lmr_macd_lower_line",
+        "ind_lmr_macd_lower_signal", "ind_lmr_macd_lower_hist",
+        "ind_lmr_rsi_value", "ind_lmr_rsi_ma",
+        "ind_lmr_rsi_bb_upper", "ind_lmr_rsi_bb_lower",
+        "ind_lmr_rsi_above", "ind_lmr_rsi_cross_up",
     ],
 }
 
@@ -760,6 +784,21 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         zg = p.get("zone_gate")
         if zg is not None:
             out["zone_gate"] = zg
+        # ✅ LL-BREAK-GATE1 — وضع بوابة الدخول ("hh_hl" افتراضي | "ll_high_break" تجاوز أدنى قمة LL)
+        zm = p.get("zone_mode")
+        if zm is not None:
+            out["zone_mode"] = zm
+        # ✅ MTF-STRUCT1 + LL-BREAK-GREEN2 — فصل فريم الهيكل + عدد/لون شموع كسر LL
+        _sr = p.get("structure_resolution")
+        if _sr is not None:
+            out["structure_resolution"] = _sr
+        if p.get("ll_break_bars") is not None:
+            try:
+                out["ll_break_bars"] = max(1, int(p.get("ll_break_bars")))
+            except (TypeError, ValueError):
+                pass
+        if p.get("ll_break_require_green") is not None:
+            out["ll_break_require_green"] = bool(p.get("ll_break_require_green"))
         # ✅ ZONE-EXIT-TF1 — فريم هيكل الخروج (CHoCH LL+LH على أي فريم)
         zxr = p.get("zone_exit_resolution",
                     p.get("exit_resolution", p.get("zone_exit_tf")))
@@ -823,6 +862,21 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         zg = p.get("zone_gate")
         if zg is not None:
             out["zone_gate"] = zg
+        # ✅ LL-BREAK-GATE1 — وضع بوابة الدخول ("hh_hl" افتراضي | "ll_high_break" تجاوز أدنى قمة LL)
+        zm = p.get("zone_mode")
+        if zm is not None:
+            out["zone_mode"] = zm
+        # ✅ MTF-STRUCT1 + LL-BREAK-GREEN2 — فصل فريم الهيكل + عدد/لون شموع كسر LL
+        _sr = p.get("structure_resolution")
+        if _sr is not None:
+            out["structure_resolution"] = _sr
+        if p.get("ll_break_bars") is not None:
+            try:
+                out["ll_break_bars"] = max(1, int(p.get("ll_break_bars")))
+            except (TypeError, ValueError):
+                pass
+        if p.get("ll_break_require_green") is not None:
+            out["ll_break_require_green"] = bool(p.get("ll_break_require_green"))
         # ✅ قالب EMA — الأطوال/الفريم/المصدر/الإزاحة/بوابة الرصة
         el = p.get("ema_lengths", p.get("ema_length", p.get("lengths")))
         if el is not None:
@@ -937,6 +991,21 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         zg = p.get("zone_gate")
         if zg is not None:
             out["zone_gate"] = zg
+        # ✅ LL-BREAK-GATE1 — وضع بوابة الدخول ("hh_hl" افتراضي | "ll_high_break" تجاوز أدنى قمة LL)
+        zm = p.get("zone_mode")
+        if zm is not None:
+            out["zone_mode"] = zm
+        # ✅ MTF-STRUCT1 + LL-BREAK-GREEN2 — فصل فريم الهيكل + عدد/لون شموع كسر LL
+        _sr = p.get("structure_resolution")
+        if _sr is not None:
+            out["structure_resolution"] = _sr
+        if p.get("ll_break_bars") is not None:
+            try:
+                out["ll_break_bars"] = max(1, int(p.get("ll_break_bars")))
+            except (TypeError, ValueError):
+                pass
+        if p.get("ll_break_require_green") is not None:
+            out["ll_break_require_green"] = bool(p.get("ll_break_require_green"))
         # EMA template — lengths/resolution/source/offset/stack gate
         el = p.get("ema_lengths", p.get("ema_length", p.get("lengths")))
         if el is not None:
@@ -1140,6 +1209,8 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
             out["periods"] = tp
         if "confirm_mode" in p:
             out["confirm_mode"] = p["confirm_mode"]
+        if p.get("resolution") is not None:
+            out["resolution"] = p.get("resolution")
     elif base == "b9_macd_gates":
         # ✅ B9 — «ماكد 9B»: نسخ MACD متعددة الفريمات + شجرة شروط قابلة
         # للتركيب (مقارنات قيم عابرة للفريمات) + تسميات فروع الشفافية +
@@ -1158,6 +1229,27 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
             if p.get(k) is not None:
                 out[k] = p[k]
         # ✅ v4 (LIVE1) — وضع إسقاط الفريم الأعلى: confirmed (افتراضي) | live
+        hm = p.get("htf_mode", p.get("projection_mode"))
+        if hm is not None:
+            out["htf_mode"] = str(hm).strip().lower()
+    elif base == "lmr_gates":
+        # ✅ LMR-GATES1 — بوابة MACD الحية (3D فوق 1D) + RSI الحية فوق 50:
+        # الفريمات والمعاملات الثلاثة (الماكد العلوي 3D 5/11/4 · الماكد
+        # السفلي 1D 12/26/4 · RSI 1D 10/14/2 بمستوى 50) + وضع الإسقاط
+        # (live افتراضياً — الشريط النامي مرئي حياً بلا إغلاق) + أيام
+        # الإحماء الحقيقية + المصدر.
+        _lmr_keys = (
+            "macd_upper_timeframe", "macd_upper_fast", "macd_upper_slow",
+            "macd_upper_signal",
+            "macd_lower_timeframe", "macd_lower_fast", "macd_lower_slow",
+            "macd_lower_signal",
+            "rsi_timeframe", "rsi_period", "rsi_ma_length",
+            "rsi_bb_std", "rsi_level",
+            "warmup_days", "source", "warmup_neutral",
+        )
+        for k in _lmr_keys:
+            if p.get(k) is not None:
+                out[k] = p[k]
         hm = p.get("htf_mode", p.get("projection_mode"))
         if hm is not None:
             out["htf_mode"] = str(hm).strip().lower()
@@ -1555,6 +1647,24 @@ def _b9g_columns(b9: Dict[str, Any]) -> Dict[str, List[Optional[float]]]:
     return out
 
 
+def _lmr_columns(lmr: Dict[str, Any]) -> Dict[str, List[Optional[float]]]:
+    """✅ LMR-GATES1: نتيجة lmr_gates → أعمدة ind_lmr_* (lmr_X → ind_lmr_X).
+
+    «بوابة MACD الحية + RSI الحية» — العمود الأساسي ind_lmr_gate (ما تقرأه
+    بوابة التنفيذ أو شروط JSON) + الشفافية ind_lmr_macd_ok/ind_lmr_rsi_ok/
+    ind_lmr_rsi_cross_up/ind_lmr_rsi_above + قيم الرسم ind_lmr_macd_upper/lower_*
+    و ind_lmr_rsi_*.
+    """
+    out: Dict[str, List[Optional[float]]] = {}
+    s = lmr.get("series") or {}
+    for key, vals in s.items():
+        k = str(key)
+        if not k.startswith("lmr_"):
+            continue
+        out["ind_" + k] = vals if vals is not None else []
+    return out
+
+
 def _mtfema_columns(mte: Dict[str, Any]) -> Dict[str, List[Optional[float]]]:
     """✅ MTFEMA1: نتيجة mtf_ema_engine → أعمدة ind_mtfema_* (mtfema_X → ind_mtfema_X).
 
@@ -1641,6 +1751,11 @@ def columns_from_overlays_result(res: Dict[str, Any]) -> Dict[str, List[Optional
     b9g = ovl.get("b9_macd_gates")
     if isinstance(b9g, dict) and b9g.get("series"):
         out.update(_b9g_columns(b9g))
+    # ✅ LMR-GATES1 — أعمدة «بوابة MACD الحية + RSI الحية» lmr_* →
+    # ind_lmr_* (البوابة + شفافية الشرطين + قيم MACD/RSI الحية للرسم).
+    lmr = ovl.get("lmr_gates")
+    if isinstance(lmr, dict) and lmr.get("series"):
+        out.update(_lmr_columns(lmr))
     # ✅ MTFEMA1 — أعمدة MTF EMA (mtfema_X → ind_mtfema_X — خط النسخة
     # الأساسية + خط كل نسخة)
     mte = ovl.get("mtf_ema")
@@ -1744,6 +1859,64 @@ def columns_for_configs(
                     "lines": _trf.get("lines"),
                     "current": _trf.get("current"),
                     "events": _trf.get("events"),
+                }
+            # ✅ LL-BREAK-GATE1 — قسم بوابة «تجاوز أدنى قمة (LL)» للرسم على شارت الباك-تست
+            # (خطوط المقاومة الحمراء وامتداداتها + المناطق الممنوعة والمسموحة + نقاط الاختراق)
+            for _ll_base in (
+                "zzfib_e2e_trendy_quantum_ema",
+                "zzfib_e2e_trendy_quantum_ema_mom",
+                "zzfib_e2e_trendy_quantum",
+            ):
+                _ll_ovl = ovl_res.get(_ll_base)
+                _ll_sec = (_ll_ovl.get("ll_break_gate") if isinstance(_ll_ovl, dict) else None)
+                if isinstance(_ll_sec, dict) and (_ll_sec.get("enabled") or _ll_sec.get("lines")):
+                    sections["ll_break_gate"] = _ll_sec
+                    break
+            # ✅ MTF-STRUCT1 — إحداثيات هيكل الزقزاق + الفيبو (تُرسل كاملة للرسم فوق شارت الباك-تست 1m/15m)
+            for _st_base in (
+                "zzfib_e2e_trendy_quantum_ema",
+                "zzfib_e2e_trendy_quantum_ema_mom",
+                "zzfib_e2e_trendy_quantum",
+                "zzfib_e2e_trendy",
+            ):
+                _st_ovl = ovl_res.get(_st_base)
+                if isinstance(_st_ovl, dict) and (_st_ovl.get("legs") or _st_ovl.get("ranges")):
+                    sections["structure_drawings"] = {
+                        "engine": _st_ovl.get("engine"),
+                        "params": _st_ovl.get("params"),
+                        "structure_mtf": _st_ovl.get("structure_mtf"),
+                        "legs": _st_ovl.get("legs") or [],
+                        "pivots": _st_ovl.get("pivots") or [],
+                        "ranges": _st_ovl.get("ranges") or [],
+                        "current": _st_ovl.get("current"),
+                    }
+                    break
+            # ✅ LMR-GATES1 — قسم بوابة MACD الحية + RSI الحية (للرسم والتقرير):
+            # صدى المعاملات والنسخ (3D/1D/1D) + وضع الإسقاط (live) + مصدر
+            # الإحماء + أحداث العبور الصعودي + فترات فتح البوابة — يصل عبر
+            # indicator_sections إلى نتيجة الباك-تست (chart_data.lmr_gates)
+            # كي يرسمه الفرونت ويقرأه التقرير. استراتيجيات بلا lmr_gates لا
+            # يظهر عندها القسم بت-بت (عقد إضافي بحت).
+            _lmr_ovl = ovl_res.get("lmr_gates")
+            if isinstance(_lmr_ovl, dict) and (_lmr_ovl.get("series") or _lmr_ovl.get("meta")):
+                _lmr_meta = _lmr_ovl.get("meta") or {}
+                sections["lmr_gates"] = {
+                    "engine": _lmr_ovl.get("engine"),
+                    "name": _lmr_ovl.get("name"),
+                    "spec": _lmr_ovl.get("spec"),
+                    "strategy_ar_name": _lmr_ovl.get("strategy_ar_name"),
+                    "bars": _lmr_ovl.get("bars"),
+                    "time_from": _lmr_ovl.get("time_from"),
+                    "time_to": _lmr_ovl.get("time_to"),
+                    "params": (_lmr_meta.get("params_echo") or {}),
+                    "htf_mode": _lmr_meta.get("htf_mode"),
+                    "projection": _lmr_meta.get("projection"),
+                    "instances": _lmr_meta.get("instances") or [],
+                    "counts": _lmr_meta.get("counts") or {},
+                    "cross_events": _lmr_meta.get("cross_events") or [],
+                    "gate_intervals": _lmr_meta.get("gate_intervals") or [],
+                    "warmup_policy": _lmr_meta.get("warmup_policy"),
+                    "conditions": _lmr_meta.get("conditions") or {},
                 }
         return cols, sections
     return cols

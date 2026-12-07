@@ -1184,7 +1184,10 @@ OVERLAY_TYPES = ("zigzag", "fib", "trendline", "zzfib",
                  # Strategy 9B محوّلاً حرفياً — إسقاط سببي confirmed + إحماء
                  # فشل-إغلاق + نافذة تفعيل) — محرك معزول جديد كلياً (أعمدة
                  # b9g_*) — إضافة تسجيل فقط.
-                 "b9_macd_gates")
+                 "b9_macd_gates",
+                 # ✅ LMR-GATES1 — بوابة MACD الحية (3D فوق 1D) + RSI الحية
+                 # فوق 50 — محرك معزول جديد كلياً (أعمدة lmr_*).
+                 "lmr_gates")
 
 
 def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -1256,9 +1259,11 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                                      "extend_leg_to_live", "mode", "depth", "deviation",
                                      "backstep", "launch_touch_ticks",
                                      "trend_periods", "trend_confirm", "trend_gate",
-                                     "zone_gate", "zone_exit_resolution",
+                                     "zone_gate", "zone_mode", "zone_exit_resolution",
                                      "zone_exit_length",
-                                     "zone_resolution", "zone_length"},
+                                     "zone_resolution", "zone_length",
+                                     "structure_resolution", "ll_break_bars",
+                                     "ll_break_require_green"},
         # ✅ QUANTUMEMA1: الكمومية المتوسطة المتحركة الأسية — نفس معاملات
         # الكمومية حرفياً + قالب EMA (الأطوال الستة/فريم الساعة/المصدر/الإزاحة/
         # بوابة الرصة ema_gate: s1/s2/s3 أو "none" للتعطيل)
@@ -1277,7 +1282,7 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                                          "extend_leg_to_live", "mode", "depth", "deviation",
                                          "backstep", "launch_touch_ticks",
                                          "trend_periods", "trend_confirm", "trend_gate",
-                                         "zone_gate", "ema_lengths", "ema_resolution",
+                                         "zone_gate", "zone_mode", "ema_lengths", "ema_resolution",
                                          "ema_source", "ema_offset", "ema_gate",
                                          "ema_stack_mode", "ema_stack_base",
                                          "zone_exit_resolution", "zone_exit_length",
@@ -1285,7 +1290,9 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                                          "peak_exit_use_prev",
                                          "zone_resolution", "zone_length",
                                          "struct_reversal_pct",
-                                         "ema_break_length", "ema_break_drop_pct"},
+                                         "ema_break_length", "ema_break_drop_pct",
+                                         "structure_resolution", "ll_break_bars",
+                                         "ll_break_require_green"},
         # QMOM1: quantum momentum first — same quantum-EMA params verbatim
         # + the flexible conditions gate template (osc_instances: macd/rsi/mom
         # copies, any count, 22 timeframes · osc_conditions: composable
@@ -1297,21 +1304,32 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                                               "extend_leg_to_live", "mode", "depth", "deviation",
                                               "backstep", "launch_touch_ticks",
                                               "trend_periods", "trend_confirm", "trend_gate",
-                                              "zone_gate", "ema_lengths", "ema_resolution",
+                                              "zone_gate", "zone_mode", "ema_lengths", "ema_resolution",
                                               "ema_source", "ema_offset", "ema_gate",
                                               "ema_stack_mode", "ema_stack_base",
                                               "zone_exit_resolution", "zone_exit_length",
                                               "zone_resolution", "zone_length",
-                                              "osc_instances", "osc_conditions"},
+                                              "osc_instances", "osc_conditions",
+                                              "structure_resolution", "ll_break_bars",
+                                              "ll_break_require_green"},
         # ✅ MTFEMA1: MTF EMA — معاملات Pine الأربعة + النسخ المتعددة.
         "mtf_ema": {"length", "source", "offset", "resolution", "instances"},
         # ✅ ROUND32: مؤشر الترند المستقل (فراكتالات Pine) — فترات قالبية بأي طول.
-        "trend_fractal": {"periods", "confirm_mode"},
+        "trend_fractal": {"periods", "confirm_mode", "resolution"},
         # ✅ B9: «ماكد 9B» — نسخ MACD متعددة الفريمات + شجرة شروط قابلة
         # للتركيب (مقارنات قيم عابرة للفريمات) + نافذة تفعيل للإشارة
         # + وضع إسقاط HTF (v4 · LIVE1: confirmed | live).
         "b9_macd_gates": {"instances", "conditions", "sub_labels",
                            "active_start", "active_end", "htf_mode"},
+        # ✅ LMR-GATES1 — فريمات ومعاملات الماكدين (3D 5/11/4 · 1D 12/26/4)
+        # وRSI (1D 10/14/2 · مستوى 50) + وضع الإسقاط الحي + الإحماء.
+        "lmr_gates": {"macd_upper_timeframe", "macd_upper_fast",
+                      "macd_upper_slow", "macd_upper_signal",
+                      "macd_lower_timeframe", "macd_lower_fast",
+                      "macd_lower_slow", "macd_lower_signal",
+                      "rsi_timeframe", "rsi_period", "rsi_ma_length",
+                      "rsi_bb_std", "rsi_level", "htf_mode", "warmup_days",
+                      "source", "warmup_neutral"},
         "zigzag": {"length", "extend_right"},
         "trendline": {"period", "max_pairs"},
     }
@@ -1367,6 +1385,10 @@ def compute_overlays(
         # تكوين الاستراتيجية يحسبه دائماً)؛ في طلب «كل الأنواع» الافتراضي
         # للوحات الحي نتجاوزه (لا حساب MACD متعدد الفريمات بلا طلب).
         wanted.discard("b9_macd_gates")
+        # ✅ LMR-GATES1 — نفس الحماية: بوابة استراتيجية (طلبها الصريح من
+        # تكوين الاستراتيجية يحسبها)؛ في طلب «كل الأنواع» الافتراضي للوحات
+        # الحي نتجاوزها (لا حساب MACD/RSI متعدد الفريمات بلا طلب).
+        wanted.discard("lmr_gates")
 
     t, o, h, l, c = _norm_candles(candles)
     N = len(c)
@@ -1486,5 +1508,17 @@ def compute_overlays(
         from app.services.indicators.overlays_b9_macd_gates import b9_macd_gates
         b9_params = _normalize_overlay_params("b9_macd_gates", params.get("b9_macd_gates") or {})
         out["overlays"]["b9_macd_gates"] = b9_macd_gates(candles, **b9_params)
+
+    if "lmr_gates" in wanted:
+        # ✅ LMR-GATES1 — بوابة MACD الحية (3D 5/11/4 فوق 1D 12/26/4) + RSI
+        # الحية (1D 10/14/2 فوق 50) — استدعاء مؤجل للمحرك المعزول الجديد:
+        # القيم الحية لا تعتمد الإغلاق (الشريط النامي مرئي ومحدّث بإغلاق
+        # كل شمعة دقيقة — LIVE1 مثل TradingView الحي) · الإحماء بشموع
+        # حقيقية قبل النافذة (سياق محرك الباك-تست) · فشل-إغلاق. السلاسل:
+        # lmr_gate (الأساسية) + lmr_macd_ok/lmr_rsi_ok/lmr_rsi_cross_up
+        # (الشفافية) + lmr_macd_upper/lower_* و lmr_rsi_* (قيم الرسم).
+        from app.services.indicators.overlays_lmr_gates import lmr_gates
+        lmr_params = _normalize_overlay_params("lmr_gates", params.get("lmr_gates") or {})
+        out["overlays"]["lmr_gates"] = lmr_gates(candles, **lmr_params)
 
     return out

@@ -1,0 +1,174 @@
+{
+  "name": "BASE-مرجع #10002245 · CKBUSDT · G2: بلا EMA · مبلغ ثابت $100 · بدون EMA1500 · هو مرجع المقارنة لـ LMR-10002245 · 2026-01-01 → 2026-05-07",
+  "description": "【ما هذا التنفيذ】\nتكوين #10002245 من مجموعة G2 (بلا أي بوابة EMA على الدخول — إشارات S1/S2/S3 وحدها) — نسخة المرجع للمقارنة (بلا بوابة LMR).\nهو المرجع الذي يقاس عليه LMR-10002245: نفس الكود والبيانات والنافذة والمعاملات تماماً — الفرق الوحيد لدى نظيره LMR هو مؤشر المومنتوم + بوابة التنفيذ ind_lmr_gate.\n\n【النافذة والتنفيذ】\nالنافذة: 2026-01-01 → 2026-05-07 · السوق: Binance · الرمز: CKBUSDT · رأس المال: $300.0 · حد الصفقات المتزامنة: 3.\nالتنفيذ على فريم الدقيقة 1m · هيكل الزقزاق-فيب على 15m (إشارات S1/S2/S3 من محرك ALMIGHTY).\nبلا بوابة رصة EMA على الدخول — الدخول على إشارة S1/S2/S3 وحدها.\n\n【بوابات التنفيذ عند الشراء】\n   - بوابة trendfloor (ind_trf_p200_lower): السعر فوق ind_trf_p200_lower — أرضية الاتجاه\n\n【إدارة الصفقة】\nمبلغ ثابت 100.0$ لكل صفقة (بلا تراكم) · تريلينق 6.0% · بلا عمولة/انزلاق (Zero-Fee).\n\n【نتيجة الجولة المحلية المرجعية (نفس الكود والبيانات والنافذة)】\nهذا المرجع محلياً: +0.20% · 19 صفقة · WR 57.9% · نظيره LMR-10002245: +2.85% · 6 صفقات · WR 83.3% · PF 2.86 · حجب 13 محاولة شراء.",
+  "mode": "standard",
+  "start_date": "2026-01-01T00:00:00Z",
+  "end_date": "2026-05-07T23:59:59Z",
+  "days": null,
+  "timeframe": "1m",
+  "timezone": "UTC",
+  "tz_offset_minutes": 0,
+  "market": "crypto",
+  "symbols": [
+    "CKBUSDT"
+  ],
+  "strategy_config": {
+    "name": "BASE #10002245 — CKBUSDT (بدون EMA كلها · ثابت $100)",
+    "version": "1.0.0",
+    "description": "تكوين #10002245: تكوين #10002220 (ثابت $100 بدون بوابة/شراء التريلينق) · بدون EMA كلها + المرجع المقابل (بدون بوابة LMR) للمقارنة المتكافئة.",
+    "base_timeframe": "1m",
+    "position_side": "long",
+    "indicators": [
+      {
+        "name": "zigzag_fib_e2e_trendy_quantum_ema",
+        "type": "support_resistance",
+        "params": {
+          "mode": "luxalgo",
+          "length": 100,
+          "touch_level": 0.618,
+          "trend_periods": [
+            7,
+            15,
+            25
+          ],
+          "trend_confirm": "majority",
+          "trend_gate": "none",
+          "zone_gate": [
+            "s1",
+            "s2",
+            "s3"
+          ],
+          "ema_lengths": [],
+          "ema_resolution": "60",
+          "ema_source": "close",
+          "ema_offset": 0,
+          "ema_gate": "none",
+          "zone_exit_resolution": "5m",
+          "zone_exit_length": 113,
+          "struct_reversal_pct": 22,
+          "zone_mode": "ll_high_break",
+          "structure_resolution": "15m",
+          "ll_break_bars": 2,
+          "ll_break_require_green": true
+        },
+        "enabled": true,
+        "timeframe": "15m"
+      },
+      {
+        "name": "trend_fractal",
+        "type": "trend",
+        "params": {
+          "periods": [
+            50,
+            100,
+            200,
+            350
+          ],
+          "resolution": "15m"
+        },
+        "enabled": true
+      }
+    ],
+    "execution_gates": [
+      {
+        "enabled": true,
+        "on": "entry",
+        "column": "ind_trf_p200_lower",
+        "require": "price_above",
+        "side": "long",
+        "name": "trendfloor-p200"
+      }
+    ],
+    "entry_rules": [
+      {
+        "name": "ALMIGHTY S1 · الاختراق الكامل المؤكد + بلا EMA كلها — إشارة الدخول وحدها",
+        "condition": {
+          "type": "indicator_value",
+          "operator": ">",
+          "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s1",
+          "right_value": 0
+        },
+        "position_side": "long",
+        "weight": 0.34,
+        "enabled": true
+      },
+      {
+        "name": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + بلا EMA كلها — إشارة الدخول وحدها",
+        "condition": {
+          "type": "indicator_value",
+          "operator": ">",
+          "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s2",
+          "right_value": 0
+        },
+        "position_side": "long",
+        "weight": 0.33,
+        "enabled": true
+      },
+      {
+        "name": "ALMIGHTY S3 · الامتصاص قبل الاختراق + بلا EMA كلها — إشارة الدخول وحدها",
+        "condition": {
+          "type": "indicator_value",
+          "operator": ">",
+          "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s3",
+          "right_value": 0
+        },
+        "position_side": "long",
+        "weight": 0.33,
+        "enabled": true
+      }
+    ],
+    "exit_rules": [],
+    "risk_management": {
+      "stop_loss_percentage": 2.0,
+      "take_profit_percentage": 99.0
+    }
+  },
+  "initial_capital": 300.0,
+  "position_sizing": "fixed_usd",
+  "position_size_percent": 100.0,
+  "max_positions": 3,
+  "pyramid_only_in_profit": true,
+  "compounding": false,
+  "multi_position_compounding": false,
+  "position_size_usd": 100.0,
+  "commission_rate": 0.0,
+  "slippage_percent": 0.0,
+  "fill_model": "next_open",
+  "stop_loss_percent": null,
+  "take_profit_percent": null,
+  "take_profit_splits": [
+    {
+      "gain_percent": 5.0,
+      "size_percent": 70.0,
+      "name": "TP1 +5% (70%)"
+    },
+    {
+      "gain_percent": 10.0,
+      "size_percent": 10.0,
+      "name": "TP2 +10% (10%)"
+    },
+    {
+      "gain_percent": 15.0,
+      "size_percent": 10.0,
+      "name": "TP3 +15% (10%)"
+    }
+  ],
+  "structure_split_exits": null,
+  "dca_rebuy_drops_pct": null,
+  "trailing_stop_percent": 6.0,
+  "trailing_stop_mode": null,
+  "trailing_reclaim_gate": false,
+  "trailing_reclaim_bars": 2,
+  "trailing_reclaim_initial_usd": 10.0,
+  "trailing_reclaim_boosted_usd": 100.0,
+  "trailing_reclaim_cycle_col": null,
+  "trailing_reclaim_auto_buy": false,
+  "max_daily_loss_percent": null,
+  "enable_short_selling": false,
+  "enable_margin": false,
+  "leverage": 1.0,
+  "require_confirmation": false,
+  "exit_strategy": null,
+  "symbol": "CKBUSDT",
+  "trailing_reclaim_require_green": true
+}

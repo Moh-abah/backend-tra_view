@@ -1,0 +1,3790 @@
+{
+ "tag": "baseline-15m",
+ "summary": {
+  "total_pnl_percent": 13.371227930353957,
+  "final_capital": 340.1136837910619,
+  "max_drawdown_percent": 10.116173595782978,
+  "total_trades": 33,
+  "winning_trades": 22,
+  "losing_trades": 11
+ },
+ "n_trades": 33,
+ "win_rate": 66.66666666666667,
+ "exec_ltf": null,
+ "ll_gate": {
+  "enabled": true,
+  "zone_mode": "ll_high_break",
+  "name_ar": "تجاوز أدنى قمة (LL)",
+  "spec": "LL-BREAK-GATE1",
+  "params": {
+   "zone_mode": "ll_high_break",
+   "length": 100
+  },
+  "exec_ltf_enabled": false,
+  "exec_ltf_timeframe": null,
+  "by_symbol": {
+   "LUNCUSDT": {
+    "enabled": true,
+    "zone_mode": "ll_high_break",
+    "lines": [
+     {
+      "id": 1,
+      "price": 4.384e-05,
+      "start_bar": 792,
+      "start_time": 1767938400000,
+      "confirmed_bar": 892,
+      "confirmed_time": 1768028400000,
+      "end_bar": 901,
+      "end_time": 1768036500000,
+      "extend_to_bar": 1380,
+      "extend_to_time": 1768467600000,
+      "low_price": 4.167e-05,
+      "low_bar": 722,
+      "low_time": 1767875400000,
+      "status": "broken",
+      "break_bar": 901,
+      "break_time": 1768036500000,
+      "break_price": 4.399e-05,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 2,
+      "price": 4.445e-05,
+      "start_bar": 1280,
+      "start_time": 1768377600000,
+      "confirmed_bar": 1380,
+      "confirmed_time": 1768467600000,
+      "end_bar": 1603,
+      "end_time": 1768668300000,
+      "extend_to_bar": 1603,
+      "extend_to_time": 1768668300000,
+      "low_price": 4.182e-05,
+      "low_bar": 1113,
+      "low_time": 1768227300000,
+      "status": "superseded",
+      "break_bar": null,
+      "break_time": null,
+      "break_price": null,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 3,
+      "price": 4.445e-05,
+      "start_bar": 1280,
+      "start_time": 1768377600000,
+      "confirmed_bar": 1603,
+      "confirmed_time": 1768668300000,
+      "end_bar": 1828,
+      "end_time": 1768870800000,
+      "extend_to_bar": 1828,
+      "extend_to_time": 1768870800000,
+      "low_price": 4.028e-05,
+      "low_bar": 1503,
+      "low_time": 1768578300000,
+      "status": "superseded",
+      "break_bar": null,
+      "break_time": null,
+      "break_price": null,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 4,
+      "price": 4.379e-05,
+      "start_bar": 1596,
+      "start_time": 1768662000000,
+      "confirmed_bar": 1828,
+      "confirmed_time": 1768870800000,
+      "end_bar": 2544,
+      "end_time": 1769515200000,
+      "extend_to_bar": 2544,
+      "extend_to_time": 1769515200000,
+      "low_price": 3.634e-05,
+      "low_bar": 1728,
+      "low_time": 1768780800000,
+      "status": "superseded",
+      "break_bar": null,
+      "break_time": null,
+      "break_price": null,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 5,
+      "price": 3.843e-05,
+      "start_bar": 2444,
+      "start_time": 1769425200000,
+      "confirmed_bar": 2544,
+      "confirmed_time": 1769515200000,
+      "end_bar": 2848,
+      "end_time": 1769788800000,
+      "extend_to_bar": 2848,
+      "extend_to_time": 1769788800000,
+      "low_price": 3.545e-05,
+      "low_bar": 2383,
+      "low_time": 1769370300000,
+      "status": "superseded",
+      "break_bar": null,
+      "break_time": null,
+      "break_price": null,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 6,
+      "price": 3.828e-05,
+      "start_bar": 2673,
+      "start_time": 1769631300000,
+      "confirmed_bar": 2848,
+      "confirmed_time": 1769788800000,
+      "end_bar": 2861,
+      "end_time": 1769800500000,
+      "extend_to_bar": 3343,
+      "extend_to_time": 1770234300000,
+      "low_price": 3.544e-05,
+      "low_bar": 2748,
+      "low_time": 1769698800000,
+      "status": "broken",
+      "break_bar": 2861,
+      "break_time": 1769800500000,
+      "break_price": 3.88e-05,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 7,
+      "price": 3.787e-05,
+      "start_bar": 3140,
+      "start_time": 1770051600000,
+      "confirmed_bar": 3343,
+      "confirmed_time": 1770234300000,
+      "end_bar": 3626,
+      "end_time": 1770489000000,
+      "extend_to_bar": 3626,
+      "extend_to_time": 1770489000000,
+      "low_price": 3.538e-05,
+      "low_bar": 3243,
+      "low_time": 1770144300000,
+      "status": "superseded",
+      "break_bar": null,
+      "break_time": null,
+      "break_price": null,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 8,
+      "price": 3.764e-05,
+      "start_bar": 3526,
+      "start_time": 1770399000000,
+      "confirmed_bar": 3626,
+      "confirmed_time": 1770489000000,
+      "end_bar": 4809,
+      "end_time": 1771553700000,
+      "extend_to_bar": 5468,
+      "extend_to_time": 1772146800000,
+      "low_price": 3.012e-05,
+      "low_bar": 3456,
+      "low_time": 1770336000000,
+      "status": "broken",
+      "break_bar": 4809,
+      "break_time": 1771553700000,
+      "break_price": 3.777e-05,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 9,
+      "price": 3.788e-05,
+      "start_bar": 5368,
+      "start_time": 1772056800000,
+      "confirmed_bar": 5468,
+      "confirmed_time": 1772146800000,
+      "end_bar": 5471,
+      "end_time": 1772149500000,
+      "extend_to_bar": 6455,
+      "extend_to_time": 1773035100000,
+      "low_price": 3.395e-05,
+      "low_bar": 5106,
+      "low_time": 1771821000000,
+      "status": "broken",
+      "break_bar": 5471,
+      "break_time": 1772149500000,
+      "break_price": 3.797e-05,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 10,
+      "price": 4.557e-05,
+      "start_bar": 6038,
+      "start_time": 1772659800000,
+      "confirmed_bar": 6455,
+      "confirmed_time": 1773035100000,
+      "end_bar": 8011,
+      "end_time": 1774435500000,
+      "extend_to_bar": 8011,
+      "extend_to_time": 1774435500000,
+      "low_price": 4e-05,
+      "low_bar": 6355,
+      "low_time": 1772945100000,
+      "status": "superseded",
+      "break_bar": null,
+      "break_time": null,
+      "break_price": null,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 11,
+      "price": 3.951e-05,
+      "start_bar": 7911,
+      "start_time": 1774345500000,
+      "confirmed_bar": 8011,
+      "confirmed_time": 1774435500000,
+      "end_bar": 8015,
+      "end_time": 1774439100000,
+      "extend_to_bar": 8418,
+      "extend_to_time": 1774801800000,
+      "low_price": 3.608e-05,
+      "low_bar": 7812,
+      "low_time": 1774256400000,
+      "status": "broken",
+      "break_bar": 8015,
+      "break_time": 1774439100000,
+      "break_price": 3.954e-05,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 12,
+      "price": 3.738e-05,
+      "start_bar": 8318,
+      "start_time": 1774711800000,
+      "confirmed_bar": 8418,
+      "confirmed_time": 1774801800000,
+      "end_bar": 8543,
+      "end_time": 1774914300000,
+      "extend_to_bar": 8543,
+      "extend_to_time": 1774914300000,
+      "low_price": 3.624e-05,
+      "low_bar": 8249,
+      "low_time": 1774649700000,
+      "status": "superseded",
+      "break_bar": null,
+      "break_time": null,
+      "break_price": null,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 13,
+      "price": 3.738e-05,
+      "start_bar": 8318,
+      "start_time": 1774711800000,
+      "confirmed_bar": 8543,
+      "confirmed_time": 1774914300000,
+      "end_bar": 9312,
+      "end_time": 1775606400000,
+      "extend_to_bar": 9383,
+      "extend_to_time": 1775670300000,
+      "low_price": 3.529e-05,
+      "low_bar": 8443,
+      "low_time": 1774824300000,
+      "status": "broken",
+      "break_bar": 9312,
+      "break_time": 1775606400000,
+      "break_price": 3.739e-05,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 14,
+      "price": 3.72e-05,
+      "start_bar": 9138,
+      "start_time": 1775449800000,
+      "confirmed_bar": 9383,
+      "confirmed_time": 1775670300000,
+      "end_bar": 9484,
+      "end_time": 1775761200000,
+      "extend_to_bar": 10557,
+      "extend_to_time": 1776726900000,
+      "low_price": 3.555e-05,
+      "low_bar": 9283,
+      "low_time": 1775580300000,
+      "status": "broken",
+      "break_bar": 9484,
+      "break_time": 1775761200000,
+      "break_price": 3.724e-05,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     },
+     {
+      "id": 15,
+      "price": 4.74e-05,
+      "start_bar": 10302,
+      "start_time": 1776497400000,
+      "confirmed_bar": 10557,
+      "confirmed_time": 1776726900000,
+      "end_bar": 10833,
+      "end_time": 1776975300000,
+      "extend_to_bar": 12191,
+      "extend_to_time": 1778197500000,
+      "low_price": 4.078e-05,
+      "low_bar": 10457,
+      "low_time": 1776636900000,
+      "status": "broken",
+      "break_bar": 10833,
+      "break_time": 1776975300000,
+      "break_price": 4.81e-05,
+      "style": {
+       "color": "#E53935",
+       "dash": "dashed",
+       "width": 2
+      }
+     }
+    ],
+    "zones": [
+     {
+      "state": "forbidden",
+      "label_ar": "منطقة ممنوعة (تحت أدنى قمة LL)",
+      "start_bar": 0,
+      "start_time": 1767225600000,
+      "end_bar": 508,
+      "end_time": 1767682800000,
+      "gate_level": null,
+      "low_price": null,
+      "break_bar": null,
+      "break_time": null
+     },
+     {
+      "state": "allowed",
+      "label_ar": "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)",
+      "start_bar": 508,
+      "start_time": 1767682800000,
+      "end_bar": 892,
+      "end_time": 1768028400000,
+      "gate_level": null,
+      "low_price": null,
+      "break_bar": null,
+      "break_time": null
+     },
+     {
+      "state": "forbidden",
+      "label_ar": "منطقة ممنوعة (تحت أدنى قمة LL)",
+      "start_bar": 892,
+      "start_time": 1768028400000,
+      "end_bar": 901,
+      "end_time": 1768036500000,
+      "gate_level": 4.384e-05,
+      "low_price": 4.167e-05,
+      "break_bar": 901,
+      "break_time": 1768036500000
+     },
+     {
+      "state": "allowed",
+      "label_ar": "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)",
+      "start_bar": 901,
+      "start_time": 1768036500000,
+      "end_bar": 1380,
+      "end_time": 1768467600000,
+      "gate_level": 4.384e-05,
+      "low_price": 4.167e-05,
+      "break_bar": null,
+      "break_time": null
+     },
+     {
+      "state": "forbidden",
+      "label_ar": "منطقة ممنوعة (تحت أدنى قمة LL)",
+      "start_bar": 1380,
+      "start_time": 1768467600000,
+      "end_bar": 2861,
+      "end_time": 1769800500000,
+      "gate_level": 3.828e-05,
+      "low_price": 3.544e-05,
+      "break_bar": 2861,
+      "break_time": 1769800500000
+     },
+     {
+      "state": "allowed",
+      "label_ar": "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)",
+      "start_bar": 2861,
+      "start_time": 1769800500000,
+      "end_bar": 3343,
+      "end_time": 1770234300000,
+      "gate_level": 3.828e-05,
+      "low_price": 3.544e-05,
+      "break_bar": null,
+      "break_time": null
+     },
+     {
+      "state": "forbidden",
+      "label_ar": "منطقة ممنوعة (تحت أدنى قمة LL)",
+      "start_bar": 3343,
+      "start_time": 1770234300000,
+      "end_bar": 4809,
+      "end_time": 1771553700000,
+      "gate_level": 3.764e-05,
+      "low_price": 3.012e-05,
+      "break_bar": 4809,
+      "break_time": 1771553700000
+     },
+     {
+      "state": "allowed",
+      "label_ar": "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)",
+      "start_bar": 4809,
+      "start_time": 1771553700000,
+      "end_bar": 5468,
+      "end_time": 1772146800000,
+      "gate_level": 3.764e-05,
+      "low_price": 3.012e-05,
+      "break_bar": null,
+      "break_time": null
+     },
+     {
+      "state": "forbidden",
+      "label_ar": "منطقة ممنوعة (تحت أدنى قمة LL)",
+      "start_bar": 5468,
+      "start_time": 1772146800000,
+      "end_bar": 5471,
+      "end_time": 1772149500000,
+      "gate_level": 3.788e-05,
+      "low_price": 3.395e-05,
+      "break_bar": 5471,
+      "break_time": 1772149500000
+     },
+     {
+      "state": "allowed",
+      "label_ar": "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)",
+      "start_bar": 5471,
+      "start_time": 1772149500000,
+      "end_bar": 6455,
+      "end_time": 1773035100000,
+      "gate_level": 3.788e-05,
+      "low_price": 3.395e-05,
+      "break_bar": null,
+      "break_time": null
+     },
+     {
+      "state": "forbidden",
+      "label_ar": "منطقة ممنوعة (تحت أدنى قمة LL)",
+      "start_bar": 6455,
+      "start_time": 1773035100000,
+      "end_bar": 8015,
+      "end_time": 1774439100000,
+      "gate_level": 3.951e-05,
+      "low_price": 3.608e-05,
+      "break_bar": 8015,
+      "break_time": 1774439100000
+     },
+     {
+      "state": "allowed",
+      "label_ar": "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)",
+      "start_bar": 8015,
+      "start_time": 1774439100000,
+      "end_bar": 8418,
+      "end_time": 1774801800000,
+      "gate_level": 3.951e-05,
+      "low_price": 3.608e-05,
+      "break_bar": null,
+      "break_time": null
+     },
+     {
+      "state": "forbidden",
+      "label_ar": "منطقة ممنوعة (تحت أدنى قمة LL)",
+      "start_bar": 8418,
+      "start_time": 1774801800000,
+      "end_bar": 9312,
+      "end_time": 1775606400000,
+      "gate_level": 3.738e-05,
+      "low_price": 3.529e-05,
+      "break_bar": 9312,
+      "break_time": 1775606400000
+     },
+     {
+      "state": "allowed",
+      "label_ar": "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)",
+      "start_bar": 9312,
+      "start_time": 1775606400000,
+      "end_bar": 9383,
+      "end_time": 1775670300000,
+      "gate_level": 3.738e-05,
+      "low_price": 3.529e-05,
+      "break_bar": null,
+      "break_time": null
+     },
+     {
+      "state": "forbidden",
+      "label_ar": "منطقة ممنوعة (تحت أدنى قمة LL)",
+      "start_bar": 9383,
+      "start_time": 1775670300000,
+      "end_bar": 9484,
+      "end_time": 1775761200000,
+      "gate_level": 3.72e-05,
+      "low_price": 3.555e-05,
+      "break_bar": 9484,
+      "break_time": 1775761200000
+     },
+     {
+      "state": "allowed",
+      "label_ar": "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)",
+      "start_bar": 9484,
+      "start_time": 1775761200000,
+      "end_bar": 10557,
+      "end_time": 1776726900000,
+      "gate_level": 3.72e-05,
+      "low_price": 3.555e-05,
+      "break_bar": null,
+      "break_time": null
+     },
+     {
+      "state": "forbidden",
+      "label_ar": "منطقة ممنوعة (تحت أدنى قمة LL)",
+      "start_bar": 10557,
+      "start_time": 1776726900000,
+      "end_bar": 10833,
+      "end_time": 1776975300000,
+      "gate_level": 4.74e-05,
+      "low_price": 4.078e-05,
+      "break_bar": 10833,
+      "break_time": 1776975300000
+     },
+     {
+      "state": "allowed",
+      "label_ar": "بوابة دخول مفتوحة (تجاوز أدنى قمة LL)",
+      "start_bar": 10833,
+      "start_time": 1776975300000,
+      "end_bar": 12191,
+      "end_time": 1778197500000,
+      "gate_level": 4.74e-05,
+      "low_price": 4.078e-05,
+      "break_bar": null,
+      "break_time": null
+     }
+    ],
+    "breakouts": [
+     {
+      "bar": 901,
+      "time": 1768036500000,
+      "close": 4.399e-05,
+      "gate_level": 4.384e-05,
+      "peak_bar": 792,
+      "peak_time": 1767938400000,
+      "low_price": 4.167e-05,
+      "low_bar": 722,
+      "low_time": 1767875400000
+     },
+     {
+      "bar": 2861,
+      "time": 1769800500000,
+      "close": 3.88e-05,
+      "gate_level": 3.828e-05,
+      "peak_bar": 2673,
+      "peak_time": 1769631300000,
+      "low_price": 3.544e-05,
+      "low_bar": 2748,
+      "low_time": 1769698800000
+     },
+     {
+      "bar": 4809,
+      "time": 1771553700000,
+      "close": 3.777e-05,
+      "gate_level": 3.764e-05,
+      "peak_bar": 3526,
+      "peak_time": 1770399000000,
+      "low_price": 3.012e-05,
+      "low_bar": 3456,
+      "low_time": 1770336000000
+     },
+     {
+      "bar": 5471,
+      "time": 1772149500000,
+      "close": 3.797e-05,
+      "gate_level": 3.788e-05,
+      "peak_bar": 5368,
+      "peak_time": 1772056800000,
+      "low_price": 3.395e-05,
+      "low_bar": 5106,
+      "low_time": 1771821000000
+     },
+     {
+      "bar": 8015,
+      "time": 1774439100000,
+      "close": 3.954e-05,
+      "gate_level": 3.951e-05,
+      "peak_bar": 7911,
+      "peak_time": 1774345500000,
+      "low_price": 3.608e-05,
+      "low_bar": 7812,
+      "low_time": 1774256400000
+     },
+     {
+      "bar": 9312,
+      "time": 1775606400000,
+      "close": 3.739e-05,
+      "gate_level": 3.738e-05,
+      "peak_bar": 8318,
+      "peak_time": 1774711800000,
+      "low_price": 3.529e-05,
+      "low_bar": 8443,
+      "low_time": 1774824300000
+     },
+     {
+      "bar": 9484,
+      "time": 1775761200000,
+      "close": 3.724e-05,
+      "gate_level": 3.72e-05,
+      "peak_bar": 9138,
+      "peak_time": 1775449800000,
+      "low_price": 3.555e-05,
+      "low_bar": 9283,
+      "low_time": 1775580300000
+     },
+     {
+      "bar": 10833,
+      "time": 1776975300000,
+      "close": 4.81e-05,
+      "gate_level": 4.74e-05,
+      "peak_bar": 10302,
+      "peak_time": 1776497400000,
+      "low_price": 4.078e-05,
+      "low_bar": 10457,
+      "low_time": 1776636900000
+     }
+    ],
+    "breakouts_1m": [],
+    "current": {
+     "zone_on": true,
+     "state": "allowed",
+     "gate_level": 4.74e-05,
+     "low_price": 4.078e-05
+    },
+    "counts": {
+     "lines_total": 15,
+     "breakouts": 8,
+     "superseded": 7,
+     "active": 0,
+     "forbidden_zones": 9,
+     "allowed_zones": 9
+    }
+   }
+  }
+ },
+ "trailing_reclaim": {
+  "enabled": true,
+  "bars_required": 2,
+  "auto_buy_enabled": true,
+  "cycle_sizing_enabled": true,
+  "initial_usd": 10.0,
+  "boosted_usd": 100.0,
+  "spec": "TRAIL-RECLAIM-AUTOBUY1",
+  "by_symbol": {
+   "LUNCUSDT": {
+    "enabled": true,
+    "bars_required": 2,
+    "auto_buy_enabled": true,
+    "cycle_sizing_enabled": true,
+    "initial_usd": 10.0,
+    "boosted_usd": 100.0,
+    "exec_ltf_enabled": false,
+    "exec_ltf_timeframe": null,
+    "exec_ltf_green_required": false,
+    "exec_ltf_bars_required": null,
+    "exec_ltf_fill": "next_open",
+    "lines": [
+     {
+      "id": 1,
+      "direction": "long",
+      "ref_price": 4.249e-05,
+      "lock_bar": 5595,
+      "lock_time": 1772261100,
+      "end_bar": 5644,
+      "end_time": 1772305200,
+      "status": "reclaimed",
+      "reclaim_bar": 5644,
+      "reclaim_time": 1772305200,
+      "reclaim_close": 4.374e-05,
+      "auto_buy_triggered": false,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 2,
+      "direction": "long",
+      "ref_price": 4.668e-05,
+      "lock_bar": 5652,
+      "lock_time": 1772312400,
+      "end_bar": 5660,
+      "end_time": 1772319600,
+      "status": "superseded",
+      "reclaim_bar": null,
+      "reclaim_time": null,
+      "reclaim_close": null,
+      "auto_buy_triggered": false,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 3,
+      "direction": "long",
+      "ref_price": 4.532e-05,
+      "lock_bar": 5660,
+      "lock_time": 1772319600,
+      "end_bar": 5671,
+      "end_time": 1772329500,
+      "status": "reclaimed",
+      "reclaim_bar": 5671,
+      "reclaim_time": 1772329500,
+      "reclaim_close": 4.555e-05,
+      "auto_buy_triggered": true,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 4,
+      "direction": "long",
+      "ref_price": 4.532e-05,
+      "lock_bar": 5673,
+      "lock_time": 1772331300,
+      "end_bar": 5714,
+      "end_time": 1772368200,
+      "status": "reclaimed",
+      "reclaim_bar": 5714,
+      "reclaim_time": 1772368200,
+      "reclaim_close": 4.543e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 5,
+      "direction": "long",
+      "ref_price": 4.532e-05,
+      "lock_bar": 5715,
+      "lock_time": 1772369100,
+      "end_bar": 5733,
+      "end_time": 1772385300,
+      "status": "superseded",
+      "reclaim_bar": null,
+      "reclaim_time": null,
+      "reclaim_close": null,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 6,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 5733,
+      "lock_time": 1772385300,
+      "end_bar": 5821,
+      "end_time": 1772464500,
+      "status": "reclaimed",
+      "reclaim_bar": 5821,
+      "reclaim_time": 1772464500,
+      "reclaim_close": 4.366e-05,
+      "auto_buy_triggered": false,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 7,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 5827,
+      "lock_time": 1772469900,
+      "end_bar": 5866,
+      "end_time": 1772505000,
+      "status": "reclaimed",
+      "reclaim_bar": 5866,
+      "reclaim_time": 1772505000,
+      "reclaim_close": 4.378e-05,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 8,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 5890,
+      "lock_time": 1772526600,
+      "end_bar": 5903,
+      "end_time": 1772538300,
+      "status": "reclaimed",
+      "reclaim_bar": 5903,
+      "reclaim_time": 1772538300,
+      "reclaim_close": 4.375e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 9,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 5908,
+      "lock_time": 1772542800,
+      "end_bar": 5911,
+      "end_time": 1772545500,
+      "status": "reclaimed",
+      "reclaim_bar": 5911,
+      "reclaim_time": 1772545500,
+      "reclaim_close": 4.352e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 10,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 5914,
+      "lock_time": 1772548200,
+      "end_bar": 5919,
+      "end_time": 1772552700,
+      "status": "reclaimed",
+      "reclaim_bar": 5919,
+      "reclaim_time": 1772552700,
+      "reclaim_close": 4.354e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 11,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 5922,
+      "lock_time": 1772555400,
+      "end_bar": 5924,
+      "end_time": 1772557200,
+      "status": "reclaimed",
+      "reclaim_bar": 5924,
+      "reclaim_time": 1772557200,
+      "reclaim_close": 4.363e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 12,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 5939,
+      "lock_time": 1772570700,
+      "end_bar": 5989,
+      "end_time": 1772615700,
+      "status": "reclaimed",
+      "reclaim_bar": 5989,
+      "reclaim_time": 1772615700,
+      "reclaim_close": 4.365e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 13,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 5998,
+      "lock_time": 1772623800,
+      "end_bar": 6000,
+      "end_time": 1772625600,
+      "status": "reclaimed",
+      "reclaim_bar": 6000,
+      "reclaim_time": 1772625600,
+      "reclaim_close": 4.379e-05,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 14,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 6001,
+      "lock_time": 1772626500,
+      "end_bar": 6008,
+      "end_time": 1772632800,
+      "status": "reclaimed",
+      "reclaim_bar": 6008,
+      "reclaim_time": 1772632800,
+      "reclaim_close": 4.366e-05,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 15,
+      "direction": "long",
+      "ref_price": 4.351e-05,
+      "lock_bar": 6100,
+      "lock_time": 1772715600,
+      "end_bar": 6112,
+      "end_time": 1772726400,
+      "status": "superseded",
+      "reclaim_bar": null,
+      "reclaim_time": null,
+      "reclaim_close": null,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 16,
+      "direction": "long",
+      "ref_price": 4.32e-05,
+      "lock_bar": 6112,
+      "lock_time": 1772726400,
+      "end_bar": 6175,
+      "end_time": 1772783100,
+      "status": "reclaimed",
+      "reclaim_bar": 6175,
+      "reclaim_time": 1772783100,
+      "reclaim_close": 4.331e-05,
+      "auto_buy_triggered": false,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 17,
+      "direction": "long",
+      "ref_price": 4.32e-05,
+      "lock_bar": 6194,
+      "lock_time": 1772800200,
+      "end_bar": 6267,
+      "end_time": 1772865900,
+      "status": "superseded",
+      "reclaim_bar": null,
+      "reclaim_time": null,
+      "reclaim_close": null,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 18,
+      "direction": "long",
+      "ref_price": 4.177e-05,
+      "lock_bar": 6267,
+      "lock_time": 1772865900,
+      "end_bar": 6420,
+      "end_time": 1773003600,
+      "status": "reclaimed",
+      "reclaim_bar": 6420,
+      "reclaim_time": 1773003600,
+      "reclaim_close": 4.18e-05,
+      "auto_buy_triggered": false,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 19,
+      "direction": "long",
+      "ref_price": 4.177e-05,
+      "lock_bar": 6430,
+      "lock_time": 1773012600,
+      "end_bar": 6438,
+      "end_time": 1773019800,
+      "status": "reclaimed",
+      "reclaim_bar": 6438,
+      "reclaim_time": 1773019800,
+      "reclaim_close": 4.215e-05,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 20,
+      "direction": "long",
+      "ref_price": 4.583e-05,
+      "lock_bar": 10196,
+      "lock_time": 1776402000,
+      "end_bar": 10201,
+      "end_time": 1776406500,
+      "status": "reclaimed",
+      "reclaim_bar": 10201,
+      "reclaim_time": 1776406500,
+      "reclaim_close": 4.648e-05,
+      "auto_buy_triggered": true,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 21,
+      "direction": "long",
+      "ref_price": 4.583e-05,
+      "lock_bar": 10238,
+      "lock_time": 1776439800,
+      "end_bar": 10240,
+      "end_time": 1776441600,
+      "status": "reclaimed",
+      "reclaim_bar": 10240,
+      "reclaim_time": 1776441600,
+      "reclaim_close": 4.602e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 22,
+      "direction": "long",
+      "ref_price": 4.583e-05,
+      "lock_bar": 10248,
+      "lock_time": 1776448800,
+      "end_bar": 10250,
+      "end_time": 1776450600,
+      "status": "reclaimed",
+      "reclaim_bar": 10250,
+      "reclaim_time": 1776450600,
+      "reclaim_close": 4.591e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 23,
+      "direction": "long",
+      "ref_price": 4.583e-05,
+      "lock_bar": 10251,
+      "lock_time": 1776451500,
+      "end_bar": 10261,
+      "end_time": 1776460500,
+      "status": "reclaimed",
+      "reclaim_bar": 10261,
+      "reclaim_time": 1776460500,
+      "reclaim_close": 4.6e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 24,
+      "direction": "long",
+      "ref_price": 4.583e-05,
+      "lock_bar": 10274,
+      "lock_time": 1776472200,
+      "end_bar": 10282,
+      "end_time": 1776479400,
+      "status": "reclaimed",
+      "reclaim_bar": 10282,
+      "reclaim_time": 1776479400,
+      "reclaim_close": 4.6e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 25,
+      "direction": "long",
+      "ref_price": 4.583e-05,
+      "lock_bar": 10287,
+      "lock_time": 1776483900,
+      "end_bar": 10289,
+      "end_time": 1776485700,
+      "status": "reclaimed",
+      "reclaim_bar": 10289,
+      "reclaim_time": 1776485700,
+      "reclaim_close": 4.636e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 26,
+      "direction": "long",
+      "ref_price": 4.583e-05,
+      "lock_bar": 10315,
+      "lock_time": 1776509100,
+      "end_bar": 10322,
+      "end_time": 1776515400,
+      "status": "superseded",
+      "reclaim_bar": null,
+      "reclaim_time": null,
+      "reclaim_close": null,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 27,
+      "direction": "long",
+      "ref_price": 4.464e-05,
+      "lock_bar": 10322,
+      "lock_time": 1776515400,
+      "end_bar": 10557,
+      "end_time": 1776726900,
+      "status": "reset_by_trend",
+      "reclaim_bar": null,
+      "reclaim_time": null,
+      "reclaim_close": null,
+      "auto_buy_triggered": false,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 28,
+      "direction": "long",
+      "ref_price": 5.712e-05,
+      "lock_bar": 10854,
+      "lock_time": 1776994200,
+      "end_bar": 11125,
+      "end_time": 1777238100,
+      "status": "reclaimed",
+      "reclaim_bar": 11125,
+      "reclaim_time": 1777238100,
+      "reclaim_close": 5.761e-05,
+      "auto_buy_triggered": true,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 29,
+      "direction": "long",
+      "ref_price": 5.712e-05,
+      "lock_bar": 11126,
+      "lock_time": 1777239000,
+      "end_bar": 11128,
+      "end_time": 1777240800,
+      "status": "reclaimed",
+      "reclaim_bar": 11128,
+      "reclaim_time": 1777240800,
+      "reclaim_close": 5.987e-05,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 30,
+      "direction": "long",
+      "ref_price": 6.296e-05,
+      "lock_bar": 11151,
+      "lock_time": 1777261500,
+      "end_bar": 11196,
+      "end_time": 1777302000,
+      "status": "reclaimed",
+      "reclaim_bar": 11196,
+      "reclaim_time": 1777302000,
+      "reclaim_close": 6.33e-05,
+      "auto_buy_triggered": true,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 31,
+      "direction": "long",
+      "ref_price": 6.296e-05,
+      "lock_bar": 11197,
+      "lock_time": 1777302900,
+      "end_bar": 11199,
+      "end_time": 1777304700,
+      "status": "reclaimed",
+      "reclaim_bar": 11199,
+      "reclaim_time": 1777304700,
+      "reclaim_close": 6.315e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 32,
+      "direction": "long",
+      "ref_price": 6.296e-05,
+      "lock_bar": 11200,
+      "lock_time": 1777305600,
+      "end_bar": 11212,
+      "end_time": 1777316400,
+      "status": "reclaimed",
+      "reclaim_bar": 11212,
+      "reclaim_time": 1777316400,
+      "reclaim_close": 6.377e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 33,
+      "direction": "long",
+      "ref_price": 7.187e-05,
+      "lock_bar": 11236,
+      "lock_time": 1777338000,
+      "end_bar": 11459,
+      "end_time": 1777538700,
+      "status": "reclaimed",
+      "reclaim_bar": 11459,
+      "reclaim_time": 1777538700,
+      "reclaim_close": 7.307e-05,
+      "auto_buy_triggered": true,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 34,
+      "direction": "long",
+      "ref_price": 7.187e-05,
+      "lock_bar": 11467,
+      "lock_time": 1777545900,
+      "end_bar": 11472,
+      "end_time": 1777550400,
+      "status": "reclaimed",
+      "reclaim_bar": 11472,
+      "reclaim_time": 1777550400,
+      "reclaim_close": 7.262e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 35,
+      "direction": "long",
+      "ref_price": 7.338e-05,
+      "lock_bar": 11571,
+      "lock_time": 1777639500,
+      "end_bar": 11646,
+      "end_time": 1777707000,
+      "status": "reclaimed",
+      "reclaim_bar": 11646,
+      "reclaim_time": 1777707000,
+      "reclaim_close": 7.472e-05,
+      "auto_buy_triggered": true,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 36,
+      "direction": "long",
+      "ref_price": 7.338e-05,
+      "lock_bar": 11651,
+      "lock_time": 1777711500,
+      "end_bar": 11655,
+      "end_time": 1777715100,
+      "status": "reclaimed",
+      "reclaim_bar": 11655,
+      "reclaim_time": 1777715100,
+      "reclaim_close": 7.449e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 37,
+      "direction": "long",
+      "ref_price": 9.354e-05,
+      "lock_bar": 11721,
+      "lock_time": 1777774500,
+      "end_bar": 11859,
+      "end_time": 1777898700,
+      "status": "reclaimed",
+      "reclaim_bar": 11859,
+      "reclaim_time": 1777898700,
+      "reclaim_close": 9.461e-05,
+      "auto_buy_triggered": true,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 38,
+      "direction": "long",
+      "ref_price": 9.354e-05,
+      "lock_bar": 11860,
+      "lock_time": 1777899600,
+      "end_bar": 11868,
+      "end_time": 1777906800,
+      "status": "reclaimed",
+      "reclaim_bar": 11868,
+      "reclaim_time": 1777906800,
+      "reclaim_close": 9.404e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 39,
+      "direction": "long",
+      "ref_price": 9.354e-05,
+      "lock_bar": 11870,
+      "lock_time": 1777908600,
+      "end_bar": 11873,
+      "end_time": 1777911300,
+      "status": "reclaimed",
+      "reclaim_bar": 11873,
+      "reclaim_time": 1777911300,
+      "reclaim_close": 9.431e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 40,
+      "direction": "long",
+      "ref_price": 9.354e-05,
+      "lock_bar": 11874,
+      "lock_time": 1777912200,
+      "end_bar": 11878,
+      "end_time": 1777915800,
+      "status": "reclaimed",
+      "reclaim_bar": 11878,
+      "reclaim_time": 1777915800,
+      "reclaim_close": 9.441e-05,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 41,
+      "direction": "long",
+      "ref_price": 0.00010032,
+      "lock_bar": 11906,
+      "lock_time": 1777941000,
+      "end_bar": 11930,
+      "end_time": 1777962600,
+      "status": "reclaimed",
+      "reclaim_bar": 11930,
+      "reclaim_time": 1777962600,
+      "reclaim_close": 0.00010178,
+      "auto_buy_triggered": true,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 42,
+      "direction": "long",
+      "ref_price": 0.00010032,
+      "lock_bar": 11931,
+      "lock_time": 1777963500,
+      "end_bar": 11939,
+      "end_time": 1777970700,
+      "status": "reclaimed",
+      "reclaim_bar": 11939,
+      "reclaim_time": 1777970700,
+      "reclaim_close": 0.0001005,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 43,
+      "direction": "long",
+      "ref_price": 0.00010032,
+      "lock_bar": 11941,
+      "lock_time": 1777972500,
+      "end_bar": 11954,
+      "end_time": 1777984200,
+      "status": "reclaimed",
+      "reclaim_bar": 11954,
+      "reclaim_time": 1777984200,
+      "reclaim_close": 0.00010077,
+      "auto_buy_triggered": true,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 44,
+      "direction": "long",
+      "ref_price": 0.00011612,
+      "lock_bar": 11977,
+      "lock_time": 1778004900,
+      "end_bar": 12001,
+      "end_time": 1778026500,
+      "status": "reclaimed",
+      "reclaim_bar": 12001,
+      "reclaim_time": 1778026500,
+      "reclaim_close": 0.00011869,
+      "auto_buy_triggered": true,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 45,
+      "direction": "long",
+      "ref_price": 0.00011612,
+      "lock_bar": 12003,
+      "lock_time": 1778028300,
+      "end_bar": 12009,
+      "end_time": 1778033700,
+      "status": "superseded",
+      "reclaim_bar": null,
+      "reclaim_time": null,
+      "reclaim_close": null,
+      "auto_buy_triggered": false,
+      "kind": "reclaim_break",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     },
+     {
+      "id": 46,
+      "direction": "long",
+      "ref_price": 0.0001145,
+      "lock_bar": 12009,
+      "lock_time": 1778033700,
+      "end_bar": 12191,
+      "end_time": 1778197500,
+      "status": "active",
+      "reclaim_bar": null,
+      "reclaim_time": null,
+      "reclaim_close": null,
+      "auto_buy_triggered": false,
+      "kind": "trailing_stop",
+      "style": {
+       "color": "#FF9800",
+       "dash": "dotted",
+       "width": 2
+      }
+     }
+    ],
+    "auto_buy_markers": [
+     {
+      "bar": 5671,
+      "time": 1772329500,
+      "ref_price": 4.532e-05,
+      "close": 4.555e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.532e-05)"
+     },
+     {
+      "bar": 5714,
+      "time": 1772368200,
+      "ref_price": 4.532e-05,
+      "close": 4.543e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.532e-05)"
+     },
+     {
+      "bar": 5903,
+      "time": 1772538300,
+      "ref_price": 4.351e-05,
+      "close": 4.375e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.351e-05)"
+     },
+     {
+      "bar": 5911,
+      "time": 1772545500,
+      "ref_price": 4.351e-05,
+      "close": 4.352e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.351e-05)"
+     },
+     {
+      "bar": 5919,
+      "time": 1772552700,
+      "ref_price": 4.351e-05,
+      "close": 4.354e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.351e-05)"
+     },
+     {
+      "bar": 5924,
+      "time": 1772557200,
+      "ref_price": 4.351e-05,
+      "close": 4.363e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.351e-05)"
+     },
+     {
+      "bar": 5989,
+      "time": 1772615700,
+      "ref_price": 4.351e-05,
+      "close": 4.365e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.351e-05)"
+     },
+     {
+      "bar": 10201,
+      "time": 1776406500,
+      "ref_price": 4.583e-05,
+      "close": 4.648e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.583e-05)"
+     },
+     {
+      "bar": 10240,
+      "time": 1776441600,
+      "ref_price": 4.583e-05,
+      "close": 4.602e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.583e-05)"
+     },
+     {
+      "bar": 10250,
+      "time": 1776450600,
+      "ref_price": 4.583e-05,
+      "close": 4.591e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.583e-05)"
+     },
+     {
+      "bar": 10261,
+      "time": 1776460500,
+      "ref_price": 4.583e-05,
+      "close": 4.6e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.583e-05)"
+     },
+     {
+      "bar": 10282,
+      "time": 1776479400,
+      "ref_price": 4.583e-05,
+      "close": 4.6e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.583e-05)"
+     },
+     {
+      "bar": 10289,
+      "time": 1776485700,
+      "ref_price": 4.583e-05,
+      "close": 4.636e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 4.583e-05)"
+     },
+     {
+      "bar": 11125,
+      "time": 1777238100,
+      "ref_price": 5.712e-05,
+      "close": 5.761e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 5.712e-05)"
+     },
+     {
+      "bar": 11196,
+      "time": 1777302000,
+      "ref_price": 6.296e-05,
+      "close": 6.33e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 6.296e-05)"
+     },
+     {
+      "bar": 11199,
+      "time": 1777304700,
+      "ref_price": 6.296e-05,
+      "close": 6.315e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 6.296e-05)"
+     },
+     {
+      "bar": 11212,
+      "time": 1777316400,
+      "ref_price": 6.296e-05,
+      "close": 6.377e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 6.296e-05)"
+     },
+     {
+      "bar": 11459,
+      "time": 1777538700,
+      "ref_price": 7.187e-05,
+      "close": 7.307e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 7.187e-05)"
+     },
+     {
+      "bar": 11472,
+      "time": 1777550400,
+      "ref_price": 7.187e-05,
+      "close": 7.262e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 7.187e-05)"
+     },
+     {
+      "bar": 11646,
+      "time": 1777707000,
+      "ref_price": 7.338e-05,
+      "close": 7.472e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 7.338e-05)"
+     },
+     {
+      "bar": 11655,
+      "time": 1777715100,
+      "ref_price": 7.338e-05,
+      "close": 7.449e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 7.338e-05)"
+     },
+     {
+      "bar": 11859,
+      "time": 1777898700,
+      "ref_price": 9.354e-05,
+      "close": 9.461e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 9.354e-05)"
+     },
+     {
+      "bar": 11868,
+      "time": 1777906800,
+      "ref_price": 9.354e-05,
+      "close": 9.404e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 9.354e-05)"
+     },
+     {
+      "bar": 11873,
+      "time": 1777911300,
+      "ref_price": 9.354e-05,
+      "close": 9.431e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 9.354e-05)"
+     },
+     {
+      "bar": 11878,
+      "time": 1777915800,
+      "ref_price": 9.354e-05,
+      "close": 9.441e-05,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 9.354e-05)"
+     },
+     {
+      "bar": 11930,
+      "time": 1777962600,
+      "ref_price": 0.00010032,
+      "close": 0.00010178,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 0.00010032)"
+     },
+     {
+      "bar": 11939,
+      "time": 1777970700,
+      "ref_price": 0.00010032,
+      "close": 0.0001005,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 0.00010032)"
+     },
+     {
+      "bar": 11954,
+      "time": 1777984200,
+      "ref_price": 0.00010032,
+      "close": 0.00010077,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 0.00010032)"
+     },
+     {
+      "bar": 12001,
+      "time": 1778026500,
+      "ref_price": 0.00011612,
+      "close": 0.00011869,
+      "usd": 100.0,
+      "label_ar": "شراء مباشر بعد استرداد التريلينق (2 شمعة فوق 0.00011612)"
+     }
+    ],
+    "stats": {
+     "enabled": true,
+     "bars_required": 2,
+     "auto_buy_enabled": true,
+     "auto_buys": 29,
+     "locks": 33,
+     "unlocks": 38,
+     "blocked_entries": 23,
+     "cycle_sizing_enabled": true,
+     "initial_usd": 10.0,
+     "boosted_usd": 100.0,
+     "cycle_col": "ind_zzfetqe_zone_on",
+     "initial_entries": 8,
+     "boosted_entries": 25,
+     "reclaim_breaks": 30,
+     "cycle_resets": 2,
+     "exec_ltf_enabled": false,
+     "exec_ltf_timeframe": null,
+     "exec_ltf_green_required": false,
+     "exec_ltf_bars_required": null,
+     "exec_ltf_fill": "next_open"
+    }
+   }
+  }
+ },
+ "trades": [
+  {
+   "entry_time": "2026-02-27 18:30:00+00:00",
+   "exit_time": "2026-02-28 06:45:00+00:00",
+   "entry_price": 4.016e-05,
+   "exit_price": 4.076e-05,
+   "pnl": 0.4798804780876504,
+   "pnl_percentage": 4.798804780876504,
+   "exit_reason": "Trailing Stop (+2 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S3 · الامتصاص قبل الاختراق + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.33,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 249003.984063745,
+     "realized_pnl": 0.45000000000000095,
+     "events": [
+      {
+       "time": "2026-02-27 20:15:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 174302.7888446215,
+       "price": 4.216800000000001e-05,
+       "pnl": 0.35000000000000087,
+       "remaining_size": 74701.1952191235
+      },
+      {
+       "time": "2026-02-27 21:00:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 24900.3984063745,
+       "price": 4.4176000000000005e-05,
+       "pnl": 0.10000000000000009,
+       "remaining_size": 49800.796812749
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 49800.796812749
+    },
+    "split_tp_summary": {
+     "levels_executed": 2,
+     "realized_pnl_splits": 0.45000000000000095,
+     "realized_pnl_gain_levels": 0.45000000000000095,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 249003.984063745,
+     "remaining_closed_pnl": 0.029880478087649452
+    }
+   }
+  },
+  {
+   "entry_time": "2026-02-27 19:30:00+00:00",
+   "exit_time": "2026-02-28 06:45:00+00:00",
+   "entry_price": 4.117e-05,
+   "exit_price": 4.076e-05,
+   "pnl": 0.3201238766091816,
+   "pnl_percentage": 3.2012387660918162,
+   "exit_reason": "Trailing Stop (additional position) (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 242895.31212047607,
+     "realized_pnl": 0.35000000000000003,
+     "events": [
+      {
+       "time": "2026-02-27 21:00:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 170026.71848433322,
+       "price": 4.32285e-05,
+       "pnl": 0.35000000000000003,
+       "remaining_size": 72868.59363614285
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 72868.59363614285
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 0.35000000000000003,
+     "realized_pnl_gain_levels": 0.35000000000000003,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 242895.31212047607,
+     "remaining_closed_pnl": -0.029876123390818403
+    }
+   }
+  },
+  {
+   "entry_time": "2026-02-27 20:15:00+00:00",
+   "exit_time": "2026-02-28 06:45:00+00:00",
+   "entry_price": 4.199e-05,
+   "exit_price": 4.076e-05,
+   "pnl": 0.2621219337937608,
+   "pnl_percentage": 2.621219337937608,
+   "exit_reason": "Trailing Stop (additional position) (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 238151.94093831864,
+     "realized_pnl": 0.3500000000000004,
+     "events": [
+      {
+       "time": "2026-02-27 21:00:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 166706.35865682305,
+       "price": 4.4089500000000005e-05,
+       "pnl": 0.3500000000000004,
+       "remaining_size": 71445.58228149559
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 71445.58228149559
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 0.3500000000000004,
+     "realized_pnl_gain_levels": 0.3500000000000004,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 238151.94093831864,
+     "remaining_closed_pnl": -0.08787806620623959
+    }
+   }
+  },
+  {
+   "entry_time": "2026-02-28 19:15:00+00:00",
+   "exit_time": "2026-02-28 21:00:00+00:00",
+   "entry_price": 4.374e-05,
+   "exit_price": 4.511e-05,
+   "pnl": 4.4396433470507635,
+   "pnl_percentage": 4.4396433470507635,
+   "exit_reason": "Trailing Stop (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 2286236.854138089,
+     "realized_pnl": 3.500000000000008,
+     "events": [
+      {
+       "time": "2026-02-28 19:45:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 1600365.7978966623,
+       "price": 4.5927e-05,
+       "pnl": 3.500000000000008,
+       "remaining_size": 685871.0562414266
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 685871.0562414266
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 3.500000000000008,
+     "realized_pnl_gain_levels": 3.500000000000008,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 2286236.854138089,
+     "remaining_closed_pnl": 0.9396433470507559
+    }
+   }
+  },
+  {
+   "entry_time": "2026-02-28 20:00:00+00:00",
+   "exit_time": "2026-02-28 21:00:00+00:00",
+   "entry_price": 4.663e-05,
+   "exit_price": 4.511e-05,
+   "pnl": -3.2597040531846426,
+   "pnl_percentage": -3.259704053184643,
+   "exit_reason": "Trailing Stop (additional position)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-02-28 20:15:00+00:00",
+   "exit_time": "2026-02-28 23:00:00+00:00",
+   "entry_price": 4.766e-05,
+   "exit_price": 4.49e-05,
+   "pnl": -5.791019723038189,
+   "pnl_percentage": -5.791019723038188,
+   "exit_reason": "Trailing Stop (additional position)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-03-01 02:00:00+00:00",
+   "exit_time": "2026-03-01 17:15:00+00:00",
+   "entry_price": 4.554e-05,
+   "exit_price": 4.299e-05,
+   "pnl": -5.599472990777341,
+   "pnl_percentage": -5.599472990777341,
+   "exit_reason": "Trailing Stop",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (4.532e-05) — دخول مباشر",
+    "confidence": 1.0,
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-03-02 15:30:00+00:00",
+   "exit_time": "2026-03-05 16:00:00+00:00",
+   "entry_price": 4.364e-05,
+   "exit_price": 4.28e-05,
+   "pnl": -1.9248395967002874,
+   "pnl_percentage": -1.9248395967002876,
+   "exit_reason": "Trailing Stop",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.33,
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-03-03 02:45:00+00:00",
+   "exit_time": "2026-03-05 16:00:00+00:00",
+   "entry_price": 4.375e-05,
+   "exit_price": 4.28e-05,
+   "pnl": -2.171428571428578,
+   "pnl_percentage": -2.1714285714285775,
+   "exit_reason": "Trailing Stop (additional position)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.33,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-03-03 12:00:00+00:00",
+   "exit_time": "2026-03-05 16:00:00+00:00",
+   "entry_price": 4.376e-05,
+   "exit_price": 4.28e-05,
+   "pnl": -2.193784277879352,
+   "pnl_percentage": -2.1937842778793515,
+   "exit_reason": "Trailing Stop (additional position)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (4.351e-05) — دخول مباشر",
+    "confidence": 1.0,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-03-06 10:15:00+00:00",
+   "exit_time": "2026-03-07 06:45:00+00:00",
+   "entry_price": 4.403e-05,
+   "exit_price": 4.12e-05,
+   "pnl": -6.427435839200541,
+   "pnl_percentage": -6.42743583920054,
+   "exit_reason": "Trailing Stop",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.33,
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-04-16 02:45:00+00:00",
+   "exit_time": "2026-04-17 05:00:00+00:00",
+   "entry_price": 4.243e-05,
+   "exit_price": 4.544e-05,
+   "pnl": 0.5918807447560696,
+   "pnl_percentage": 5.918807447560695,
+   "exit_reason": "Trailing Stop (+2 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 235682.30025925054,
+     "realized_pnl": 0.45000000000000073,
+     "events": [
+      {
+       "time": "2026-04-16 21:00:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 164977.61018147538,
+       "price": 4.45515e-05,
+       "pnl": 0.3500000000000006,
+       "remaining_size": 70704.69007777516
+      },
+      {
+       "time": "2026-04-17 00:30:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 23568.230025925055,
+       "price": 4.6673000000000005e-05,
+       "pnl": 0.10000000000000017,
+       "remaining_size": 47136.4600518501
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 47136.4600518501
+    },
+    "split_tp_summary": {
+     "levels_executed": 2,
+     "realized_pnl_splits": 0.45000000000000073,
+     "realized_pnl_gain_levels": 0.45000000000000073,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 235682.30025925054,
+     "remaining_closed_pnl": 0.14188074475606882
+    }
+   }
+  },
+  {
+   "entry_time": "2026-04-16 09:30:00+00:00",
+   "exit_time": "2026-04-17 05:00:00+00:00",
+   "entry_price": 4.357e-05,
+   "exit_price": 4.544e-05,
+   "pnl": 0.5358388799632776,
+   "pnl_percentage": 5.358388799632776,
+   "exit_reason": "Trailing Stop (additional position) (+2 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 229515.72182694517,
+     "realized_pnl": 0.4500000000000001,
+     "events": [
+      {
+       "time": "2026-04-17 00:15:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 160661.00527886162,
+       "price": 4.57485e-05,
+       "pnl": 0.35,
+       "remaining_size": 68854.71654808355
+      },
+      {
+       "time": "2026-04-17 01:30:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 22951.572182694516,
+       "price": 4.7927000000000004e-05,
+       "pnl": 0.10000000000000014,
+       "remaining_size": 45903.14436538904
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 45903.14436538904
+    },
+    "split_tp_summary": {
+     "levels_executed": 2,
+     "realized_pnl_splits": 0.4500000000000001,
+     "realized_pnl_gain_levels": 0.4500000000000001,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 229515.72182694517,
+     "remaining_closed_pnl": 0.08583887996327753
+    }
+   }
+  },
+  {
+   "entry_time": "2026-04-17 00:30:00+00:00",
+   "exit_time": "2026-04-17 05:00:00+00:00",
+   "entry_price": 4.621e-05,
+   "exit_price": 4.544e-05,
+   "pnl": -0.16663059943735145,
+   "pnl_percentage": -1.6663059943735146,
+   "exit_reason": "Trailing Stop (additional position)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-04-17 06:30:00+00:00",
+   "exit_time": "2026-04-18 12:30:00+00:00",
+   "entry_price": 4.646e-05,
+   "exit_price": 4.437e-05,
+   "pnl": -4.498493327593633,
+   "pnl_percentage": -4.498493327593633,
+   "exit_reason": "Trailing Stop",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (4.583e-05) — دخول مباشر",
+    "confidence": 1.0,
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-04-23 20:30:00+00:00",
+   "exit_time": "2026-04-24 01:30:00+00:00",
+   "entry_price": 4.805e-05,
+   "exit_price": 5.486e-05,
+   "pnl": 0.7417273673257028,
+   "pnl_percentage": 7.417273673257027,
+   "exit_reason": "Trailing Stop (+3 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 208116.5452653486,
+     "realized_pnl": 0.6000000000000005,
+     "events": [
+      {
+       "time": "2026-04-23 22:30:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 145681.58168574402,
+       "price": 5.0452500000000005e-05,
+       "pnl": 0.3500000000000004,
+       "remaining_size": 62434.96357960458
+      },
+      {
+       "time": "2026-04-24 00:30:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 20811.65452653486,
+       "price": 5.285500000000001e-05,
+       "pnl": 0.10000000000000013,
+       "remaining_size": 41623.309053069715
+      },
+      {
+       "time": "2026-04-24 00:45:00+00:00",
+       "gain_percent": 15.0,
+       "size_percent": 10.0,
+       "size_sold": 20811.65452653486,
+       "price": 5.52575e-05,
+       "pnl": 0.1499999999999999,
+       "remaining_size": 20811.654526534854
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 20811.654526534854
+    },
+    "split_tp_summary": {
+     "levels_executed": 3,
+     "realized_pnl_splits": 0.6000000000000005,
+     "realized_pnl_gain_levels": 0.6000000000000005,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 208116.5452653486,
+     "remaining_closed_pnl": 0.1417273673257023
+    }
+   }
+  },
+  {
+   "entry_time": "2026-04-24 01:00:00+00:00",
+   "exit_time": "2026-04-24 01:30:00+00:00",
+   "entry_price": 5.509e-05,
+   "exit_price": 5.486e-05,
+   "pnl": 0.33747504084225816,
+   "pnl_percentage": 3.3747504084225817,
+   "exit_reason": "Trailing Stop (additional position) (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 181521.14721365037,
+     "realized_pnl": 0.3500000000000002,
+     "events": [
+      {
+       "time": "2026-04-24 01:15:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 127064.80304955525,
+       "price": 5.7844500000000005e-05,
+       "pnl": 0.3500000000000002,
+       "remaining_size": 54456.34416409512
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 54456.34416409512
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 0.3500000000000002,
+     "realized_pnl_gain_levels": 0.3500000000000002,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 181521.14721365037,
+     "remaining_closed_pnl": -0.012524959157742035
+    }
+   }
+  },
+  {
+   "entry_time": "2026-04-26 21:30:00+00:00",
+   "exit_time": "2026-04-27 03:45:00+00:00",
+   "entry_price": 5.76e-05,
+   "exit_price": 6.12e-05,
+   "pnl": 5.75,
+   "pnl_percentage": 5.75,
+   "exit_reason": "Trailing Stop (+2 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (5.712e-05) — دخول مباشر",
+    "confidence": 1.0,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1736111.1111111112,
+     "realized_pnl": 4.500000000000001,
+     "events": [
+      {
+       "time": "2026-04-26 22:15:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 1215277.777777778,
+       "price": 6.048e-05,
+       "pnl": 3.5,
+       "remaining_size": 520833.33333333326
+      },
+      {
+       "time": "2026-04-27 00:30:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 173611.11111111112,
+       "price": 6.336e-05,
+       "pnl": 1.000000000000001,
+       "remaining_size": 347222.22222222213
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 347222.22222222213
+    },
+    "split_tp_summary": {
+     "levels_executed": 2,
+     "realized_pnl_splits": 4.500000000000001,
+     "realized_pnl_gain_levels": 4.500000000000001,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1736111.1111111112,
+     "remaining_closed_pnl": 1.2499999999999996
+    }
+   }
+  },
+  {
+   "entry_time": "2026-04-26 22:15:00+00:00",
+   "exit_time": "2026-04-27 03:45:00+00:00",
+   "entry_price": 5.987e-05,
+   "exit_price": 6.12e-05,
+   "pnl": 4.166443961917491,
+   "pnl_percentage": 4.166443961917491,
+   "exit_reason": "Trailing Stop (additional position) (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1670285.6188408218,
+     "realized_pnl": 3.5000000000000053,
+     "events": [
+      {
+       "time": "2026-04-27 00:30:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 1169199.9331885753,
+       "price": 6.28635e-05,
+       "pnl": 3.5000000000000053,
+       "remaining_size": 501085.68565224647
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 501085.68565224647
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 3.5000000000000053,
+     "realized_pnl_gain_levels": 3.5000000000000053,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1670285.6188408218,
+     "remaining_closed_pnl": 0.6664439619174857
+    }
+   }
+  },
+  {
+   "entry_time": "2026-04-27 00:00:00+00:00",
+   "exit_time": "2026-04-27 03:45:00+00:00",
+   "entry_price": 6.197e-05,
+   "exit_price": 6.12e-05,
+   "pnl": 3.127238986606415,
+   "pnl_percentage": 3.127238986606415,
+   "exit_reason": "Trailing Stop (additional position) (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1613684.0406648377,
+     "realized_pnl": 3.4999999999999964,
+     "events": [
+      {
+       "time": "2026-04-27 03:00:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 1129578.8284653863,
+       "price": 6.50685e-05,
+       "pnl": 3.4999999999999964,
+       "remaining_size": 484105.2121994514
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 484105.2121994514
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 3.4999999999999964,
+     "realized_pnl_gain_levels": 3.4999999999999964,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1613684.0406648377,
+     "remaining_closed_pnl": -0.37276101339358136
+    }
+   }
+  },
+  {
+   "entry_time": "2026-04-27 15:15:00+00:00",
+   "exit_time": "2026-04-28 01:00:00+00:00",
+   "entry_price": 6.331e-05,
+   "exit_price": 6.741e-05,
+   "pnl": 5.7952140262201945,
+   "pnl_percentage": 5.7952140262201945,
+   "exit_reason": "Trailing Stop (+2 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (6.296e-05) — دخول مباشر",
+    "confidence": 1.0,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1579529.30026852,
+     "realized_pnl": 4.500000000000011,
+     "events": [
+      {
+       "time": "2026-04-27 23:00:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 1105670.510187964,
+       "price": 6.647550000000001e-05,
+       "pnl": 3.5000000000000098,
+       "remaining_size": 473858.79008055595
+      },
+      {
+       "time": "2026-04-28 00:15:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 157952.93002685197,
+       "price": 6.9641e-05,
+       "pnl": 1.0000000000000004,
+       "remaining_size": 315905.860053704
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 315905.860053704
+    },
+    "split_tp_summary": {
+     "levels_executed": 2,
+     "realized_pnl_splits": 4.500000000000011,
+     "realized_pnl_gain_levels": 4.500000000000011,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1579529.30026852,
+     "remaining_closed_pnl": 1.2952140262201837
+    }
+   }
+  },
+  {
+   "entry_time": "2026-04-27 19:15:00+00:00",
+   "exit_time": "2026-04-28 01:00:00+00:00",
+   "entry_price": 6.374e-05,
+   "exit_price": 6.741e-05,
+   "pnl": 5.651553184813314,
+   "pnl_percentage": 5.651553184813314,
+   "exit_reason": "Trailing Stop (additional position) (+2 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (6.296e-05) — دخول مباشر",
+    "confidence": 1.0,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1568873.5487919676,
+     "realized_pnl": 4.500000000000011,
+     "events": [
+      {
+       "time": "2026-04-27 23:15:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 1098211.4841543774,
+       "price": 6.6927e-05,
+       "pnl": 3.50000000000001,
+       "remaining_size": 470662.0646375902
+      },
+      {
+       "time": "2026-04-28 00:30:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 156887.35487919676,
+       "price": 7.0114e-05,
+       "pnl": 1.0000000000000007,
+       "remaining_size": 313774.70975839347
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 313774.70975839347
+    },
+    "split_tp_summary": {
+     "levels_executed": 2,
+     "realized_pnl_splits": 4.500000000000011,
+     "realized_pnl_gain_levels": 4.500000000000011,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1568873.5487919676,
+     "remaining_closed_pnl": 1.1515531848133032
+    }
+   }
+  },
+  {
+   "entry_time": "2026-04-30 09:00:00+00:00",
+   "exit_time": "2026-05-01 12:45:00+00:00",
+   "entry_price": 7.303e-05,
+   "exit_price": 7.284e-05,
+   "pnl": 3.4219498836094804,
+   "pnl_percentage": 3.4219498836094804,
+   "exit_reason": "Trailing Stop (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (7.187e-05) — دخول مباشر",
+    "confidence": 1.0,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1369300.2875530603,
+     "realized_pnl": 3.5000000000000036,
+     "events": [
+      {
+       "time": "2026-05-01 01:15:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 958510.2012871422,
+       "price": 7.66815e-05,
+       "pnl": 3.5000000000000036,
+       "remaining_size": 410790.0862659181
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 410790.0862659181
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 3.5000000000000036,
+     "realized_pnl_gain_levels": 3.5000000000000036,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1369300.2875530603,
+     "remaining_closed_pnl": -0.07805011639052299
+    }
+   }
+  },
+  {
+   "entry_time": "2026-05-02 07:45:00+00:00",
+   "exit_time": "2026-05-03 02:15:00+00:00",
+   "entry_price": 7.473e-05,
+   "exit_price": 8.733e-05,
+   "pnl": 7.686069851465277,
+   "pnl_percentage": 7.686069851465277,
+   "exit_reason": "Trailing Stop (+3 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (7.338e-05) — دخول مباشر",
+    "confidence": 1.0,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1338150.6757660913,
+     "realized_pnl": 6.0,
+     "events": [
+      {
+       "time": "2026-05-02 13:30:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 936705.4730362638,
+       "price": 7.84665e-05,
+       "pnl": 3.5000000000000004,
+       "remaining_size": 401445.2027298275
+      },
+      {
+       "time": "2026-05-02 19:00:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 133815.06757660914,
+       "price": 8.2203e-05,
+       "pnl": 1.0000000000000002,
+       "remaining_size": 267630.13515321835
+      },
+      {
+       "time": "2026-05-02 19:30:00+00:00",
+       "gain_percent": 15.0,
+       "size_percent": 10.0,
+       "size_sold": 133815.06757660914,
+       "price": 8.593949999999999e-05,
+       "pnl": 1.4999999999999987,
+       "remaining_size": 133815.0675766092
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 133815.0675766092
+    },
+    "split_tp_summary": {
+     "levels_executed": 3,
+     "realized_pnl_splits": 6.0,
+     "realized_pnl_gain_levels": 6.0,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1338150.6757660913,
+     "remaining_closed_pnl": 1.686069851465277
+    }
+   }
+  },
+  {
+   "entry_time": "2026-05-02 13:00:00+00:00",
+   "exit_time": "2026-05-03 02:15:00+00:00",
+   "entry_price": 7.674e-05,
+   "exit_price": 8.733e-05,
+   "pnl": 7.379984362783424,
+   "pnl_percentage": 7.379984362783425,
+   "exit_reason": "Trailing Stop (additional position) (+3 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.33,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1303101.3812874642,
+     "realized_pnl": 5.999999999999997,
+     "events": [
+      {
+       "time": "2026-05-02 18:15:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 912170.9669012248,
+       "price": 8.0577e-05,
+       "pnl": 3.4999999999999973,
+       "remaining_size": 390930.41438623937
+      },
+      {
+       "time": "2026-05-02 19:15:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 130310.13812874642,
+       "price": 8.441400000000001e-05,
+       "pnl": 1.000000000000001,
+       "remaining_size": 260620.27625749295
+      },
+      {
+       "time": "2026-05-02 22:45:00+00:00",
+       "gain_percent": 15.0,
+       "size_percent": 10.0,
+       "size_sold": 130310.13812874642,
+       "price": 8.825099999999999e-05,
+       "pnl": 1.499999999999999,
+       "remaining_size": 130310.13812874653
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 130310.13812874653
+    },
+    "split_tp_summary": {
+     "levels_executed": 3,
+     "realized_pnl_splits": 5.999999999999997,
+     "realized_pnl_gain_levels": 5.999999999999997,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1303101.3812874642,
+     "remaining_closed_pnl": 1.3799843627834265
+    }
+   }
+  },
+  {
+   "entry_time": "2026-05-02 13:15:00+00:00",
+   "exit_time": "2026-05-03 02:15:00+00:00",
+   "entry_price": 7.724e-05,
+   "exit_price": 8.733e-05,
+   "pnl": 7.306317969963748,
+   "pnl_percentage": 7.3063179699637475,
+   "exit_reason": "Trailing Stop (additional position) (+3 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1294665.976178146,
+     "realized_pnl": 5.999999999999998,
+     "events": [
+      {
+       "time": "2026-05-02 18:30:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 906266.1833247022,
+       "price": 8.1102e-05,
+       "pnl": 3.4999999999999982,
+       "remaining_size": 388399.79285344377
+      },
+      {
+       "time": "2026-05-02 19:15:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 129466.5976178146,
+       "price": 8.496400000000001e-05,
+       "pnl": 1.000000000000001,
+       "remaining_size": 258933.19523562916
+      },
+      {
+       "time": "2026-05-02 22:45:00+00:00",
+       "gain_percent": 15.0,
+       "size_percent": 10.0,
+       "size_sold": 129466.5976178146,
+       "price": 8.882599999999999e-05,
+       "pnl": 1.4999999999999991,
+       "remaining_size": 129466.59761781456
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 129466.59761781456
+    },
+    "split_tp_summary": {
+     "levels_executed": 3,
+     "realized_pnl_splits": 5.999999999999998,
+     "realized_pnl_gain_levels": 5.999999999999998,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1294665.976178146,
+     "remaining_closed_pnl": 1.30631796996375
+    }
+   }
+  },
+  {
+   "entry_time": "2026-05-04 13:00:00+00:00",
+   "exit_time": "2026-05-05 00:30:00+00:00",
+   "entry_price": 9.456e-05,
+   "exit_price": 9.786e-05,
+   "pnl": 5.197969543147209,
+   "pnl_percentage": 5.197969543147208,
+   "exit_reason": "Trailing Stop (+2 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (9.354e-05) — دخول مباشر",
+    "confidence": 1.0,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1057529.6108291033,
+     "realized_pnl": 4.500000000000001,
+     "events": [
+      {
+       "time": "2026-05-04 18:30:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 740270.7275803722,
+       "price": 9.9288e-05,
+       "pnl": 3.4999999999999996,
+       "remaining_size": 317258.883248731
+      },
+      {
+       "time": "2026-05-04 21:15:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 105752.96108291033,
+       "price": 0.00010401600000000002,
+       "pnl": 1.0000000000000013,
+       "remaining_size": 211505.9221658207
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 211505.9221658207
+    },
+    "split_tp_summary": {
+     "levels_executed": 2,
+     "realized_pnl_splits": 4.500000000000001,
+     "realized_pnl_gain_levels": 4.500000000000001,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1057529.6108291033,
+     "remaining_closed_pnl": 0.697969543147208
+    }
+   }
+  },
+  {
+   "entry_time": "2026-05-04 18:15:00+00:00",
+   "exit_time": "2026-05-05 00:30:00+00:00",
+   "entry_price": 9.686e-05,
+   "exit_price": 9.786e-05,
+   "pnl": 3.8097253768325463,
+   "pnl_percentage": 3.8097253768325463,
+   "exit_reason": "Trailing Stop (additional position) (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1032417.9227751393,
+     "realized_pnl": 3.5000000000000053,
+     "events": [
+      {
+       "time": "2026-05-04 19:00:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 722692.5459425976,
+       "price": 0.00010170300000000001,
+       "pnl": 3.5000000000000053,
+       "remaining_size": 309725.3768325418
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 309725.3768325418
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 3.5000000000000053,
+     "realized_pnl_gain_levels": 3.5000000000000053,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1032417.9227751393,
+     "remaining_closed_pnl": 0.3097253768325409
+    }
+   }
+  },
+  {
+   "entry_time": "2026-05-04 18:45:00+00:00",
+   "exit_time": "2026-05-05 00:30:00+00:00",
+   "entry_price": 9.901e-05,
+   "exit_price": 9.786e-05,
+   "pnl": 3.151550348449656,
+   "pnl_percentage": 3.151550348449656,
+   "exit_reason": "Trailing Stop (additional position) (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 1009998.99000101,
+     "realized_pnl": 3.500000000000005,
+     "events": [
+      {
+       "time": "2026-05-04 21:15:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 706999.293000707,
+       "price": 0.00010396050000000001,
+       "pnl": 3.500000000000005,
+       "remaining_size": 302999.69700030296
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 302999.69700030296
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 3.500000000000005,
+     "realized_pnl_gain_levels": 3.500000000000005,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 1009998.99000101,
+     "remaining_closed_pnl": -0.3484496515503487
+    }
+   }
+  },
+  {
+   "entry_time": "2026-05-05 06:45:00+00:00",
+   "exit_time": "2026-05-05 18:15:00+00:00",
+   "entry_price": 0.00010178,
+   "exit_price": 0.00011388,
+   "pnl": 7.188838671644726,
+   "pnl_percentage": 7.188838671644726,
+   "exit_reason": "Trailing Stop (+3 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (0.00010032) — دخول مباشر",
+    "confidence": 1.0,
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 982511.298879937,
+     "realized_pnl": 6.000000000000002,
+     "events": [
+      {
+       "time": "2026-05-05 14:30:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 687757.9092159559,
+       "price": 0.00010686900000000001,
+       "pnl": 3.500000000000003,
+       "remaining_size": 294753.38966398116
+      },
+      {
+       "time": "2026-05-05 15:30:00+00:00",
+       "gain_percent": 10.0,
+       "size_percent": 10.0,
+       "size_sold": 98251.12988799371,
+       "price": 0.00011195800000000001,
+       "pnl": 1.0000000000000009,
+       "remaining_size": 196502.25977598745
+      },
+      {
+       "time": "2026-05-05 16:15:00+00:00",
+       "gain_percent": 15.0,
+       "size_percent": 10.0,
+       "size_sold": 98251.12988799371,
+       "price": 0.00011704699999999999,
+       "pnl": 1.4999999999999987,
+       "remaining_size": 98251.12988799374
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 98251.12988799374
+    },
+    "split_tp_summary": {
+     "levels_executed": 3,
+     "realized_pnl_splits": 6.000000000000002,
+     "realized_pnl_gain_levels": 6.000000000000002,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 982511.298879937,
+     "remaining_closed_pnl": 1.188838671644724
+    }
+   }
+  },
+  {
+   "entry_time": "2026-05-05 16:15:00+00:00",
+   "exit_time": "2026-05-05 18:15:00+00:00",
+   "entry_price": 0.0001156,
+   "exit_price": 0.00011388,
+   "pnl": 3.05363321799308,
+   "pnl_percentage": 3.05363321799308,
+   "exit_reason": "Trailing Stop (additional position) (+1 جني مقسم)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0,
+    "split_tp": {
+     "original_size": 865051.9031141868,
+     "realized_pnl": 3.5000000000000013,
+     "events": [
+      {
+       "time": "2026-05-05 17:15:00+00:00",
+       "gain_percent": 5.0,
+       "size_percent": 70.0,
+       "size_sold": 605536.3321799308,
+       "price": 0.00012138,
+       "pnl": 3.5000000000000013,
+       "remaining_size": 259515.57093425607
+      }
+     ],
+     "levels_config": [
+      {
+       "gain_percent": 5.0,
+       "size_percent": 70.0
+      },
+      {
+       "gain_percent": 10.0,
+       "size_percent": 10.0
+      },
+      {
+       "gain_percent": 15.0,
+       "size_percent": 10.0
+      }
+     ],
+     "remaining_size": 259515.57093425607
+    },
+    "split_tp_summary": {
+     "levels_executed": 1,
+     "realized_pnl_splits": 3.5000000000000013,
+     "realized_pnl_gain_levels": 3.5000000000000013,
+     "realized_pnl_structure_reversals": 0.0,
+     "original_size": 865051.9031141868,
+     "remaining_closed_pnl": -0.4463667820069214
+    }
+   }
+  },
+  {
+   "entry_time": "2026-05-05 16:30:00+00:00",
+   "exit_time": "2026-05-05 18:15:00+00:00",
+   "entry_price": 0.00011779,
+   "exit_price": 0.00011388,
+   "pnl": -3.319466847779943,
+   "pnl_percentage": -3.319466847779943,
+   "exit_reason": "Trailing Stop (additional position)",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+    "confidence": 0.34,
+    "position_kind": "additional",
+    "risk_reward_ratio": 0.0
+   }
+  },
+  {
+   "entry_time": "2026-05-06 00:30:00+00:00",
+   "exit_time": "2026-05-06 02:15:00+00:00",
+   "entry_price": 0.00011868,
+   "exit_price": 0.00011283,
+   "pnl": -4.929221435793726,
+   "pnl_percentage": -4.929221435793726,
+   "exit_reason": "Trailing Stop",
+   "fill_entry": "next_open",
+   "position_type": "long",
+   "metadata": {
+    "strategy": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "decision_reason": "TRAIL-RECLAIM-AUTOBUY1: إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق (0.00011612) — دخول مباشر",
+    "confidence": 1.0,
+    "risk_reward_ratio": 0.0
+   }
+  }
+ ],
+ "skipped_entry_points": [
+  {
+   "timestamp": "2026-02-28 19:00:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 4.31e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 4.249e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 4.249e-05"
+  },
+  {
+   "timestamp": "2026-03-02 15:00:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 4.307e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 4.351e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 4.351e-05"
+  },
+  {
+   "timestamp": "2026-04-24 05:15:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 5.351e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S3 · الامتصاص قبل الاختراق + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 5.712e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 5.712e-05"
+  },
+  {
+   "timestamp": "2026-04-24 16:30:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 5.259e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S3 · الامتصاص قبل الاختراق + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 5.712e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 5.712e-05"
+  },
+  {
+   "timestamp": "2026-04-25 02:45:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 5.078e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S3 · الامتصاص قبل الاختراق + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 5.712e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 5.712e-05"
+  },
+  {
+   "timestamp": "2026-04-25 04:15:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 5.114e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 5.712e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 5.712e-05"
+  },
+  {
+   "timestamp": "2026-04-25 04:30:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 5.187e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 5.712e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 5.712e-05"
+  },
+  {
+   "timestamp": "2026-04-26 17:45:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 5.393e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 5.712e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 5.712e-05"
+  },
+  {
+   "timestamp": "2026-04-26 20:00:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 5.622e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 5.712e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 5.712e-05"
+  },
+  {
+   "timestamp": "2026-04-26 20:15:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 5.644e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 5.712e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 5.712e-05"
+  },
+  {
+   "timestamp": "2026-04-28 01:15:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 6.738e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-28 10:00:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 6.731e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-29 03:15:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 6.687e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-29 04:15:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 6.72e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-29 09:00:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 6.734e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-29 09:15:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 6.966e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-29 21:00:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 6.949e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-29 22:00:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 7.132e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-29 22:15:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 7.146e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-30 02:30:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 6.94e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-04-30 08:45:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 7.22e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.187e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.187e-05"
+  },
+  {
+   "timestamp": "2026-05-02 07:30:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 7.374e-05,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 7.338e-05,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 7.338e-05"
+  },
+  {
+   "timestamp": "2026-05-06 19:30:00+00:00",
+   "type": "skipped_entry",
+   "symbol": "LUNCUSDT",
+   "direction": "long",
+   "would_be_price": 0.00010666,
+   "position_type": "long",
+   "decision_reason": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+   "fill_entry": "next_open",
+   "gate_name": "trailing_reclaim_gate",
+   "line_value": 0.0001145,
+   "reason": "TRAIL-RECLAIM1: بوابة الدخول مغلقة بعد ضرب التريلينق — بانتظار إغلاق 2 شموع متتالية فوق 0.0001145"
+  }
+ ]
+}

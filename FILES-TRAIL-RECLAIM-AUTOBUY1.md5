@@ -1,0 +1,4 @@
+d84c3dd8752da26eb3c2ca5e36a2b74d  app/backtest/schemas.py
+5590804cdbac216c4df943e304f2eb19  app/backtest/engine1.py
+6c7a52a1efe263016d8e964a3d8ecee9  app/tasks/backtest_tasks.py
+7a0ad6a5f2a52419ac63b6097077394f  verify/verify_trailing_reclaim_autobuy.py

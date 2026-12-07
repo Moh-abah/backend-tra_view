@@ -1,5 +1,5 @@
 # app/engines/liquidity_supervisor.py
-"""✅ R72 — ماسح السيولة الخام المستقل (Raw G-S1 / Liquidity Breakout Scanner).
+"""✅ R72.1 — ماسح السيولة الخام المستقل (Raw G-S1 / Liquidity Breakout Scanner).
 
 غرض المالك: «نريد متابعة إشارات السيولة الخام G-S1 (وخيارياً G-S2 وG-S3)
 على جميع عملات السوق لحظة صدورها، بغض النظر عن تحقق بوابة الهيكل
@@ -30,6 +30,22 @@
     فأي عامل يقرأ status/health نفس الحقيقة — نفس فلسفة R71FIX3 بلا
     اعتماد Redis (القاعدة تكفي هنا: كتابة كل دقيقة فقط).
 
+✅ R72.1 — تتبع مسار السعر بعد الإشارة (MFE / MAE / Clean Run):
+  لكل حدث فتيّ (نافذة track_hours) ومن نفس شموع الحلقة المغلقة والحيّة
+  بعد candle_time (بلا طلبات بايننس إضافية) وبمرجع الدخول entry =
+  signal_price يُحسب كل نبضة:
+    · trough_price = min(low) بعد الإشارة مقيَّداً ≤ entry (max_drawdown_pct
+      سالب أو 0.0 — MAE).
+    · peak_at_ms/minutes_to_peak = أول شمعة سجلت peak_price (توقيت MFE).
+    · max_dd_before_peak_pct = أقصى هبوط بين candle_time و peak_at فقط.
+    · clean_run_price/gain = أعلى high متراكم ما لم يكسر low حد entry×0.98
+      (هامش انعكاس 2% — لمس الشمعة الأولى يوقفه عند 0.0).
+    · path_type = clean_pump | dip_then_pump | flat | dump.
+  الترحيل: ensure_liquidity_path_columns() يضيف الأعمدة الثمانية بأمان
+  (ALTER TABLE idempotent — NULL للسجلات القديمة — بلا كسر أي حقل قائم)،
+  يُستدعى من lifespan main.py قبل أي قراءة/كتابة، ودفاعياً في أول نبضة
+  من حلقة المحرك.
+
 مهاد الأمان (نفس عقود R70):
   · محرك واحد عبر كل عمال uvicorn (EngineBootGuard — قفل مستقل 47074).
   · كل الاستثناءات non-fatal: نبضة تفشل تُعاد، لا يُقتل المحرك أبداً.
@@ -50,7 +66,7 @@ from app.services.r70_boot_lock import EngineBootGuard
 
 logger = logging.getLogger(__name__)
 
-VERSION = "r72-liquidity-1.0.0"
+VERSION = "r72.1-liquidity-path-1.0.0"
 
 #: قفل إقلاع مستقل (رادار 47072 · تنفيذ 47073 — هذا 47074)
 LIQUIDITY_ENGINE_LOCK_KEY = 47074
@@ -63,6 +79,56 @@ MIN_CANDLES_FOR_SCAN = 120
 
 #: نبض الماسح يُعد «حياً» إذا كان أحدث من هذه المدة (حماية status عبر العمال)
 STATUS_FRESH_SECONDS = 180
+
+# ===========================================================================
+# ✅ R72.1 — عقد مسار السعر بعد الإشارة (MFE / MAE / Clean Run)
+# ===========================================================================
+#: هامش انعكاس Clean Run — كسر الصعود المباشر عند low < entry × 0.98
+CLEAN_RUN_STOP_PCT = 2.0
+
+#: تصنيفات مسار الحركة (عقد المالك — قيم path_type الأربع)
+PATH_CLEAN_PUMP = "clean_pump"
+PATH_DIP_THEN_PUMP = "dip_then_pump"
+PATH_FLAT = "flat"
+PATH_DUMP = "dump"
+PATH_TYPES = (PATH_CLEAN_PUMP, PATH_DIP_THEN_PUMP, PATH_FLAT, PATH_DUMP)
+
+#: الأعمدة الثمانية الجديدة (ترحيل آمن — NULL للسجلات القديمة)
+_PATH_COLUMNS: Tuple[str, ...] = (
+    "trough_price",
+    "max_drawdown_pct",
+    "max_dd_before_peak_pct",
+    "clean_run_price",
+    "clean_run_gain_pct",
+    "peak_at_ms",
+    "minutes_to_peak",
+    "path_type",
+)
+
+#: DDL لكل عمود حسب اللهجة (SQLite: PRAGMA يغني عن IF NOT EXISTS —
+#: PostgreSQL: ADD COLUMN IF NOT EXISTS مدعوم نصاً)
+_PATH_DDL = {
+    "sqlite": {
+        "trough_price": "REAL",
+        "max_drawdown_pct": "REAL",
+        "max_dd_before_peak_pct": "REAL",
+        "clean_run_price": "REAL",
+        "clean_run_gain_pct": "REAL",
+        "peak_at_ms": "INTEGER",
+        "minutes_to_peak": "INTEGER",
+        "path_type": "VARCHAR(16)",
+    },
+    "postgresql": {
+        "trough_price": "DOUBLE PRECISION",
+        "max_drawdown_pct": "DOUBLE PRECISION",
+        "max_dd_before_peak_pct": "DOUBLE PRECISION",
+        "clean_run_price": "DOUBLE PRECISION",
+        "clean_run_gain_pct": "DOUBLE PRECISION",
+        "peak_at_ms": "BIGINT",
+        "minutes_to_peak": "INTEGER",
+        "path_type": "VARCHAR(16)",
+    },
+}
 
 
 def _utcnow() -> datetime:
@@ -142,6 +208,182 @@ def _run_overlay(candles: List[Dict[str, Any]], params: Dict[str, Any]) -> Dict[
     )
 
 
+# ---------------------------------------------------------------------------
+# ✅ R72.1 — حساب مسار السعر بعد الإشارة (دوال نقية قابلة للاختبار)
+# ---------------------------------------------------------------------------
+def classify_path(clean_run_gain_pct: Optional[float],
+                  peak_gain_pct: Optional[float],
+                  max_drawdown_pct: Optional[float],
+                  max_dd_before_peak_pct: Optional[float]) -> str:
+    """تصنيف مسار الحركة بعد الإشارة (عقد المالك R72.1 — بالترتيب حرفياً).
+
+      clean_pump    : clean_run_gain_pct >= 2.0 و max_dd_before_peak_pct >= -1.0
+                      (صعود مباشر بدون نزول).
+      dip_then_pump : peak_gain_pct >= 2.0 لكن max_dd_before_peak_pct < -2.0
+                      (نزلت أولاً ثم صعدت).
+      flat          : peak_gain_pct < 2.0 و max_drawdown_pct > -2.0 (عرضي).
+      dump          : max_drawdown_pct <= -2.0 و clean_run_gain_pct < 2.0
+                      (هبوط بعد الإشارة).
+
+    ملاحظة الرياضيات: نزولٌ بين -1% و -2% قبل قمة ≥ 2% لا يقع في أي عتبة
+    حرفية (فجوة العتبات) — يُسدّ بأقرب دلالة: dip_then_pump (نزول خفيف ثم
+    صعود)، وإلا flat — فالتصنيف كلي دائماً ولا يعيد قيمة خارج العقود الأربعة.
+    """
+    cr = clean_run_gain_pct
+    pg = peak_gain_pct
+    mdd = max_drawdown_pct
+    dbp = max_dd_before_peak_pct
+    if cr is not None and dbp is not None and cr >= 2.0 and dbp >= -1.0:
+        return PATH_CLEAN_PUMP
+    if pg is not None and dbp is not None and pg >= 2.0 and dbp < -2.0:
+        return PATH_DIP_THEN_PUMP
+    if pg is not None and mdd is not None and pg < 2.0 and mdd > -2.0:
+        return PATH_FLAT
+    if mdd is not None and cr is not None and mdd <= -2.0 and cr < 2.0:
+        return PATH_DUMP
+    # فجوات العتبات — أقرب دلالة (موثقة أعلاه)
+    if pg is not None and pg >= 2.0:
+        return PATH_DIP_THEN_PUMP
+    return PATH_FLAT
+
+
+def compute_path_metrics(entry: Optional[float],
+                         ring: List[Dict[str, Any]],
+                         candle_time_ms: int) -> Optional[Dict[str, Any]]:
+    """حساب مسار السعر بعد الإشارة من شموع الحلقة نفسها (بلا طلبات إضافية).
+
+    العقد (R72.1 — حرفياً):
+      · entry = signal_price · الشموع التالية فقط (open_time > candle_time).
+      · peak_price (القيمة القائمة نفسها): أعلى high من شمعة الإشارة فصاعداً
+        (>= — لا تتغير دلالتها) · peak_at = أول شمعة سجلت peak_price ·
+        minutes_to_peak = دقائق من candle_time حتى peak_at.
+      · trough_price = min(low) عبر كل الشموع بعد candle_time مقيَّداً ≤ entry
+        (قيمة سالبة أو 0.0) · max_drawdown_pct = (trough-entry)/entry×100.
+      · max_dd_before_peak_pct = أقصى هبوط min(low) بين candle_time و peak_at
+        فقط كنسبة من entry (قريبة من الصفر = صعود للقمة بلا نزول).
+      · clean_run_price = أعلى high متراكم بالترتيب الزمني ما لم يكسر low
+        حد entry×0.98 (هامش 2%) — أول شمعة تلمسه تجعل clean_run_gain 0.0.
+      · path_type = classify_path(...).
+
+    يعيد None فقط عند entry غير صالح (None/≤0) أو شمعة الإشارة غير موجودة
+    في الحلقة (لا مسار يُحسب) — والباقي دائماً قيم عقد كاملة.
+    """
+    try:
+        entry_f = float(entry) if entry is not None else None
+    except (TypeError, ValueError):
+        entry_f = None
+    if entry_f is None or entry_f <= 0.0 or not candle_time_ms:
+        return None
+    ct = int(candle_time_ms)
+
+    chronological = sorted(
+        (c for c in (ring or []) if int(c.get("open_time") or 0) >= ct),
+        key=lambda c: int(c["open_time"]),
+    )
+    if not chronological:
+        return None          # شمعة الإشارة خارج الحلقة — لا مسار
+    after = [c for c in chronological if int(c["open_time"]) > ct]
+
+    # --- MFE (القيمة القائمة + توقيتها) -----------------------------------
+    peak = max(float(c["high"]) for c in chronological)
+    peak_at_ms = next(int(c["open_time"]) for c in chronological
+                      if float(c["high"]) == peak)
+    minutes_to_peak = int(round((peak_at_ms - ct) / 60_000.0))
+
+    # --- MAE (trough مقيَّد ≤ entry — سالب أو 0.0) --------------------------
+    raw_min_low = min((float(c["low"]) for c in after), default=entry_f)
+    trough = min(raw_min_low, entry_f)
+    max_drawdown_pct = round((trough - entry_f) / entry_f * 100.0, 4)
+
+    # --- أقصى انعكاس قبل القمة (بين candle_time و peak_at فقط) -------------
+    window_bp = [c for c in after if int(c["open_time"]) <= peak_at_ms]
+    min_low_bp = min((float(c["low"]) for c in window_bp), default=entry_f)
+    max_dd_before_peak_pct = round(
+        (min(min_low_bp, entry_f) - entry_f) / entry_f * 100.0, 4)
+
+    # --- Clean Run (صعود مباشر بلا كسر entry × 0.98) -----------------------
+    stop_line = entry_f * (1.0 - CLEAN_RUN_STOP_PCT / 100.0)   # entry × 0.98
+    clean_price = entry_f
+    for c in after:
+        if float(c["low"]) < stop_line:
+            break
+        if float(c["high"]) > clean_price:
+            clean_price = float(c["high"])
+    clean_run_gain_pct = round((clean_price - entry_f) / entry_f * 100.0, 4)
+
+    # --- ربح القمة (لتصنيف المسار) ------------------------------------------
+    peak_gain_pct = round((peak - entry_f) / entry_f * 100.0, 4)
+
+    return {
+        "peak_price": peak,
+        "peak_at_ms": peak_at_ms,
+        "minutes_to_peak": minutes_to_peak,
+        "trough_price": trough,
+        "max_drawdown_pct": max_drawdown_pct,
+        "max_dd_before_peak_pct": max_dd_before_peak_pct,
+        "clean_run_price": clean_price,
+        "clean_run_gain_pct": clean_run_gain_pct,
+        "path_type": classify_path(clean_run_gain_pct, peak_gain_pct,
+                                   max_drawdown_pct, max_dd_before_peak_pct),
+    }
+
+
+# ---------------------------------------------------------------------------
+# ✅ R72.1 — الترحيل التلقائي الآمن لأعمدة مسار السعر
+# ---------------------------------------------------------------------------
+async def ensure_liquidity_path_columns() -> None:
+    """إضافة أعمدة مسار السعر الثمانية إلى liquidity_radar_events (idempotent).
+
+    نفس نمط R70FIX8 حرفياً: PRAGMA table_info على SQLite ·
+    information_schema.columns على PostgreSQL · ثم
+    ALTER TABLE ... ADD COLUMN (PostgreSQL بـ IF NOT EXISTS؛ SQLite
+    يكتفي بالفحص — لا يدعمها) — بلا قيم افتراضية (NULL للسجلات القديمة)
+    وبلا مساس بأي حفل قائم. سباق عاملين على العمود نفسه يُبتلع
+    (non-fatal) — الفحص idempotent يجعل التكرار آمناً.
+    """
+    from app.database.session import build_isolated_session_maker
+    from sqlalchemy import text
+
+    _maker, _engine = build_isolated_session_maker()
+    try:
+        async with _engine.begin() as conn:
+            dialect = _engine.dialect.name
+            ddl_map = _PATH_DDL.get("postgresql" if dialect == "postgresql"
+                                   else "sqlite")
+            if dialect == "sqlite":
+                res = await conn.execute(
+                    text("PRAGMA table_info(liquidity_radar_events)"))
+                cols = {str(r[1]) for r in res.fetchall()}
+            else:
+                res = await conn.execute(text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'liquidity_radar_events'"))
+                cols = {str(r[0]) for r in res.fetchall()}
+            if not cols:
+                return        # الجدول لم يُنشأ بعد — create_all يأتي به كاملاً
+            for col in _PATH_COLUMNS:
+                if col in cols:
+                    continue
+                not_exists = " IF NOT EXISTS" if dialect != "sqlite" else ""
+                try:
+                    await conn.execute(text(
+                        f"ALTER TABLE liquidity_radar_events "
+                        f"ADD COLUMN{not_exists} {col} {ddl_map[col]}"))
+                    logger.info("💧 R72.1 ترحيل: أُضيف عمود %s (%s)",
+                                col, dialect)
+                except Exception:  # noqa: BLE001 — سباق عامل آخر (non-fatal)
+                    logger.debug("R72.1 column add race on %s (non-fatal)", col)
+    except Exception:  # noqa: BLE001 — ترحيل استكشافي: لا يوقف الإقلاع أبداً
+        logger.exception(
+            "💧 R72.1 ترحيل أعمدة مسار السعر فشل (non-fatal — "
+            "سيُعاد في النبضة التالية)")
+    finally:
+        try:
+            await _engine.dispose()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class LiquiditySupervisor:
     """ماسح السيولة الخام — خيط مشرف + حلقة أحداث خاصة (نمط R70)."""
 
@@ -159,6 +401,9 @@ class LiquiditySupervisor:
         self._ring_last_fetch_mono: Dict[Tuple[str, str], float] = {}
         # آخر شمعة قُيّم كاشفُها عليها (رمز × فريم) — إعادة الحساب عند الجديد فقط
         self._last_eval_open: Dict[Tuple[str, str], int] = {}
+
+        # ✅ R72.1 — هل رُحِّلت أعمدة المسار في هذه العملية؟ (مرة واحدة)
+        self._path_columns_ensured = False
 
         self._universe: List[str] = []
         self._universe_synced_at: Optional[datetime] = None
@@ -187,7 +432,7 @@ class LiquiditySupervisor:
             target=self._run_thread, name="r72-liquidity-supervisor", daemon=True
         )
         self._thread.start()
-        logger.info("💧 R72 ماسح السيولة الخام أقلع (خيط مشرف)")
+        logger.info("💧 R72 ماسح السيولة الخام أقلق (خيط مشرف)")
         return True
 
     def stop(self) -> bool:
@@ -225,6 +470,10 @@ class LiquiditySupervisor:
 
     # ------------------------------------------------------------------
     async def _supervise(self) -> None:
+        # ✅ R72.1 — الترحيل دفاعياً في أول نبضة (حزام أمان فوق خطاف main.py)
+        if not self._path_columns_ensured:
+            await ensure_liquidity_path_columns()
+            self._path_columns_ensured = True
         while not self._stop_flag.is_set():
             try:
                 s = await self.get_settings()
@@ -418,7 +667,7 @@ class LiquiditySupervisor:
             )).all()
         return {
             int(t): {"open_time": int(t), "open": float(o), "high": float(h),
-                      "low": float(l), "close": float(c), "volume": float(v)}
+                     "low": float(l), "close": float(c), "volume": float(v)}
             for t, o, h, l, c, v in rows
         }
 
@@ -427,6 +676,7 @@ class LiquiditySupervisor:
     # ------------------------------------------------------------------
     async def _sweep(self, settings) -> None:
         t0 = time.monotonic()
+
         universe = await self._universe_or_refresh()
         tfs = _norm_tf_list(settings.scan_timeframes)
         types_wanted = set(_norm_types(settings.signal_types))
@@ -524,7 +774,7 @@ class LiquiditySupervisor:
                     await self._notify_event(
                         symbol, timeframe, sig_type, ev)
         self._last_eval_open[(symbol, timeframe)] = int(candles[-1]["open_time"])
-        # تتبع الأحداث الفتيّة (قمة/آخر سعر) من شموع الحلقة نفسها
+        # تتبع الأحداث الفتيّة (مسار السعر الكامل بعد الإشارة — R72.1)
         await self._track_events(symbol, timeframe, ring, settings, now_ms)
         return inserted
 
@@ -614,7 +864,12 @@ class LiquiditySupervisor:
 
     async def _track_events(self, symbol: str, timeframe: str,
                             ring: List[Dict], settings, now_ms: int) -> None:
-        """تحديث peak/last للأحداث الفتيّة من شموع الحلقة (نافذة track_hours)."""
+        """تحديث مسار السعر الكامل للأحداث الفتيّة (نافذة track_hours).
+
+        ✅ R72.1 — من شموع الحلقة نفسها (مغلقة/حيّة — بلا طلبات بايننس
+        إضافية): peak/last (كما في R72) + trough/MAE + توقيت القمة +
+        أقصى انعكاس قبل القمة + Clean Run + path_type.
+        """
         from app.models.liquidity_models import LiquidityRadarEvent
 
         track_ms = max(1, int(settings.track_hours or 24)) * 3_600_000
@@ -632,12 +887,28 @@ class LiquiditySupervisor:
                     return
                 last_close = float(ring[-1]["close"])
                 for row in rows:
+                    candle_time = int(row.candle_time or 0)
                     after = [c for c in ring
-                              if int(c["open_time"]) >= int(row.candle_time)]
+                             if int(c["open_time"]) >= candle_time]
                     if after:
                         peak = max(float(c["high"]) for c in after)
                         row.peak_price = peak
                         row.last_price = last_close
+                        # ✅ R72.1 — مسار السعر الكامل (MFE/MAE/Clean Run)
+                        metrics = compute_path_metrics(
+                            row.signal_price, ring, candle_time)
+                        if metrics is not None:
+                            row.peak_price = metrics["peak_price"]
+                            row.peak_at_ms = metrics["peak_at_ms"]
+                            row.minutes_to_peak = metrics["minutes_to_peak"]
+                            row.trough_price = metrics["trough_price"]
+                            row.max_drawdown_pct = metrics["max_drawdown_pct"]
+                            row.max_dd_before_peak_pct = metrics[
+                                "max_dd_before_peak_pct"]
+                            row.clean_run_price = metrics["clean_run_price"]
+                            row.clean_run_gain_pct = metrics[
+                                "clean_run_gain_pct"]
+                            row.path_type = metrics["path_type"]
                     else:
                         row.last_price = last_close
                     row.last_tracked_at = _utcnow()

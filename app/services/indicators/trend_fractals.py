@@ -323,6 +323,10 @@ def auto_trendlines_fractal(
     candles: Any,
     periods: Any = None,
     confirm_mode: Any = "majority",
+    # ✅ MTF-STRUCT1: فريم حساب خطوط الترند (None = فريم الشارت بت-بت).
+    # عند التفعيل (مثلاً "15m" فوق شارت "1m"): يُحسب على HTF ويُسقط سببياً
+    # (آخر شمعة HTF مغلقة فقط — صفر استشراف) مع ربط إحداثيات الخطوط بشموع 1m.
+    resolution: Any = None,
 ) -> Dict[str, Any]:
     """محرك الترند المعزول — خطوط أوتوماتيكية بوصل آخر فراكتالَين (وفاء Pine).
 
@@ -347,6 +351,95 @@ def auto_trendlines_fractal(
     N = len(c)
     per = _parse_periods(periods)
     mode_name, threshold = _resolve_threshold(confirm_mode, len(per))
+
+    # ✅ MTF-STRUCT1 — مسار MTF السببي عند تحديد resolution أعلى من فريم الشارت
+    if resolution is not None:
+        from app.services.indicators.overlays_zlf_e2e_trendy import (
+            _norm_structure_resolution,
+            _build_htf_structure_buckets,
+        )
+        _res_req = _norm_structure_resolution(resolution)
+        _htf = _build_htf_structure_buckets(t, o, h, l, c, _res_req) if _res_req else None
+        if _htf is not None and _htf["count"] > 0:
+            _hm = _htf["count"]
+            _fb = _htf["first_bars"]
+            _lb = _htf["last_bars"]
+            _htf_candles = [
+                {
+                    "timestamp": _htf["t"][k],
+                    "open": _htf["o"][k],
+                    "high": _htf["h"][k],
+                    "low": _htf["l"][k],
+                    "close": _htf["c"][k],
+                }
+                for k in range(_hm)
+            ]
+            _sub = auto_trendlines_fractal(
+                _htf_candles, periods=periods, confirm_mode=confirm_mode, resolution=None
+            )
+            # إسقاط سببي: لكل شمعة قاعدة i → آخر شمعة HTF مغلقة عندها (_lb[k] <= i)
+            _k_of_base: List[int] = [-1] * N
+            _ck = -1
+            for _i in range(N):
+                while _ck + 1 < _hm and _lb[_ck + 1] <= _i:
+                    _ck += 1
+                _k_of_base[_i] = _ck
+            _proj_series: Dict[str, List[Optional[float]]] = {}
+            for _sk, _sv in (_sub.get("series") or {}).items():
+                if not isinstance(_sv, list):
+                    continue
+                _is_event = any(tok in _sk for tok in ("_cross_", "_new_"))
+                _out_arr: List[Optional[float]] = [0.0 if _is_event else None] * N
+                for _i in range(N):
+                    _kk = _k_of_base[_i]
+                    if _kk >= 0 and _kk < len(_sv):
+                        if _is_event:
+                            _out_arr[_i] = _sv[_kk] if _i == _lb[_kk] else 0.0
+                        else:
+                            _out_arr[_i] = _sv[_kk]
+                _proj_series[_sk] = _out_arr
+
+            def _map_line(ln: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+                if not isinstance(ln, dict):
+                    return ln
+                cp = dict(ln)
+                for _bk in ("x1", "x2"):
+                    if cp.get(_bk) is not None:
+                        _hi = max(0, min(int(cp[_bk]), _hm - 1))
+                        cp[_bk] = int(_fb[_hi])
+                for _ckey in ("born_at", "replaced_at"):
+                    if cp.get(_ckey) is not None:
+                        _hi = max(0, min(int(cp[_ckey]), _hm - 1))
+                        cp[_ckey] = int(_lb[_hi])
+                return cp
+
+            _proj_lines: Dict[str, Any] = {}
+            for _pk, _pv in (_sub.get("lines") or {}).items():
+                _proj_lines[_pk] = {
+                    "period": _pv.get("period"),
+                    "upper": [_map_line(x) for x in (_pv.get("upper") or [])],
+                    "lower": [_map_line(x) for x in (_pv.get("lower") or [])],
+                }
+            _proj_current: Dict[str, Any] = {}
+            for _pk, _pv in (_sub.get("current") or {}).items():
+                _proj_current[_pk] = {
+                    "period": _pv.get("period"),
+                    "upper": _map_line(_pv.get("upper")),
+                    "lower": _map_line(_pv.get("lower")),
+                }
+            _sub["series"] = _proj_series
+            _sub["lines"] = _proj_lines
+            _sub["current"] = _proj_current
+            _sub_params = dict(_sub.get("params") or {})
+            _sub_params["resolution"] = _htf["resolution"]
+            _sub["params"] = _sub_params
+            _sub["mtf"] = {
+                "enabled": True,
+                "resolution": _htf["resolution"],
+                "htf_bars": _hm,
+                "base_bars": N,
+            }
+            return _sub
 
     series: Dict[str, List[Optional[float]]] = {}
     lines_by_period: Dict[str, Any] = {}

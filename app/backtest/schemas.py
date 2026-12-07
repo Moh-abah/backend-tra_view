@@ -655,6 +655,48 @@ class BacktestConfig(BaseModel):
     #   الغياب ⇒ None ⇒ peak_pct بت-بت مع كل الحمولات القائمة
     #   (لا مفتاح يُبث إطلاقاً — لا فرق على أي مستخدم حالي).
     trailing_stop_mode: Optional[str] = None
+    # ✅ TRAIL-RECLAIM1 — بوابة استرداد شمعة التريلينق (اختياري · افتراضياً False = بت-بت):
+    # عند التفعيل: إذا ضرب أي مركز «تريلينق ستوب» تُقفل بوابة الدخول ويُثبّت مستوى
+    # قمة شمعة التريلينق (للشراء) أو قاعها (للبيع)، ولا يُسمح بأي دخول جديد (s1/s2/s3)
+    # إلا بعد أن يعود السعر ويغلق فوقها بعدد trailing_reclaim_bars شموع متتالية (افتراضياً 2).
+    trailing_reclaim_gate: bool = Field(
+        False,
+        description="TRAIL-RECLAIM1: قفل الدخول بعد ضرب التريلينق ستوب حتى يغلق السعر فوق شمعة التريلينق بشمعتين متتاليتين.",
+    )
+    trailing_reclaim_bars: int = Field(
+        2,
+        ge=1,
+        le=20,
+        description="TRAIL-RECLAIM1: عدد الشموع المتتالية المغلقة فوق شمعة التريلينق لإعادة فتح بوابة الدخول (افتراضياً 2).",
+    )
+    # ✅ TRAIL-RECLAIM-CYCLE1 — تحجيم الدورة المزدوج (اختياري · افتراضياً None = بت-بت):
+    # مع كل دورة زقزاق HH+HL جديدة: الشراء الأولي = trailing_reclaim_initial_usd (مثلاً $10)،
+    # ثم بعد ضرب التريلينق وإغلاق شمعتين فوق قمته يرتفع الشراء إلى trailing_reclaim_boosted_usd
+    # (مثلاً $100 أو position_size_usd)، وعند كسر مستوى الاسترداد يتكرر القفل/الاسترداد،
+    # وعند تغيّر اتجاه الزقزاق (LL+LH) تُصفَّر الدورة وتبدأ من جديد بـ $10.
+    trailing_reclaim_initial_usd: Optional[float] = Field(
+        None,
+        gt=0,
+        description="TRAIL-RECLAIM-CYCLE1: مبلغ الشراء الأولي ($) في بداية كل دورة زقزاق HH+HL قبل أول استرداد لشمعة التريلينق (مثلاً 10). None = معطّل.",
+    )
+    trailing_reclaim_boosted_usd: Optional[float] = Field(
+        None,
+        gt=0,
+        description="TRAIL-RECLAIM-CYCLE1: مبلغ الشراء المعزّز ($) بعد استرداد شمعة التريلينق بشمعتين (مثلاً 100). عند None يستخدم position_size_usd.",
+    )
+    trailing_reclaim_cycle_col: Optional[str] = Field(
+        None,
+        description="TRAIL-RECLAIM-CYCLE1: عمود بوابة دورة الزقزاق (افتراضياً يكتشف تلقائياً ind_zzfetqe_zone_on أو ind_zzfetq_zone_on).",
+    )
+    # ✅ TRAIL-RECLAIM-AUTOBUY1 — دخول شراء مباشر عند استرداد شمعة التريلينق بشمعتين (اختياري · False = بت-بت):
+    trailing_reclaim_auto_buy: bool = Field(
+        False,
+        description="TRAIL-RECLAIM-AUTOBUY1: عند True يفتح صفقة شراء مباشرة عند افتتاح الشمعة التالية فور إغلاق trailing_reclaim_bars شموع متتالية فوق قمة شمعة التريلينق (مع تحقق رصة EMA و EMA1500 إن وجد) دون انتظار إشارة S1/S2/S3 جديدة.",
+    )
+    trailing_reclaim_require_green: bool = Field(
+        False,
+        description="TRAIL-RECLAIM-GREEN2: عند True يُشترط أن تكون شموع استرداد خط التريلينق (trailing_reclaim_bars) خضراء (close > open للشراء، close < open للبيع). الافتراضي False يحفظ السلوك التاريخي بت-بت.",
+    )
     # غير مقروء من أي محرك — يُحفظ كما أُرسل فقط (null عند الغياب)
     max_daily_loss_percent: Optional[float] = Field(None, ge=0.1, le=50.0)
 
@@ -663,6 +705,32 @@ class BacktestConfig(BaseModel):
     enable_margin: bool = False
     leverage: float = Field(1.0, ge=1.0, le=10.0)
     require_confirmation: bool = False
+
+    # ✅ EXEC-1M — فريم تنفيذ الشارت (الدخول/الخروج/إدارة المخاطر على شموع
+    # أدق حقيقية): None (الافتراضي) = فريم الشارت نفسه بت-بت بلا أي فرق على
+    # أي تكوين قائم. "1m" مع شارت 15m: الشارت والدخول/الخروج على شموع
+    # الدقيقة الحقيقية، بينما الفيبو والزقزاق وخط ll_high_break وكل بوابات
+    # الهيكل تبقى محسوبة على فريم الشارت (15m) وتُسقط سببياً على شموع
+    # التنفيذ (بلا أي استشراف — قيمة آخر شريط 15m مكتمل فقط).
+    execution_timeframe: Optional[str] = Field(
+        None,
+        description=(
+            "EXEC-1M: فريم التنفيذ الأدق للشارت (مثلاً '1m' مع شارت 15m). "
+            "None = فريم الشارت (السلوك التاريخي بت-بت)."
+        ),
+    )
+    # ✅ EXEC-1M — عدد الشموع الخضراء المتتالية (على فريم التنفيذ) المطلوبة
+    # لفتح بوابة ll_high_break / استرداد التريلينق — طلب الجولة: شمعتان
+    # خضراوان 1m فوق الخط.
+    green_confirm_candles: int = Field(
+        2,
+        ge=1,
+        le=20,
+        description=(
+            "EXEC-1M: عدد شموع فريم التنفيذ الخضراء المتتالية المغلقة فوق "
+            "الخط لفتح البوابة (افتراضياً 2 — شمعتان خضراوان)."
+        ),
+    )
 
     # ✅ الجولة 42 — التوحيد الكامل: كتلة استراتيجية الخروج داخل المحرك
     # الموحد. غيابها = نفس سلوك المحرك الرئيسي بت-بت (لا شيء يتغير لأي
@@ -713,6 +781,47 @@ class BacktestConfig(BaseModel):
                 "الارتفاع من سعر الشراء إلى القمة) فقط — القيمة المرسلة: "
                 f"{_m!r}")
         object.__setattr__(self, "trailing_stop_mode", m)
+        return self
+
+    @model_validator(mode="after")
+    def validate_exec_ltf_contract(self):
+        """✅ EXEC-1M — عقد فريم التنفيذ الأدق:
+        يجب أن يكون قابلاً للتحليل وأدق من فريم الشارت (شموع أدق حقيقية
+        للتنفيذ). أي قيمة غير مفهومة أو ليست أدق تُرفض بـ422 برسالة عربية
+        صريحة (لا تجاهل صامت لقيمة أرسلها المستخدم — نفس السياسة الإبادية).
+        """
+        raw = getattr(self, "execution_timeframe", None)
+        if raw is None:
+            return self
+        raw_s = str(raw).strip()
+        if not raw_s or raw_s.lower() in ("none", "off", "false", "0", "same", "chart"):
+            object.__setattr__(self, "execution_timeframe", None)
+            return self
+        try:
+            from app.services.indicators.overlays_mtf_ema import _parse_resolution
+        except Exception as exc:  # pragma: no cover — بيئة ناقصة
+            raise ValueError(f"EXEC-1M: تعذر تحليل فريم التنفيذ ({exc})")
+        try:
+            chart_info = _parse_resolution(str(self.timeframe))
+            exec_info = _parse_resolution(raw_s)
+        except Exception as exc:
+            raise ValueError(
+                f"EXEC-1M: execution_timeframe غير مفهوم: {raw_s!r} ({exc})"
+            )
+        chart_step = chart_info.get("step_ms")
+        exec_step = exec_info.get("step_ms")
+        if chart_step is None or exec_step is None:
+            raise ValueError(
+                "EXEC-1M: فريم غير قابل للتحليل — "
+                f"chart={self.timeframe!r} exec={raw_s!r}"
+            )
+        if exec_step >= chart_step:
+            raise ValueError(
+                f"EXEC-1M: execution_timeframe ({raw_s}) يجب أن يكون أدق من "
+                f"فريم الشارت ({self.timeframe}) — الشموع الأدق هي فريم "
+                "التنفيذ (الشارت) فقط، والفيبو والزقزاق يبقيان على فريم الشارت."
+            )
+        object.__setattr__(self, "execution_timeframe", exec_info.get("label") or raw_s)
         return self
 
     @model_validator(mode="before")
@@ -1061,6 +1170,9 @@ class VisualCandle(BaseModel):
 
     volume_bar: Optional[Dict[str, Any]] = None
     climax_point: Optional[Dict[str, Any]] = None
+    # ✅ CANDLE-AUDIT1 — تشخيص سبب عدم الدخول/المنع على كل شمعة للعرض في تلميح الشارت
+    entry_blockers: Optional[List[str]] = None
+    entry_audit_summary: Optional[str] = None
     
 
 class BacktestResult(BaseModel):
@@ -1165,7 +1277,25 @@ class BacktestResult(BaseModel):
     # كلاهما None عند استراتيجيات بلا trend_fractal/execution_gates
     # (العقد القديم بت-بت — حقول اختيارية بحتة).
     trend_drawings: Optional[Dict[str, Any]] = None
+    # ✅ LL-BREAK-GATE1 — بيانات رسم بوابة «تجاوز أدنى قمة (LL)» لشارت الباك-تست:
+    # خطوط المقاومة الحمراء وامتداداتها + المناطق الممنوعة/المسموحة + نقاط الاختراق.
+    ll_gate_drawings: Optional[Dict[str, Any]] = None
+    # ✅ TRAIL-RECLAIM-AUTOBUY1 — بيانات رسم خطوط قفل التريلينق ونقاط الشراء المباشر لشارت الباك-تست
+    trailing_reclaim_drawings: Optional[Dict[str, Any]] = None
     skipped_entry_points: Optional[List[Dict[str, Any]]] = None
+    # ✅ EXEC-1M — بيانات فريم التنفيذ الأدق (الشارت على الدقيقة): أحداث فتح
+    # بوابة ll_high_break بشموع خضراء متتالية (بأوقات/أسعار شموع الدقيقة
+    # نفسها) + إحصاءات الإسقاط السببي (شموع التنفيذ مقابل شموع فريم الشارت)
+    # + تفعيل دخول الدقيقة لـ s1/s2/s3. None = وضع فريم الشارت التاريخي
+    # (بت-بت — لا أي فرق على أي تكوين قائم).
+    exec_ltf_drawings: Optional[Dict[str, Any]] = None
+    # ✅ MTF-STRUCT1 — إحداثيات الزقزاق + الفيبو الكاملة (15m/1m) جاهزة للرسم على شارت الباك-تست
+    structure_drawings: Optional[Dict[str, Any]] = None
+    # ✅ LMR-GATES1 — قسم بوابة MACD الحية (3D فوق 1D) + RSI الحية فوق 50
+    # (صدى المعاملات + وضع الإسقاط الحي + أحداث العبور الصعودي + فترات فتح
+    # البوابة + مصدر الإحماء لكل رمز) — يصل إلى chart_data.lmr_gates.
+    # None عند استراتيجيات بلا lmr_gates (بت-بت مع السابق).
+    lmr_drawings: Optional[Dict[str, Any]] = None
 
     @field_validator('equity_curve', 'drawdown_curve', mode='before')
     @classmethod

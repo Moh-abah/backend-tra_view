@@ -176,6 +176,27 @@ def norm_candles(candles: Any) -> Tuple[List[int], List[float], List[float], Lis
             raise ValueError(
                 f"أعمدة الشموع غير مكتملة: available={list(candles.columns)} — مطلوب open/high/low/close"
             )
+        # ✅ FIX-PERF1 — مسار متجه سريع (نفس قيم مسار الصفوف بت-بت: to_numeric/coerce
+        # + clean_float غير-المنتهية→None · الطوابع بدلالات to_ms عبر _times_ms_fast).
+        # أي غموض (أعمدة نصية/طوابع ISO نصية) ⇒ السقوط لمسار الصفوف الأصلي أدناه.
+        # كان iterrows يأخذ دقائق و~500MB تشظٍّ على 182 ألف شمعة لكل استدعاء.
+        try:
+            import numpy as _np
+            import pandas as _pd
+            from app.services.indicators.overlays_mtf_ema import _times_ms_fast
+
+            _t = _times_ms_fast(
+                candles[tcol] if tcol is not None else candles.index)
+            if _t is not None and len(_t) == len(candles) and len(candles) > 0:
+                def _fastcol(_cn):
+                    _a = _pd.to_numeric(candles[_cn], errors="coerce").to_numpy(dtype=float)
+                    _a[~_np.isfinite(_a)] = _np.nan
+                    return [None if (x != x) else x for x in _a.tolist()]
+
+                return _t.tolist(), _fastcol(ocol), _fastcol(hcol), \
+                    _fastcol(lcol), _fastcol(ccol)
+        except Exception:
+            pass  # الغموض ⇒ مسار الصفوف الأصلي أدناه بت-بت
         for idx, row in candles.iterrows():
             if tcol is not None:
                 times.append(to_ms(row[tcol]))
@@ -232,6 +253,16 @@ def norm_volume(candles: Any) -> List[Optional[float]]:
         vcol = cols.get("volume") or cols.get("vol") or cols.get("v")
         if vcol is None:
             return [None] * len(candles)
+        # ✅ FIX-PERF1 — مسار متجه سريع (نفس قيم مسار الصفوف بت-بت).
+        try:
+            import numpy as _np
+            import pandas as _pd
+
+            _a = _pd.to_numeric(candles[vcol], errors="coerce").to_numpy(dtype=float)
+            _a[~_np.isfinite(_a)] = _np.nan
+            return [None if (x != x) else x for x in _a.tolist()]
+        except Exception:
+            pass  # الغموض ⇒ مسار الصفوف الأصلي أدناه بت-بت
         for _idx, row in candles.iterrows():
             vols.append(_num(row[vcol]))
         return [clean_float(x) for x in vols]

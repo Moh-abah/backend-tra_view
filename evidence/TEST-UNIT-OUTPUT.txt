@@ -1,0 +1,22 @@
+== U0 · classify_path literal owner contract ==
+PASS classify_path — the four owner rules incl. boundaries
+== U1 · owner example parity (clean_pump · 68.58% · 45m) ==
+PASS owner-example parity — {"trough_price": 0.000531, "max_drawdown_pct": -1.8484, "max_dd_before_peak_pct": -0.4251, "clean_run_price": 0.000912, "clean_run_gain_pct": 68.5767, "minutes_to_peak": 45, "path_type": "clean_pump"}
+== U2 · dip_then_pump (first candle touches stop → cr = 0.0) ==
+PASS dip_then_pump — cr exactly 0.0 on first-candle break
+== U3 · flat (sideways) ==
+PASS flat — peak < 2% and dd > -2%
+== U4 · dump with peak ON the signal candle ==
+PASS dump — peak_at = candle_time · minutes_to_peak = 0
+== U5 · no candles after the signal ==
+PASS fresh event — zero-walk defaults (flat, dd 0.0, cr 0.0)
+== U6/U7/U8/U9 · None-safety ==
+PASS None-safety — entry invalid / ring empty / signal out of ring
+== U10 · threshold-gap (dip -1.5% then pump) → dip_then_pump ==
+PASS threshold gap — documented fallback (dip -1..-2% + pump ≥2%)
+== U11 · peak tie → first recording candle ==
+PASS peak tie — peak_at = first candle that recorded the peak
+== U12 · clean run broken mid-way (break candle's high not counted) ==
+PASS clean run stops at the break candle (105 not 110)
+
+ALL UNIT TESTS PASSED

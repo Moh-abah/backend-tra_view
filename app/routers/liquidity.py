@@ -1,5 +1,5 @@
 # app/routers/liquidity.py
-"""✅ R72 — ماسح السيولة الخام (Raw G-S1 / Liquidity Breakout Scanner) — 4 نقاط.
+"""✅ R72.1 — ماسح السيولة الخام (Raw G-S1 / Liquidity Breakout Scanner) — 4 نقاط.
 
 جديد نقي تحت البادئة نفسها /api/v1/radar/liquidity (مسارات فرعية خاصة —
 لا تمس نقاط الرادار القائمة أبداً):
@@ -11,6 +11,14 @@
 
 المظروف الموحد {ok, data, meta} — meta للقوائم المرقمة (total_rows/
 filtered_rows/page/page_size حرفياً كما في عقود المختبرات).
+
+✅ R72.1 — حقول مسار السعر بعد الإشارة في كل صف من /live:
+  trough_price · max_drawdown_pct (MAE) · max_dd_before_peak_pct ·
+  clean_run_price · clean_run_gain_pct (MFE بلا نزول) · peak_at (ISO UTC) ·
+  minutes_to_peak · path_type (clean_pump|dip_then_pump|flat|dump).
+  فرز إضافي: sort_by=clean_run_gain_pct · max_drawdown_pct، وفلتر اختياري
+  path_type=all|clean_pump|dip_then_pump|dump. السجلات القديمة قبل الترقية
+  تعرض NULL حتى أول نبضة تتبع بعدها (ترحيل بلا كسر أي حقل قائم).
 """
 from __future__ import annotations
 
@@ -29,7 +37,11 @@ router = APIRouter(tags=["R72 · ماسح السيولة الخام Liquidity"])
 
 _SUPPORTED_TFS = ("5m", "15m", "1h")
 _SUPPORTED_TYPES = ("S1", "S2", "S3")
-_SORTS = ("newest", "gain_pct", "peak_gain_pct", "vol_ratio")
+# ✅ R72.1 — فرزان جديدان (أقوى صعود مباشر / الأقل هبوطاً)
+_SORTS = ("newest", "gain_pct", "peak_gain_pct", "vol_ratio",
+          "clean_run_gain_pct", "max_drawdown_pct")
+# ✅ R72.1 — فلتر مسار الحركة (عقد المالك: all | clean_pump | dip_then_pump | dump)
+_PATH_FILTERS = ("all", "clean_pump", "dip_then_pump", "dump")
 
 
 def _utcnow() -> datetime:
@@ -45,6 +57,17 @@ def _iso(v) -> Optional[str]:
     return str(v)
 
 
+def _ms_to_iso(ms) -> Optional[str]:
+    """epoch-ms → ISO UTC (توقيت شمعة أول تسجيل للقمة)."""
+    if ms is None:
+        return None
+    try:
+        d = datetime.fromtimestamp(int(ms) / 1000.0, tz=timezone.utc)
+        return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
 def _gain(current: Optional[float], base: Optional[float]) -> Optional[float]:
     """نسبة الربح من سعر الإطلاق (None-safe — بلا كسر الصف)."""
     try:
@@ -56,7 +79,7 @@ def _gain(current: Optional[float], base: Optional[float]) -> Optional[float]:
 
 
 def _row_public(row: LiquidityRadarEvent, now_ms: int) -> Dict[str, Any]:
-    """صف واحد بعقد الواجهة المطلوب حرفياً."""
+    """صف واحد بعقد الواجهة المطلوب حرفياً (+ حقول مسار R72.1)."""
     current = row.last_price if row.last_price is not None else row.signal_price
     peak = row.peak_price if row.peak_price is not None else row.signal_price
     age_minutes = None
@@ -86,6 +109,16 @@ def _row_public(row: LiquidityRadarEvent, now_ms: int) -> Dict[str, Any]:
             "ema_stack_ok": bool(row.ema_stack_ok) if row.ema_stack_ok is not None else False,
             "trend_ok": bool(row.trend_ok) if row.trend_ok is not None else False,
         },
+        # ✅ R72.1 — مسار السعر بعد الإشارة (MFE / MAE / Clean Run)
+        "trough_price": row.trough_price,
+        "max_drawdown_pct": row.max_drawdown_pct,
+        "max_dd_before_peak_pct": row.max_dd_before_peak_pct,
+        "clean_run_price": row.clean_run_price,
+        "clean_run_gain_pct": row.clean_run_gain_pct,
+        "peak_at": _ms_to_iso(row.peak_at_ms),
+        "minutes_to_peak": (int(row.minutes_to_peak)
+                            if row.minutes_to_peak is not None else None),
+        "path_type": row.path_type,
     }
 
 
@@ -100,17 +133,29 @@ async def liquidity_live(
                              description="أقصى عمر للإشارة (دقائق)"),
     min_vol_ratio: float = Query(0.0, ge=0.0,
                                  description="أقل مضاعف حجم (volume/ref_vol)"),
-    sort_by: str = Query("newest",
-                         description="newest · gain_pct · peak_gain_pct · vol_ratio"),
+    sort_by: str = Query(
+        "newest",
+        description="newest · gain_pct · peak_gain_pct · vol_ratio · "
+                    "clean_run_gain_pct · max_drawdown_pct"),
+    path_type: str = Query(
+        "all",
+        description="all · clean_pump · dip_then_pump · dump (مسار الحركة)"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
 ):
-    """الإشارات الحية — فلاتر (فريم/نوع/عمر/حجم) + ترتيب + ترقيم صفحي.
+    """الإشارات الحية — فلاتر (فريم/نوع/عمر/حجم/مسار) + ترتيب + ترقيم صفحي.
 
     الصفوف بعقد المالك حرفياً: id/symbol/timeframe/signal/label/candle_time/
     detected_at/age_minutes/signal_price/current_price/gain_pct/peak_price/
     peak_gain_pct/volume/ref_vol/vol_ratio/launch_line/gates{structure_ok,
     ema_stack_ok, trend_ok} — البوابات وصفية فقط (لا شرط إطلاق أبداً).
+
+    ✅ R72.1 — حقول مسار السعر بعد الإشارة في كل صف: trough_price ·
+    max_drawdown_pct · max_dd_before_peak_pct · clean_run_price ·
+    clean_run_gain_pct · peak_at (ISO UTC) · minutes_to_peak · path_type
+    (clean_pump|dip_then_pump|flat|dump). فرز إضافي: clean_run_gain_pct
+    (أقوى صعود مباشر بلا نزول) · max_drawdown_pct (الأقل هبوطاً — تنازلي)،
+    وفلتر اختياري path_type=all|clean_pump|dip_then_pump|dump.
     """
     now_ms = int(time.time() * 1000)
     # --- تطبيع المدخلات (عقد واضح لكل خطأ) -------------------------------
@@ -125,6 +170,10 @@ async def liquidity_live(
     if sort_by not in _SORTS:
         raise AppError("MALFORMED_REQUEST",
                        f"sort_by غير مدعوم: {sort_by!r} — المتوقع {' · '.join(_SORTS)}")
+    if path_type not in _PATH_FILTERS:
+        raise AppError("MALFORMED_REQUEST",
+                       f"path_type غير مدعوم: {path_type!r} — "
+                       f"المتوقع {' · '.join(_PATH_FILTERS)}")
 
     age_ms = max(0, int(age_minutes)) * 60_000
 
@@ -139,6 +188,9 @@ async def liquidity_live(
             q = q.where(LiquidityRadarEvent.signal_type == signal_type)
         if min_vol_ratio and min_vol_ratio > 0:
             q = q.where(LiquidityRadarEvent.vol_ratio >= float(min_vol_ratio))
+        # ✅ R72.1 — فلتر مسار الحركة (عمود مباشر — NULL يستثنى تلقائياً)
+        if path_type != "all":
+            q = q.where(LiquidityRadarEvent.path_type == path_type)
         total_rows = int((await session.execute(
             select(func.count()).select_from(q.subquery())
         )).scalar() or 0)
@@ -165,6 +217,14 @@ async def liquidity_live(
             return g if g is not None else -1e18
         if sort_by == "vol_ratio":
             return float(r.vol_ratio) if r.vol_ratio is not None else 0.0
+        # ✅ R72.1 — أقوى صعود مباشر بلا نزول (تنازلي)
+        if sort_by == "clean_run_gain_pct":
+            return (float(r.clean_run_gain_pct)
+                    if r.clean_run_gain_pct is not None else -1e18)
+        # ✅ R72.1 — الأقل هبوطاً (تنازلي: 0.0 أولاً ثم -1.85 ثم -5.0)
+        if sort_by == "max_drawdown_pct":
+            return (float(r.max_drawdown_pct)
+                    if r.max_drawdown_pct is not None else -1e18)
         return float(r.candle_time or 0)      # newest
 
     items.sort(key=_sort_key, reverse=True)

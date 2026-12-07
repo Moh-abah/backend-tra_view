@@ -1,0 +1,33 @@
+LMR-GATES1 DEPLOY2 — أدلة الجولة المحلية (نفس ملفات هذه الحزمة، بيانات Binance الحقيقية، النافذة 2026-01-01 → 2026-05-07)
+==============================================================================================================
+
+1) التحقق من الإحماء الحقيقي والبوابة لكل تشغيل (من chart_data.lmr_gates.by_symbol في قاعدة البيانات):
+--------------------------------------------------------------------------------------------------------------
+  10002229_STRKUSDT|BASE: مرجع BASE (بلا قسم LMR — كما هو متوقع للمرجع)
+  10002229_STRKUSDT|LMR: LMR مفعل · htf_mode=live · warmup_sources=['real-candles', 'real-candles', 'real-candles'] warmup_bars=[60, 180, 180] · first_valid=[0, 0, 0]
+  10002230_STRKUSDT|BASE: مرجع BASE (بلا قسم LMR — كما هو متوقع للمرجع)
+  10002230_STRKUSDT|LMR: LMR مفعل · htf_mode=live · warmup_sources=['real-candles', 'real-candles', 'real-candles'] warmup_bars=[60, 180, 180] · first_valid=[0, 0, 0]
+  10002233_CKBUSDT|BASE: مرجع BASE (بلا قسم LMR — كما هو متوقع للمرجع)
+  10002233_CKBUSDT|LMR: LMR مفعل · htf_mode=live · warmup_sources=['real-candles', 'real-candles', 'real-candles'] warmup_bars=[59, 180, 180] · first_valid=[0, 0, 0]
+  10002234_CKBUSDT|BASE: مرجع BASE (بلا قسم LMR — كما هو متوقع للمرجع)
+  10002234_CKBUSDT|LMR: LMR مفعل · htf_mode=live · warmup_sources=['real-candles', 'real-candles', 'real-candles'] warmup_bars=[59, 180, 180] · first_valid=[0, 0, 0]
+  10002241_STRKUSDT|BASE: مرجع BASE (بلا قسم LMR — كما هو متوقع للمرجع)
+  10002241_STRKUSDT|LMR: LMR مفعل · htf_mode=live · warmup_sources=['real-candles', 'real-candles', 'real-candles'] warmup_bars=[60, 180, 180] · first_valid=[0, 0, 0]
+  10002242_STRKUSDT|BASE: مرجع BASE (بلا قسم LMR — كما هو متوقع للمرجع)
+  10002242_STRKUSDT|LMR: LMR مفعل · htf_mode=live · warmup_sources=['real-candles', 'real-candles', 'real-candles'] warmup_bars=[60, 180, 180] · first_valid=[0, 0, 0]
+  10002245_CKBUSDT|BASE: مرجع BASE (بلا قسم LMR — كما هو متوقع للمرجع)
+  10002245_CKBUSDT|LMR: LMR مفعل · htf_mode=live · warmup_sources=['real-candles', 'real-candles', 'real-candles'] warmup_bars=[59, 180, 180] · first_valid=[0, 0, 0]
+  10002246_CKBUSDT|BASE: مرجع BASE (بلا قسم LMR — كما هو متوقع للمرجع)
+  10002246_CKBUSDT|LMR: LMR مفعل · htf_mode=live · warmup_sources=['real-candles', 'real-candles', 'real-candles'] warmup_bars=[59, 180, 180] · first_valid=[0, 0, 0]
+
+2) كل قرار دخول والبوابة مفتوحة عند شمعة القرار (math_audit.execution_gates — 53/53 تعبئة عبر الثمانية):
+--------------------------------------------------------------------------------------------------------------
+  صفر مخالفات: كل دخول LMR وقع داخل فترة فتح البوابة (لا شراء إلا وقد تحققت الشرطان).
+
+3) صدى البوابة في المحرك (أمثلة): #10002230: checked=48 / blocked=31 · إحصاءات STRK: بوابة مفتوحة 4,441 دقيقة (9 فترات) · CKB: 5,271 دقيقة (48 فترة)
+   اختراقات RSI الصاعدة: 222 (STRK) / 313 (CKB) · لقطة دخول مثال #10002241: MACD(3D) 0.000307 > MACD(1D) 0.000300 ∧ RSI 65.7 > 50 → gate=1
+
+4) اكتمال المهام: 16/16 نجاح، صفر فشل (~66 ثانية/مهمة بعد FIX-PERF1؛ كانت 25+ دقيقة).
+
+5) فحص ما بعد النشر E2E (verify_deploy2_after_deploy.py) ضد نفس هذه الملفات عبر العقد الرسمي /api/v1/backtest1/run:
+   PASS 1: warmup real-candles (60/3D + 180/1D) · PASS 2: first_valid_index=0 · PASS 3: بوابة LMR-LIVE مسجلة في math_audit

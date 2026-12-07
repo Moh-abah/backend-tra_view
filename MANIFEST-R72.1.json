@@ -1,0 +1,58 @@
+{
+  "release": "R72.1",
+  "title": "تتبع مسار السعر بعد الإشارة (MFE / MAE / Clean Run) — ماسح السيولة الخام G-S1",
+  "date": "2026-12-02",
+  "base": "R72 (MERGE-R72-LIQUIDITY — ماسح السيولة الخام المنشور على السيرفر الحي)",
+  "type": "ترقية موضعية (upgrade) على ثلاثة ملفات R72 نفسها + سطر ترحيل واحد في main.py — لا ملفات جديدة، لا جداول جديدة",
+  "scope": {
+    "endpoint": "GET /api/v1/radar/liquidity/live",
+    "new_fields_per_row": [
+      "trough_price", "max_drawdown_pct", "max_dd_before_peak_pct",
+      "clean_run_price", "clean_run_gain_pct", "peak_at",
+      "minutes_to_peak", "path_type"
+    ],
+    "new_sort_by": ["clean_run_gain_pct", "max_drawdown_pct"],
+    "new_filter": "path_type = all | clean_pump | dip_then_pump | dump",
+    "migration": "ensure_liquidity_path_columns() — ALTER TABLE idempotent (8 أعمدة NULL) بلا كسر أي حقل قائم"
+  },
+  "files": [
+    {
+      "path": "app/models/liquidity_models.py",
+      "status": "modified",
+      "change": "الأعمدة الثمانية الجديدة على LiquidityRadarEvent (trough/max_drawdown/max_dd_before_peak/clean_run_price/clean_run_gain/peak_at_ms/minutes_to_peak/path_type)"
+    },
+    {
+      "path": "app/engines/liquidity_supervisor.py",
+      "status": "modified",
+      "change": "compute_path_metrics + classify_path (نقية) · ensure_liquidity_path_columns (ترحيل آمن) · _track_events يحسب المسار الكامل كل نبضة من شموع الحلقة نفسها بلا طلبات بايننس إضافية · VERSION = r72.1-liquidity-path-1.0.0"
+    },
+    {
+      "path": "app/routers/liquidity.py",
+      "status": "modified",
+      "change": "الحقول الثمانية في _row_public · فرزا clean_run_gain_pct/max_drawdown_pct (تنازلي) · فلتر path_type · عقود أخطاء MALFORMED_REQUEST كما هي"
+    },
+    {
+      "path": "app/main.py",
+      "status": "modified-by-diff-only",
+      "change": "سطر واحد في lifespan قبل liquidity_engine.start(): await ensure_liquidity_path_columns() (diffs/app_main_py.R72.1.diff)"
+    }
+  ],
+  "compatibility": {
+    "old_rows": "تعرض NULL في الحقول الجديدة حتى أول نبضة تتبع بعدها (نافذة track_hours)",
+    "existing_fields": "كل حقول R72 القائمة لم تتغير قيدًا (19 حرفياً بما فيها gates)",
+    "existing_sorts": "newest/gain_pct/peak_gain_pct/vol_ratio كما هي",
+    "existing_endpoints": "status/engine/config لم تُمس (غير رقم الإصدار في status)",
+    "rollback": "استرجاع ملفات R72 الثلاثة يعيد الحالة السابقة — الأعمدة الزائدة في الجدول لا تؤثر"
+  },
+  "verification": {
+    "unit": "PASS — 13 حالة نقية (مطابقة مثال المالك حرفياً: trough 0.000531 · mdd -1.85 · dbp -0.42 · cr 68.58 · 45 دقيقة · clean_pump)",
+    "migration": "PASS — جدول R72 قديم (بلا أعمدة المسار) → الترحيل مرتين (idempotent) → 8 أعمدة · سجلات قديمة سليمة NULL · UNIQUE سليم",
+    "e2e": "PASS — FastAPI TestClient + SQLite حقيقي: 18+8 حقول لكل صف · الفرزان الجديدان تنازلياً · فلتر path_type (clean_pump/dip_then_pump/dump/all) · 400 MALFORMED_REQUEST للقيم غير المدعومة · _track_events يكتب المسار كاملاً في القاعدة"
+  },
+  "evidence": [
+    "evidence/TEST-UNIT-OUTPUT.txt",
+    "evidence/TEST-MIGRATION-OUTPUT.txt",
+    "evidence/TEST-E2E-OUTPUT.txt",
+    "evidence/test_r721_battery.py"
+  ]
+}

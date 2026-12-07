@@ -1,0 +1,18 @@
+seeded 7 events (clean_pump×2 · dip · dump · flat · legacy · zzz)
+PASS _track_events DB write-path — ZZZUSDT full path persisted
+PASS /live contract — all 18 old + 8 new fields on every row (7/7)
+PASS example row — {"trough_price": 0.000531, "max_drawdown_pct": -1.8484, "max_dd_before_peak_pct": -0.4253, "clean_run_price": 0.000912, "clean_run_gain_pct": 68.577, "peak_at": "2026-12-02T06:10:50Z", "minutes_to_peak": 45, "path_type": "clean_pump"}
+PASS legacy row — new fields null · old fields intact
+PASS sort_by=clean_run_gain_pct — desc order [68.577, 68.5767, 12.0, 1.2, 0.0, 0.0, None]
+PASS sort_by=max_drawdown_pct — least-drop first [-0.8, -1.0, -1.8484, -1.8484, -4.5, -6.0, None]
+PASS legacy sorts — newest/gain_pct/peak_gain_pct/vol_ratio intact
+PASS path_type=clean_pump — exactly ['AAAUSDT', 'BBBUSDT', 'ZZZUSDT']
+PASS path_type=dip_then_pump — exactly ['CCCUSDT']
+PASS path_type=dump — exactly ['DDDUSDT']
+PASS path_type=all — 7 rows (legacy NULL row included)
+PASS error contract — bogus sort_by → 400 MALFORMED_REQUEST
+PASS error contract — path_type outside owner filter set → 400
+PASS error contract — legacy timeframe validation intact
+PASS /status — version = r72.1-liquidity-path-1.0.0
+
+ALL E2E TESTS PASSED

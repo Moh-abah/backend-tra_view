@@ -1,0 +1,46 @@
+--- base/liquidity_models.py	2026-12-02 15:20:27.458344291 +0000
++++ pkg/app/models/liquidity_models.py	2026-12-02 15:20:40.272351700 +0000
+@@ -1,5 +1,5 @@
+ # app/models/liquidity_models.py
+-"""✅ R72 — جداول ماسح السيولة الخام (Raw G-S1 / Liquidity Breakout Scanner).
++"""✅ R72.1 — جداول ماسح السيولة الخام (Raw G-S1 / Liquidity Breakout Scanner).
+ 
+ ماسح مستقل لكامل عملات السوق (بلا بوابات هيكل/EMA/ترند): يلتقط أحداث
+ السيولة الخام (S1/S2/S3) لحظة صدورها من نفس كاشف السيولة داخل محرك
+@@ -12,6 +12,19 @@
+                                UNIQUE(symbol, timeframe, signal_type, candle_time))
+   · liquidity_radar_settings — صف إعدادات واحد + حالة تشغيل الماسح
+                                (تُحدَّث كل نبضة فترى/status حقيقة عبر العمال)
++
++✅ R72.1 — تتبع مسار السعر بعد الإشارة (MFE / MAE / Clean Run):
++  أعمدة جديدة ثمانية على liquidity_radar_events (تُرحَّل تلقائياً بأمان
++  عبر ensure_liquidity_path_columns — NULL للسجلات القديمة — بلا كسر أي
++  حقل قائم):
++    trough_price          — أدنى سعر بعد الإشارة (مقيَّد ≤ entry)
++    max_drawdown_pct      — MAE: أقصى هبوط % من entry (سالب أو 0.0)
++    max_dd_before_peak_pct— أقصى هبوط % قبل بلوغ القمة (سالب أو 0.0)
++    clean_run_price       — أعلى صعود مباشر بلا كسر entry×0.98
++    clean_run_gain_pct    — ربح الصعود المباشر % من entry
++    peak_at_ms            — شمعة أول تسجيل للقمة (epoch-ms)
++    minutes_to_peak       — دقائق من candle_time حتى peak_at
++    path_type             — clean_pump | dip_then_pump | flat | dump
+ """
+ from __future__ import annotations
+ 
+@@ -71,6 +84,16 @@
+     last_price = Column(Float)            # آخر إغلاق
+     last_tracked_at = Column(DateTime)
+ 
++    # ✅ R72.1 — مسار السعر بعد الإشارة (MFE/MAE/Clean Run — عقد المالك)
++    trough_price = Column(Float)          # أدنى سعر بعد الإشارة (مقيَّد ≤ entry)
++    max_drawdown_pct = Column(Float)      # MAE: أقصى هبوط % من entry (≤ 0.0)
++    max_dd_before_peak_pct = Column(Float)  # أقصى هبوط % قبل القمة (≤ 0.0)
++    clean_run_price = Column(Float)      # أعلى صعود مباشر (بلا كسر entry×0.98)
++    clean_run_gain_pct = Column(Float)    # ربح الصعود المباشر % من entry
++    peak_at_ms = Column(BigInteger)      # أول شمعة سجلت القمة (epoch-ms)
++    minutes_to_peak = Column(Integer)     # دقائق من candle_time حتى القمة
++    path_type = Column(String(16))       # clean_pump|dip_then_pump|flat|dump
++
+     # الحمولة الكاملة حرفياً (شفافية كاملة للتشريح)
+     payload = Column(JSON)
+ 

@@ -17,6 +17,10 @@ services:
     image: postgres:17-alpine
     container_name: trading-postgres
     restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     environment:
       POSTGRES_USER: trader
       POSTGRES_PASSWORD: trader_local_2024
@@ -37,6 +41,10 @@ services:
     image: redis:7-alpine
     container_name: trading-redis
     restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     command: redis-server --appendonly no
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -49,6 +57,10 @@ services:
   backend:
     build: .
     container_name: trading-backend
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     env_file:
       - .env
     environment:
@@ -105,6 +117,10 @@ services:
   celery-worker:
     build: .
     container_name: trading-celery-worker
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     # ✅ R50 — تحصين العامل تحت الضغط:
     #   * --concurrency: عملاقا باك-تست متزامنان كحد افتراضي (بدل عدد
     #     الأنوية كاملاً — 4 أنوية = 4 محاكيات ثقيلة تبتلع الخادم وتجوّع

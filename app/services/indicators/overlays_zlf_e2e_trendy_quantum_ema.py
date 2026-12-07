@@ -579,6 +579,11 @@ def zigzag_fib_e2e_trendy_quantum_ema(
     # ✅ ZONE-ENTRY-MTF1 — فريم المنطقة المسموحة للدخول (HH+HL على أي فريم)
     zone_resolution: Any = None,
     zone_length: Any = None,
+    # ✅ LL-BREAK-GATE1 — وضع بوابة الدخول ("hh_hl" افتراضي | "ll_high_break" بوابة تجاوز أدنى قمة LL)
+    zone_mode: Any = "hh_hl",
+    structure_resolution: Any = None,
+    ll_break_bars: int = 1,
+    ll_break_require_green: bool = False,
     ema_stack_mode: Any = None,
     ema_stack_base: Any = None,
     # ✅ STRUCT1 — نسبة انعكاس تأكيد محاور الهيكل الكبير (قمة/قاع كبرى).
@@ -671,6 +676,11 @@ def zigzag_fib_e2e_trendy_quantum_ema(
         # ✅ ZONE-ENTRY-MTF1 — تمرير حرفي لفريم المنطقة المسموحة للدخول
         zone_resolution=zone_resolution,
         zone_length=zone_length,
+        # ✅ LL-BREAK-GATE1 — تمرير وضع بوابة الدخول (hh_hl | ll_high_break)
+        zone_mode=zone_mode,
+        structure_resolution=structure_resolution,
+        ll_break_bars=ll_break_bars,
+        ll_break_require_green=ll_break_require_green,
     )
     base_series: Dict[str, List[Optional[float]]] = base.get("series") or {}
 
@@ -1284,6 +1294,7 @@ def zigzag_fib_e2e_trendy_quantum_ema(
         "core": dict(base.get("core") or {}),
         "volume_available": bool(base.get("volume_available")),
         "params": params_echo,
+        "structure_mtf": base.get("structure_mtf"),
         "legs": base.get("legs") or [],
         "pivots": base.get("pivots") or [],
         "window": dict(base.get("window") or {}),
@@ -1299,6 +1310,8 @@ def zigzag_fib_e2e_trendy_quantum_ema(
         "zone": base_zone,
         # ✅ ZONE-ENTRY-MTF1 — قسم فريم المنطقة المسموحة للدخول (من الأساس):
         "zone_entry": base.get("zone_entry") or {"enabled": False},
+        # ✅ LL-BREAK-GATE1 — قسم بوابة «تجاوز أدنى قمة (LL)» الكامل للرسم بالواجهة:
+        "ll_break_gate": base.get("ll_break_gate"),
         # ✅ ZONE-EXIT-TF1 — قسم فريم هيكل الخروج (CHoCH على أي فريم):
         "zone_exit": zone_exit_section,
         # ✅ ZZ5-PEAK-EXIT1 — قسم قاطع القمة (إغلاق شمعة الفريم المستقل تحت

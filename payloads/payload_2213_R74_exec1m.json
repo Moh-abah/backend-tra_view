@@ -1,0 +1,249 @@
+{
+  "name": "R74 EXEC-1M (15m Indicators -> 1m Exec · 2 Green) · 2213 نافذة (2026-01-01 → 2026-05-07) · LUNC",
+  "description": "تكوين #10002213 الكامل بوضع R74 EXEC-1M: المؤشرات على 15m مسقطة سببياً على تنفيذ 1m مع فتح بوابة LL والتريلينق بشمعتين خضراوين 1m وتعبئة الأوتو-باي عند إغلاق الشمعة المؤكدة.",
+  "mode": "standard",
+  "start_date": "2026-01-01T00:00:00Z",
+  "end_date": "2026-05-07T23:59:59Z",
+  "days": null,
+  "timeframe": "15m",
+  "timezone": "UTC",
+  "tz_offset_minutes": 0,
+  "market": "crypto",
+  "symbols": [
+    "LUNCUSDT"
+  ],
+  "strategy_config": {
+    "name": "الاستراتيجية التكوينية (ثابت $100 بدون تراكم) — THETA 15m",
+    "version": "1.0.0",
+    "description": "تكوين 10001868 + شرط جديد منفصل: إغلاق السعر عند خط EMA(1500) فريم الساعة أو فوقه — بلا اشتراط الترتيب مع بقية خطوط EMA — نفس نافذة 10001868.",
+    "base_timeframe": "15m",
+    "position_side": "long",
+    "indicators": [
+      {
+        "name": "zigzag_fib_e2e_trendy_quantum_ema",
+        "type": "support_resistance",
+        "params": {
+          "mode": "luxalgo",
+          "length": 100,
+          "touch_level": 0.618,
+          "trend_periods": [
+            7,
+            15,
+            25
+          ],
+          "trend_confirm": "majority",
+          "trend_gate": "none",
+          "zone_gate": [
+            "s1",
+            "s2",
+            "s3"
+          ],
+          "ema_lengths": [
+            50,
+            100,
+            200,
+            350,
+            500
+          ],
+          "ema_resolution": "60",
+          "ema_source": "close",
+          "ema_offset": 0,
+          "ema_gate": [
+            "s1",
+            "s2",
+            "s3"
+          ],
+          "zone_exit_resolution": "5m",
+          "zone_exit_length": 113,
+          "struct_reversal_pct": 22,
+          "zone_mode": "ll_high_break"
+        },
+        "enabled": true,
+        "timeframe": "15m"
+      },
+      {
+        "name": "trend_fractal",
+        "type": "trend",
+        "params": {
+          "periods": [
+            50,
+            100,
+            200,
+            350
+          ]
+        },
+        "enabled": true
+      },
+      {
+        "name": "mtf_ema",
+        "type": "trend",
+        "params": {
+          "length": 1500,
+          "source": "close",
+          "offset": 0,
+          "resolution": "60"
+        },
+        "enabled": true
+      }
+    ],
+    "execution_gates": [
+      {
+        "enabled": true,
+        "on": "entry",
+        "column": "ind_trf_p200_lower",
+        "require": "price_above",
+        "side": "long",
+        "name": "trendfloor-p200"
+      }
+    ],
+    "entry_rules": [
+      {
+        "name": "ALMIGHTY S1 · الاختراق الكامل المؤكد + الترند (7/15/25) + المنطقة الكمومية (HH+HL · بوابة s1 فقط) + رصة EMA الخمسة على الساعة ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+        "condition": {
+          "type": "and",
+          "conditions": [
+            {
+              "type": "indicator_value",
+              "operator": ">",
+              "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s1",
+              "right_value": 0
+            },
+            {
+              "type": "indicator_value",
+              "operator": ">=",
+              "left_value": "price:close",
+              "right_value": "indicator:mtf_ema:ind_mtfema_value",
+              "pass_if_missing": true
+            },
+            {
+              "type": "indicator_value",
+              "operator": ">",
+              "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_ema_500",
+              "right_value": "indicator:mtf_ema:ind_mtfema_value",
+              "pass_if_missing": true
+            }
+          ]
+        },
+        "position_side": "long",
+        "weight": 0.34,
+        "enabled": true
+      },
+      {
+        "name": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+        "condition": {
+          "type": "and",
+          "conditions": [
+            {
+              "type": "indicator_value",
+              "operator": ">",
+              "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s2",
+              "right_value": 0
+            },
+            {
+              "type": "indicator_value",
+              "operator": ">=",
+              "left_value": "price:close",
+              "right_value": "indicator:mtf_ema:ind_mtfema_value",
+              "pass_if_missing": true
+            },
+            {
+              "type": "indicator_value",
+              "operator": ">",
+              "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_ema_500",
+              "right_value": "indicator:mtf_ema:ind_mtfema_value",
+              "pass_if_missing": true
+            }
+          ]
+        },
+        "position_side": "long",
+        "weight": 0.33,
+        "enabled": true
+      },
+      {
+        "name": "ALMIGHTY S3 · الامتصاص قبل الاختراق + الترند + رصة EMA الخمسة على الساعة (بلا فحص المنطقة) ∧ إغلاق السعر عند/فوق خط EMA(1500) فريم الساعة (شرط منفصل بلا ترتيب)",
+        "condition": {
+          "type": "and",
+          "conditions": [
+            {
+              "type": "indicator_value",
+              "operator": ">",
+              "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s3",
+              "right_value": 0
+            },
+            {
+              "type": "indicator_value",
+              "operator": ">=",
+              "left_value": "price:close",
+              "right_value": "indicator:mtf_ema:ind_mtfema_value",
+              "pass_if_missing": true
+            },
+            {
+              "type": "indicator_value",
+              "operator": ">",
+              "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_ema_500",
+              "right_value": "indicator:mtf_ema:ind_mtfema_value",
+              "pass_if_missing": true
+            }
+          ]
+        },
+        "position_side": "long",
+        "weight": 0.33,
+        "enabled": true
+      }
+    ],
+    "exit_rules": [],
+    "risk_management": {
+      "stop_loss_percentage": 2.0,
+      "take_profit_percentage": 99.0
+    }
+  },
+  "initial_capital": 300.0,
+  "position_sizing": "fixed_usd",
+  "position_size_percent": 100.0,
+  "max_positions": 3,
+  "pyramid_only_in_profit": true,
+  "compounding": false,
+  "multi_position_compounding": false,
+  "position_size_usd": 100.0,
+  "commission_rate": 0.0,
+  "slippage_percent": 0.0,
+  "fill_model": "next_open",
+  "stop_loss_percent": null,
+  "take_profit_percent": null,
+  "take_profit_splits": [
+    {
+      "gain_percent": 5.0,
+      "size_percent": 70.0,
+      "name": "TP1 +5% (70%)"
+    },
+    {
+      "gain_percent": 10.0,
+      "size_percent": 10.0,
+      "name": "TP2 +10% (10%)"
+    },
+    {
+      "gain_percent": 15.0,
+      "size_percent": 10.0,
+      "name": "TP3 +15% (10%)"
+    }
+  ],
+  "structure_split_exits": null,
+  "dca_rebuy_drops_pct": null,
+  "trailing_stop_percent": 6.0,
+  "trailing_stop_mode": null,
+  "trailing_reclaim_gate": true,
+  "trailing_reclaim_bars": 2,
+  "trailing_reclaim_initial_usd": 10.0,
+  "trailing_reclaim_boosted_usd": 100.0,
+  "trailing_reclaim_cycle_col": null,
+  "trailing_reclaim_auto_buy": true,
+  "max_daily_loss_percent": null,
+  "enable_short_selling": false,
+  "enable_margin": false,
+  "leverage": 1.0,
+  "require_confirmation": false,
+  "exit_strategy": null,
+  "symbol": "LUNCUSDT",
+  "execution_timeframe": "1m",
+  "green_confirm_candles": 2
+}

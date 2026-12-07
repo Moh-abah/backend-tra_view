@@ -1,0 +1,4 @@
+29b877259536bfd9d0c8b8a8182adae2  app/backtest/schemas.py
+b63fda09db0082bebca688928326fd83  app/backtest/engine1.py
+c5aa40026506fdef74956352ddb93b39  verify/verify_trailing_reclaim_gate.py
+65b4c5e499f7b98d3d5282acdf5d3649  INSTALL-TRAIL-RECLAIM1-AR.md

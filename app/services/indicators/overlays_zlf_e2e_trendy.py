@@ -111,6 +111,128 @@ def _norm_trend_gate(raw: Any) -> List[int]:
     return sorted(out)
 
 
+def _norm_structure_resolution(raw: Any) -> Optional[str]:
+    """✅ MTF-STRUCT1: تطبيع فريم حساب الهيكل (الزقزاق + الفيبو).
+
+    None / فارغ / "none" / "off" / "base" / "chart" / "same" → None (فريم الشارت نفسه).
+    أي قيمة أخرى (مثل "15m", "15", "60", "1h") → تُمرَّر إلى _parse_resolution.
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
+    s = str(raw).strip()
+    if not s or s.lower() in ("none", "off", "false", "0", "base", "chart", "same", "auto"):
+        return None
+    return s
+
+
+def _build_htf_structure_buckets(
+    t: List[int],
+    o: List[float],
+    h: List[float],
+    l: List[float],
+    c: List[float],
+    resolution_raw: str,
+) -> Optional[Dict[str, Any]]:
+    """✅ MTF-STRUCT1: تجميع شموع القاعدة إلى شموع HTF سببياً بدون أي استشراف.
+
+    يرجع None إذا كان الفريم المطلوب ≤ فريم الشارت (أو بيانات غير كافية)
+    فيعمل المسار الأصلي بت-بت بلا أي overhead.
+    """
+    n = len(c)
+    if n < 2:
+        return None
+    from app.services.indicators.overlays_mtf_ema import (
+        _parse_resolution,
+        _MONDAY_EPOCH_MS,
+    )
+    from datetime import datetime, timezone
+
+    res_info = _parse_resolution(resolution_raw)
+    # تقدير خطوة الشارت الأساسي (وسيط الفروق الموجبة لأول 200 شمعة)
+    diffs = [t[k] - t[k - 1] for k in range(1, min(n, 200)) if t[k] > t[k - 1]]
+    base_step_ms = sorted(diffs)[len(diffs) // 2] if diffs else 0
+    if res_info["kind"] == "fixed" and base_step_ms > 0:
+        if int(res_info["step_ms"]) <= int(base_step_ms):
+            return None
+
+    kind = res_info["kind"]
+    step_ms = int(res_info["step_ms"]) if res_info.get("step_ms") else 0
+    n_unit = max(1, int(res_info.get("n") or 1))
+
+    def _bucket_key(ts_ms: int) -> int:
+        if kind == "month":
+            dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+            mi = (dt.year - 1970) * 12 + (dt.month - 1)
+            return mi // n_unit
+        if kind == "week":
+            return (ts_ms - _MONDAY_EPOCH_MS) // step_ms
+        return ts_ms // step_ms
+
+    htf_t: List[int] = []
+    htf_o: List[float] = []
+    htf_h: List[float] = []
+    htf_l: List[float] = []
+    htf_c: List[float] = []
+    first_bars: List[int] = []
+    last_bars: List[int] = []
+
+    cur_key: Optional[int] = None
+    cur_first = 0
+    cur_last = 0
+    cur_o = 0.0
+    cur_h = 0.0
+    cur_l = 0.0
+    cur_c = 0.0
+
+    for i in range(n):
+        bk = _bucket_key(int(t[i]))
+        oi, hi, li, ci = float(o[i]), float(h[i]), float(l[i]), float(c[i])
+        if cur_key is None or bk != cur_key:
+            if cur_key is not None:
+                htf_t.append(int(t[cur_first]))
+                htf_o.append(cur_o)
+                htf_h.append(cur_h)
+                htf_l.append(cur_l)
+                htf_c.append(cur_c)
+                first_bars.append(cur_first)
+                last_bars.append(cur_last)
+            cur_key = bk
+            cur_first = i
+            cur_last = i
+            cur_o = oi
+            cur_h = hi
+            cur_l = li
+            cur_c = ci
+        else:
+            cur_last = i
+            if hi > cur_h:
+                cur_h = hi
+            if li < cur_l:
+                cur_l = li
+            cur_c = ci
+
+    if cur_key is not None:
+        htf_t.append(int(t[cur_first]))
+        htf_o.append(cur_o)
+        htf_h.append(cur_h)
+        htf_l.append(cur_l)
+        htf_c.append(cur_c)
+        first_bars.append(cur_first)
+        last_bars.append(cur_last)
+
+    return {
+        "resolution": res_info["label"],
+        "t": htf_t,
+        "o": htf_o,
+        "h": htf_h,
+        "l": htf_l,
+        "c": htf_c,
+        "first_bars": first_bars,
+        "last_bars": last_bars,
+        "count": len(htf_c),
+    }
+
+
 # ---------------------------------------------------------------------------
 # المحرك الرئيسي — ZLF-End-To-End-Trendy (طبقة سياسات فوق المحرك الموحد)
 # ---------------------------------------------------------------------------
@@ -129,6 +251,13 @@ def zigzag_fib_e2e_trendy(
     trend_periods: Any = None,
     trend_confirm: Any = ZLF_E2E_TRENDY_DEFAULT_CONFIRM,
     trend_gate: Any = None,
+    # ✅ MTF-STRUCT1 — فريم حساب الهيكل (الزقزاق + الفيبو + محاور LL).
+    # None/فارغ/«none»/«base»/«chart» = فريم الشارت نفسه (السلوك التاريخي بت-بت).
+    # عند التفعيل (مثلاً "15m" فوق شارت "1m"): يُجمع HTF سببياً وتُحسب قمم/قيعان
+    # الزقزاق ونطاقات الفيبو على 15m وتُسقط إحداثياتها سببياً على شارت 1m
+    # (التأكيد عند إغلاق شمعة 15m = آخر شمعة 1m فيها — صفر استشراف) بينما
+    # تعمل إشارات S1/S2/S3 على شموع الشارت 1m لحظياً.
+    structure_resolution: Any = None,
 ) -> Dict[str, Any]:
     """ZLF-End-To-End-Trendy — E2E الموحد + بوابة الترند (محرك موحد ROUND34).
 
@@ -178,17 +307,91 @@ def zigzag_fib_e2e_trendy(
 
     # ------------------------------------------------------------------
     # 1) الزقزاق الموحد — نقاط مؤكدة + أرجل + سجل تغيّرات الزوج (pair_events)
-    #    (وضعان: luxalgo/tradingview — نفس السلوك التاريخي حرفياً)
+    #    ✅ MTF-STRUCT1: عند تحديد structure_resolution أعلى من فريم الشارت
+    #    (مثلاً "15m" فوق شارت "1m")، يُحسب الزقزاق على شموع HTF سببياً
+    #    وتُربط كل نقطة بـ bar=first_bar (نفس توقيت شمعة 15m حرفياً)
+    #    وconfirmed_at_bar=last_bar (إغلاق شمعة 15m — صفر استشراف مستقبلي).
     # ------------------------------------------------------------------
-    zz = zigzag_detect(
-        t, o, h, l, c, N,
-        mode=mode, length=length, depth=depth, deviation=deviation,
-        backstep=backstep, reverse=reverse, lv_keys=lv_keys,
-        want_series=False,
+    _struct_res_req = _norm_structure_resolution(structure_resolution)
+    _htf_struct = (
+        _build_htf_structure_buckets(t, o, h, l, c, _struct_res_req)
+        if _struct_res_req is not None
+        else None
     )
-    confirmed = zz["confirmed"]
-    legs = zz["legs"]
-    pair_events = zz["pair_events"]
+    if _htf_struct is not None:
+        _hm = _htf_struct["count"]
+        _fb = _htf_struct["first_bars"]
+        _lb = _htf_struct["last_bars"]
+        zz_htf = zigzag_detect(
+            _htf_struct["t"], _htf_struct["o"], _htf_struct["h"],
+            _htf_struct["l"], _htf_struct["c"], _hm,
+            mode=mode, length=length, depth=depth, deviation=deviation,
+            backstep=backstep, reverse=reverse, lv_keys=lv_keys,
+            want_series=False,
+        )
+
+        def _map_pt(pt: Dict[str, Any]) -> Dict[str, Any]:
+            hb = max(0, min(int(pt["bar"]), _hm - 1))
+            out_pt = {
+                **pt,
+                "bar": int(_fb[hb]),
+                "htf_bar": hb,
+            }
+            if pt.get("confirmed_at_bar") is not None:
+                hc = max(0, min(int(pt["confirmed_at_bar"]), _hm - 1))
+                out_pt["confirmed_at_bar"] = int(_lb[hc])
+                out_pt["htf_confirmed_at_bar"] = hc
+            return out_pt
+
+        confirmed = [_map_pt(p) for p in zz_htf["confirmed"]]
+        legs = []
+        for lg in zz_htf["legs"]:
+            hx1 = max(0, min(int(lg["x1"]), _hm - 1))
+            hx2 = max(0, min(int(lg["x2"]), _hm - 1))
+            hcb = max(0, min(int(lg["confirmed_at_bar"]), _hm - 1))
+            bx1 = int(_fb[hx1])
+            bx2 = int(_fb[hx2])
+            legs.append({
+                **lg,
+                "x1": bx1,
+                "t1": t[bx1] if 0 <= bx1 < N else lg.get("t1"),
+                "x2": bx2,
+                "t2": t[bx2] if 0 <= bx2 < N else lg.get("t2"),
+                "confirmed_at_bar": int(_lb[hcb]),
+            })
+        pair_events = []
+        for ev in zz_htf["pair_events"]:
+            heb = max(0, min(int(ev["event_bar"]), _hm - 1))
+            pair_events.append({
+                **ev,
+                "event_bar": int(_lb[heb]),
+                "p_a": _map_pt(ev["p_a"]) if ev.get("p_a") else None,
+                "p_b": _map_pt(ev["p_b"]) if ev.get("p_b") else None,
+            })
+        structure_mtf_meta: Dict[str, Any] = {
+            "enabled": True,
+            "requested_resolution": _struct_res_req,
+            "resolution": _htf_struct["resolution"],
+            "htf_bars": _hm,
+            "base_bars": N,
+        }
+    else:
+        zz = zigzag_detect(
+            t, o, h, l, c, N,
+            mode=mode, length=length, depth=depth, deviation=deviation,
+            backstep=backstep, reverse=reverse, lv_keys=lv_keys,
+            want_series=False,
+        )
+        confirmed = zz["confirmed"]
+        legs = zz["legs"]
+        pair_events = zz["pair_events"]
+        structure_mtf_meta = {
+            "enabled": False,
+            "requested_resolution": _struct_res_req,
+            "resolution": None,
+            "htf_bars": N,
+            "base_bars": N,
+        }
 
     # ✅ ROUND39 (طلب وكيل الفرونت ج38-1أ): محاور الزقزاق المؤكدة عقد رسم
     # موحد مع legs — نفس نقاط النواة حرفياً (صفر اشتقاق/اختراع): كل محور
@@ -482,7 +685,9 @@ def zigzag_fib_e2e_trendy(
                    "trend_periods": trend_periods_eff,
                    "trend_confirm": trend_confirm_eff,
                    "trend_gate": [f"s{x}" for x in gate_cells],
-                   "trend_threshold": trend_threshold},
+                   "trend_threshold": trend_threshold,
+                   "structure_resolution": structure_mtf_meta.get("resolution")},
+        "structure_mtf": structure_mtf_meta,
         "legs": legs,
         # ✅ ROUND39 (طلبات وكيل الفرونت ج38): pivots[] (طلب 1-أ — نفس محاور
         # النواة) + window (طلب 3 — هوية النافذة للمطابقة السريعة بالفهارس).

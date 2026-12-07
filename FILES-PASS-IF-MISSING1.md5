@@ -1,0 +1,3 @@
+134158754a78d510a5bca82e8cb58c48  app/services/strategy/schemas.py
+069cae256a90c5012ae80c37457d80fd  app/services/strategy/conditions.py
+a53fa69101ffc3fc36bfe50f094e9784  verify/verify_pass_if_missing.py

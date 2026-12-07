@@ -96,7 +96,9 @@ class ConditionEvaluator:
             right_value = self._get_value(condition.right_value, data, indicators, current_index)
 
             if left_value is None or right_value is None:
-                return False
+                # ✅ PASS-IF-MISSING1: إن كان الشرط اختيارياً قبل تكوّن المؤشر
+                # (مثل EMA(1500) قبل اكتمال فترة الإحماء) يمرّ بـ True ولا يمنع الدخول.
+                return bool(getattr(condition, "pass_if_missing", False))
 
             operator_func = self.operator_functions.get(condition.operator)
             if not operator_func:
@@ -106,7 +108,7 @@ class ConditionEvaluator:
                 prev_left_value = self._get_value(condition.left_value, data, indicators, current_index - 1)
                 prev_right_value = self._get_value(condition.right_value, data, indicators, current_index - 1)
                 if prev_left_value is None or prev_right_value is None:
-                    return False
+                    return bool(getattr(condition, "pass_if_missing", False))
                 return operator_func(left_value, right_value, prev_left_value, prev_right_value)
             else:
                 return operator_func(left_value, right_value)

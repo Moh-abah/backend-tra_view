@@ -40,6 +40,11 @@ class Condition(BaseModel):
     left_value: Union[str, float]  # يمكن أن يكون اسم مؤشر أو قيمة رقمية
     right_value: Union[str, float]
     timeframe: Optional[str] = None  # إطار زمني محدد للشرط
+    # ✅ PASS-IF-MISSING1 — عند True: إذا لم يتكوّن/يتهيّأ أحد طرفي الشرط بعد
+    # (مثل EMA(1500) أثناء فترة الإحماء الأولى للعملة → None/NaN)، يمرّ الشرط
+    # بـ True (لا يمنع الدخول)، وبمجرد تكوّن القيمة يُطبَّق الشرط بصرامة.
+    # الافتراضي False (توافق خلفي كامل بت-بت مع كل الاستراتيجيات القائمة).
+    pass_if_missing: bool = False
     
     @field_validator('left_value', 'right_value')
     def validate_values(cls, v, info):

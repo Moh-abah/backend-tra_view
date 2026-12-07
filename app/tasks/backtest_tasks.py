@@ -8,6 +8,7 @@
 """
 import asyncio
 import json
+import os
 import logging
 import math
 from datetime import datetime
@@ -275,9 +276,41 @@ async def _execute_backtest(config_dict: dict, task_ref=None, session_maker=None
             # 4. تجهيز بيانات الشارت (الشموع + نقاط التداول + المنحنيات)
             #    model_dump(mode="json") يحوّل التواريخ تلقائياً — ثم clean_for_db
             #    يضمن خلوّ كل شيء من numpy/NaN.
-            candles_as_dicts = [
-                candle.model_dump(mode="json") for candle in result.visual_candles
-            ]
+            # ✅ FIX-MEM1 — وضع الحفظ الخفيف (BT_LIGHT_SAVE=1): على نوافذ
+            # 1m الضخمة (182 ألف شمعة × ~30k شمعة بصرية × 40 حقلاً) كانت
+            # سلسلة الحفظ (model_dump → sanitize نسخة → dumps نص → loads
+            # نسخة → dumps للإدراج) تبني 3-4 نسخ متزامنة وتقتل العملية
+            # بOOM على الأجهزة الصغيرة. الوضع الخفيف يخزّن كل شيء ما عدا
+            # الشموع البصرية وقيم المؤشرات في الشارت (كل المقاييس والصفقات
+            # والمنحنيات ورسومات البوابات — بما فيها lmr_gates — تبقى
+            # كاملة بت-بت). الافتراضي مطفأ = سلوك السيرفر الحالي بت-بت.
+            _light_save = str(os.environ.get("BT_LIGHT_SAVE", "0")) == "1"
+
+            candles_as_dicts: list = []
+            if _light_save:
+                logger.info(
+                    "BT_LIGHT_SAVE=1 — حفظ خفيف بلا visual_candles/indicator_data "
+                    "المؤشرات لشارت الفرونت (المقاييس والصفقات كاملة).")
+            else:
+                # ✅ FIX-MEM1 — تحويل تدريجي مع تحرير فوري للشموع الأصلية:
+                # كان بناء candles_as_dicts (نسخة) مع بقاء visual_candles
+                # (النسخة الثانية) يضاعف الذروة — الآن نحرر كل دفعة شموع
+                # حالما تُحوَّل (لا يغيّر شيئاً من القيم المخزنة بت-بت).
+                _vc = result.visual_candles
+                _vc_total = len(_vc)
+                while _vc:
+                    _batch = _vc[:500]
+                    del _vc[:500]
+                    for candle in _batch:
+                        candles_as_dicts.append(candle.model_dump(mode="json"))
+                    del _batch
+                try:
+                    result.visual_candles = []  # النتيجة لم تعد تحتاجها
+                except Exception:
+                    pass
+                logger.info(
+                    "BT full-save: %d visual candles serialized progressively",
+                    _vc_total)
 
             clean_chart_data = clean_for_db({
                 "visual_candles": candles_as_dicts,
@@ -291,8 +324,26 @@ async def _execute_backtest(config_dict: dict, task_ref=None, session_maker=None
                 # استراتيجيات بلا trend_fractal/execution_gates (بت-بت) —
                 # clean_for_db يسقط المفتاح None فيبقى العقد القديم كما هو.
                 "trend_lines": getattr(result, "trend_drawings", None),
+                "ll_break_gate": getattr(result, "ll_gate_drawings", None),
+                "trailing_reclaim_drawings": getattr(result, "trailing_reclaim_drawings", None),
                 "skipped_entry_points": getattr(result, "skipped_entry_points", None),
+                # ✅ EXEC-1M — سياق فريم التنفيذ (الشارت على الدقيقة): أحداث
+                # فتح بوابة LL بشموع خضراء متتالية فوق الخط (بأوقات/أسعار
+                # شموع الدقيقة نفسها) + إحصاءات الإسقاط السببي — يرسمها
+                # الفرونت اند على شموع 1m. None عند غياب execution_timeframe
+                # (العقد القديم بت-بت — clean_for_db يسقط المفتاح None).
+                "exec_ltf": getattr(result, "exec_ltf_drawings", None),
+                "structure_drawings": getattr(result, "structure_drawings", None),
+                # ✅ LMR-GATES1 — قسم بوابة MACD الحية (3D فوق 1D) + RSI
+                # الحية فوق 50 (بالمعاملات والإسقاط الحي وأحداث العبور
+                # وفترات الفتح ومصدر الإحماء لكل رمز) — يرسمه الفرونت على
+                # شموع الدقيقة. None عند غياب lmr_gates (clean_for_db يسقطه).
+                "lmr_gates": getattr(result, "lmr_drawings", None),
             })
+            del candles_as_dicts  # ✅ FIX-MEM1 — تحرير فوري قبل الإدراج
+            if _light_save:
+                # في الوضع الخفيف: أفرغ الشموع من الحاوية نفسها (بلا نسخ)
+                clean_chart_data["visual_candles"] = []
 
             # ✅ JSON-آمن بالكامل (كان config.dict() يحتوي datetime objects)
             clean_full_config = config.model_dump(mode="json")

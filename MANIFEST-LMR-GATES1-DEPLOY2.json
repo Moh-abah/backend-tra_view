@@ -1,0 +1,78 @@
+{
+ "package": "LMR-GATES1-DEPLOY2",
+ "purpose": "حزمة الدمج النهائية: LMR-GATES1 (بوابة MACD الحية 3D>1D + RSI الحية >50 بالقيم الحية) + إصلاحات الجولة الثلاثة + 16 جيسون تنفيذ جاهزة (8 LMR + 8 مراجع BASE)",
+ "window": {
+  "start": "2026-01-01T00:00:00Z",
+  "end": "2026-05-07T23:59:59Z"
+ },
+ "symbols": [
+  "STRKUSDT",
+  "CKBUSDT"
+ ],
+ "no_ema_1500": true,
+ "execution": {
+  "timeframe": "1m",
+  "structure": "15m"
+ },
+ "fixes": {
+  "FIX-LMR-WARMUP-TF": {
+   "file": "app/backtest/engine1.py",
+   "critical": true,
+   "effect": "جلب إحماء 1D/3D الحقيقي يعمل (real-candles 60/180 شمعة) — بدونه كان يسقط صامتاً"
+  },
+  "FIX-PERF1": {
+   "files": [
+    "app/services/indicators/overlays_mtf_ema.py",
+    "app/services/indicators/zigzag_fib_core.py",
+    "app/services/indicators/zigzag_core.py"
+   ],
+   "effect": "25+ دقيقة → ~66 ثانية للتشغيل الواحد (182,879 شمعة)"
+  },
+  "FIX-MEM1": {
+   "file": "app/tasks/backtest_tasks.py",
+   "effect": "درع ذاكرة مسار الحفظ — 16 مهمة متتالية بلا OOM · BT_LIGHT_SAVE=1 اختياري"
+  }
+ },
+ "payloads": {
+  "LMR": [
+   "payload_LMR_10002229_STRKUSDT.json",
+   "payload_LMR_10002230_STRKUSDT.json",
+   "payload_LMR_10002233_CKBUSDT.json",
+   "payload_LMR_10002234_CKBUSDT.json",
+   "payload_LMR_10002241_STRKUSDT.json",
+   "payload_LMR_10002242_STRKUSDT.json",
+   "payload_LMR_10002245_CKBUSDT.json",
+   "payload_LMR_10002246_CKBUSDT.json"
+  ],
+  "BASE_refs": [
+   "payload_BASE_10002229_STRKUSDT.json",
+   "payload_BASE_10002230_STRKUSDT.json",
+   "payload_BASE_10002233_CKBUSDT.json",
+   "payload_BASE_10002234_CKBUSDT.json",
+   "payload_BASE_10002241_STRKUSDT.json",
+   "payload_BASE_10002242_STRKUSDT.json",
+   "payload_BASE_10002245_CKBUSDT.json",
+   "payload_BASE_10002246_CKBUSDT.json"
+  ],
+  "naming": "المرجع في الاسم: LMR يحمل (المرجع للمقارنة: BASE-XXXXXXX) و BASE يحمل (هو مرجع المقارنة لـ LMR-XXXXXXX)",
+  "description_inside_json": true
+ },
+ "api": {
+  "run": "POST /api/v1/backtest1/run",
+  "status": "GET /api/v1/backtest1/status/{task_id}",
+  "get": "GET /api/v1/backtest1/get/{backtest_id}"
+ },
+ "post_deploy_verify": "verify/verify_deploy2_after_deploy.py --server http://<SERVER>:8000",
+ "restart_required": [
+  "API (uvicorn)",
+  "Celery worker — معاً"
+ ],
+ "evidence": {
+  "results": "evidence/LMR-GATES1-RESULTS.json",
+  "proofs": "evidence/LMR-GATES1-PROOFS.txt",
+  "table": "evidence/RESULTS-TABLE-AR.md"
+ },
+ "files_md5": "FILES-LMR-GATES1-DEPLOY2.md5",
+ "file_count": 35,
+ "generated_at": "2026-12-06 21:05:55"
+}
