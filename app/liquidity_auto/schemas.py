@@ -1,0 +1,240 @@
+# app/liquidity_auto/schemas.py
+"""✅ LIQ-FUTURES-24-7-MASTER — نماذج Pydantic مستقلة 100% (عقد الطلبات).
+
+كل نماذج هذه الوحدة معزولة تماماً عن أي schemas قائمة في المشروع —
+لا استيراد من app/schemas/* ولا تعديل عليه (قاعدة العزل الصارم).
+
+عقود الحقول مطابقة حرفياً للبابين الرابع والسادس من الوثيقة المرجعية،
+مع تحقق صارم من المدى (ge/le) قبل أي كتابة في القاعدة.
+"""
+from __future__ import annotations
+
+from typing import List, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+# ---------------------------------------------------------------------------
+# الحسابات (الباب الرابع §1 + الباب الخامس: accounts)
+# ---------------------------------------------------------------------------
+class AccountCreateRequest(BaseModel):
+    """إضافة حساب Binance Futures جديد — السر يُشفَّر فوراً ولا يُعاد أبداً."""
+
+    name: str = Field(..., min_length=1, max_length=120,
+                      description='اسم الحساب مثل "Binance Futures Testnet — رئيسي"')
+    api_key: str = Field(..., min_length=8, max_length=256, description="Binance API Key")
+    api_secret: str = Field(..., min_length=8, max_length=256, description="Binance API Secret")
+    is_testnet: bool = Field(True, description="Testnet (تجريبي) — افتراضي ومؤمّن")
+    enabled: bool = Field(False, description="تفعيل الحساب للتنفيذ (فعّله بعد اختبار الاتصال)")
+    margin_usd_per_trade: float = Field(1.0, ge=0.1, le=1000.0,
+                                        description="حجم الهامش لكل صفقة ($1 افتراضياً)")
+    max_slippage_pct: float = Field(2.0, gt=0.0, le=10.0,
+                                    description="حارس الانزلاق ±2% افتراضياً")
+    max_open_positions: int = Field(15, ge=1, le=200)
+    auto_bump_min_notional: bool = Field(True)
+    leverage_mode: str = Field("MAX", description="MAX (أقصى رافعة متاحة) أو custom")
+    custom_leverage: Optional[int] = Field(None, ge=1, le=250,
+                                           description="رافعة مخصصة عند leverage_mode=custom")
+    max_notional_per_trade_usd: float = Field(0.0, ge=0.0, le=100000.0,
+                                              description="سقف Notional اختياري (0 = بلا سقف)")
+
+    @field_validator("leverage_mode")
+    @classmethod
+    def _mode_ok(cls, v: str) -> str:
+        v = (v or "MAX").strip().upper()
+        if v not in ("MAX", "CUSTOM"):
+            raise ValueError("leverage_mode يجب أن يكون MAX أو CUSTOM")
+        return v
+
+
+class AccountUpdateRequest(BaseModel):
+    """تعديل إعدادات الحساب — كل الحقول اختيارية (تحديث جزئي)."""
+
+    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    enabled: Optional[bool] = None
+    is_testnet: Optional[bool] = None
+    api_key: Optional[str] = Field(None, min_length=8, max_length=256,
+                                   description="تدوير المفتاح — يستبدل المشفر القديم")
+    api_secret: Optional[str] = Field(None, min_length=8, max_length=256)
+    margin_usd_per_trade: Optional[float] = Field(None, ge=0.1, le=1000.0)
+    max_slippage_pct: Optional[float] = Field(None, gt=0.0, le=10.0)
+    max_open_positions: Optional[int] = Field(None, ge=1, le=200)
+    auto_bump_min_notional: Optional[bool] = None
+    leverage_mode: Optional[str] = None
+    custom_leverage: Optional[int] = Field(None, ge=1, le=250)
+    max_notional_per_trade_usd: Optional[float] = Field(None, ge=0.0, le=100000.0)
+
+    @field_validator("leverage_mode")
+    @classmethod
+    def _mode_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip().upper()
+        if v not in ("MAX", "CUSTOM"):
+            raise ValueError("leverage_mode يجب أن يكون MAX أو CUSTOM")
+        return v
+
+
+# ---------------------------------------------------------------------------
+# الإعدادات (الباب الرابع §2 + الباب الخامس: config)
+# ---------------------------------------------------------------------------
+class ConfigUpdateRequest(BaseModel):
+    """تحديث إعدادات المحركات الثلاثة — مطابق 100% لإعدادات الواجهة."""
+
+    account_id: Optional[int] = Field(None, ge=1)
+    sim_side_mode: Optional[str] = None
+
+    # الغربال LONG
+    long_enabled: Optional[bool] = None
+    long_auto_execute: Optional[bool] = None
+    long_tp_pct: Optional[float] = Field(None, gt=0.0, le=200.0)
+    long_sl_pct: Optional[float] = Field(None, gt=0.0, le=100.0)
+    long_timeframe: Optional[str] = None
+    long_signal_type: Optional[str] = None
+    long_min_vol_ratio: Optional[float] = Field(None, ge=0.0, le=10000.0)
+    long_max_vol_ratio: Optional[float] = Field(None, ge=0.0, le=10000.0)
+    long_min_candle_usd_vol: Optional[float] = Field(None, ge=0.0)
+    long_min_launch_ext_pct: Optional[float] = Field(None, ge=0.0, le=1000.0)
+    long_max_launch_ext_pct: Optional[float] = Field(None, ge=0.0, le=1000.0)
+    long_gate_filter: Optional[str] = None
+    long_hide_stables: Optional[bool] = None
+    long_hide_stocks: Optional[bool] = None
+
+    # الشورت SHORT
+    short_enabled: Optional[bool] = None
+    short_auto_execute: Optional[bool] = None
+    short_tp_pct: Optional[float] = Field(None, gt=0.0, le=200.0)
+    short_sl_pct: Optional[float] = Field(None, gt=0.0, le=100.0)
+    short_min_vol_ratio: Optional[float] = Field(None, ge=0.0, le=10000.0)
+    short_min_launch_ext_pct: Optional[float] = Field(None, ge=0.0, le=1000.0)
+    short_require_no_struct: Optional[bool] = None
+
+    # اختبار الفيبو
+    retest_enabled: Optional[bool] = None
+    retest_auto_execute: Optional[bool] = None
+    retest_timeframe: Optional[str] = None
+    retest_timeframes: Optional[List[str]] = None
+    retest_scan_interval_min: Optional[int] = Field(None, ge=5, le=120)
+    retest_entry_mode: Optional[str] = None
+    retest_golden_only: Optional[bool] = None
+    retest_tp_pct: Optional[float] = Field(None, gt=0.0, le=200.0)
+    retest_sl_pct: Optional[float] = Field(None, gt=0.0, le=100.0)
+
+    # قوالب الغربال الجاهزة (نفس قوالب الواجهة الحالية — الباب 2.1)
+    preset: Optional[str] = Field(
+        None,
+        description="قالب جاهز: sieve_15_7 (🏆 افتراضي) · sieve_20_10 (🎯) · sieve_10_5 (⚡)",
+    )
+
+    @field_validator("sim_side_mode")
+    @classmethod
+    def _side_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip().lower()
+        if v not in ("long", "short", "both"):
+            raise ValueError("sim_side_mode يجب أن يكون long أو short أو both")
+        return v
+
+    @field_validator("long_timeframe")
+    @classmethod
+    def _ltf_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if v not in ("5m", "15m", "1h", "all"):
+            raise ValueError("long_timeframe المتوقع 5m · 15m · 1h · all")
+        return v
+
+    @field_validator("long_signal_type")
+    @classmethod
+    def _lst_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if v not in ("S1", "S2", "S3", "all"):
+            raise ValueError("long_signal_type المتوقع S1 · S2 · S3 · all")
+        return v
+
+    @field_validator("long_gate_filter")
+    @classmethod
+    def _gate_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if v not in ("all", "struct", "trend", "struct_trend"):
+            raise ValueError("long_gate_filter المتوقع all · struct · trend · struct_trend")
+        return v
+
+    @field_validator("retest_timeframe")
+    @classmethod
+    def _rtf_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if v not in ("15m", "30m", "1h"):
+            raise ValueError("retest_timeframe المتوقع 15m · 30m · 1h")
+        return v
+
+    @field_validator("retest_timeframes")
+    @classmethod
+    def _rtfs_ok(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return v
+        cleaned = sorted({str(x).strip() for x in v if str(x).strip() in ("15m", "30m", "1h")})
+        if not cleaned:
+            raise ValueError("retest_timeframes قائمة غير فارغة من 15m · 30m · 1h مطلوبة")
+        return cleaned
+
+    @field_validator("retest_entry_mode")
+    @classmethod
+    def _rem_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if v != "confirmed":
+            raise ValueError("retest_entry_mode المدعوم حالياً: confirmed (دخول مؤكد)")
+        return v
+
+    @field_validator("preset")
+    @classmethod
+    def _preset_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if v not in ("sieve_15_7", "sieve_20_10", "sieve_10_5"):
+            raise ValueError("preset المتوقع sieve_15_7 · sieve_20_10 · sieve_10_5")
+        return v
+
+
+#: القوالب الجاهزة حرفياً من الوثيقة (الباب 2.1 §2) — تطبَّق على حقول long_*
+SIEVE_PRESETS: dict = {
+    "sieve_15_7": {  # 🏆 الافتراضي
+        "long_tp_pct": 15.0, "long_sl_pct": 7.0,
+        "long_min_vol_ratio": 1.5, "long_max_vol_ratio": 2.5,
+        "long_min_candle_usd_vol": 500000.0,
+        "long_min_launch_ext_pct": 4.0, "long_max_launch_ext_pct": 65.0,
+        "long_gate_filter": "all",
+    },
+    "sieve_20_10": {  # 🎯
+        "long_tp_pct": 20.0, "long_sl_pct": 10.0,
+        "long_min_vol_ratio": 1.3, "long_max_vol_ratio": 6.5,
+        "long_min_candle_usd_vol": 500000.0,
+        "long_min_launch_ext_pct": 2.0, "long_max_launch_ext_pct": 35.0,
+        "long_gate_filter": "all",
+    },
+    "sieve_10_5": {  # ⚡
+        "long_tp_pct": 10.0, "long_sl_pct": 5.0,
+        "long_min_vol_ratio": 1.5, "long_max_vol_ratio": 2.5,
+        "long_min_candle_usd_vol": 500000.0,
+        "long_min_launch_ext_pct": 4.0, "long_max_launch_ext_pct": 65.0,
+        "long_gate_filter": "trend",
+    },
+}
+
+
+__all__ = [
+    "AccountCreateRequest",
+    "AccountUpdateRequest",
+    "ConfigUpdateRequest",
+    "SIEVE_PRESETS",
+]

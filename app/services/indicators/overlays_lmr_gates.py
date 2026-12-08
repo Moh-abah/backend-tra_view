@@ -445,11 +445,33 @@ def lmr_gates(
     macd_lower_fast: int = 12,
     macd_lower_slow: int = 26,
     macd_lower_signal: int = 4,
+    # ✅ LMR-MACD-BULL1 (مُثبّت افتراضياً بأمر صاحب القرار 2026-12-08):
+    #   macd_require_positive     : line_3D > 0 ∧ line_1D > 0 (اختياري — False افتراضياً؛ يسمح فوق/تحت الصفر)
+    #   macd_require_above_signal : line_3D > signal_3D ∧ line_1D > signal_1D (True افتراضياً ودائماً!)
+    macd_require_positive: bool = False,
+    macd_require_above_signal: bool = True,
+    # ✅ LMR-RSI-MA1 (مُثبّت افتراضياً بأمر صاحب القرار 2026-12-08):
+    #   إيجابية RSI للدخول والتظليل فقط (لا علاقة له بالخروج الفوري):
+    #   RSI 1H > RSI 1H MA ∧ RSI 1D > RSI 1D MA (أو RSI 1D > RSI 1D MA في الوضع المفرد)
+    rsi_require_above_ma: bool = True,
     rsi_timeframe: Any = "1D",
     rsi_period: int = 10,
     rsi_ma_length: int = 14,
     rsi_bb_std: float = 2.0,
     rsi_level: float = 50.0,
+    # ✅ LMR-RSI-CROSS1 — تقاطع RSI الحي (فريم سريع فوق فريم بطيء — افتراضياً
+    # معطّل لتوافق خلفي 100% بت-بت مع كل التكوينات القائمة):
+    # مثال: RSI(1H 14/14/2) الحي > RSI(1D 10/14/12) الحي + تظليل أصفر للفترات
+    rsi_cross_enabled: bool = False,
+    rsi_cross_fast_timeframe: Any = "1h",
+    rsi_cross_fast_period: int = 14,
+    rsi_cross_fast_ma_length: int = 14,
+    rsi_cross_fast_bb_std: float = 2.0,
+    rsi_cross_slow_timeframe: Any = "1D",
+    rsi_cross_slow_period: int = 10,
+    rsi_cross_slow_ma_length: int = 14,
+    rsi_cross_slow_bb_std: float = 2.0,
+    rsi_cross_shade_color: str = "rgba(255, 215, 0, 0.09)",
     htf_mode: Any = "live",
     warmup_days: int = 180,
     source: str = "close",
@@ -549,26 +571,147 @@ def lmr_gates(
         t, c, base_step, l_starts, l_ct, l_bc, l_f, l_s, l_g, live_mode)
 
     # RSI الحي (نفس سلسلة فريم 1D — تُشارك مع الماكد السفلي إن تطابقا)
+    r_starts, r_ct, r_bc, r_wr, r_wb = _htf(r_res)
     rsi_out = _live_rsi_projection(
-        t, c, base_step, l_starts, l_ct, l_bc, r_p, r_m, r_bb, live_mode)
+        t, c, base_step, r_starts, r_ct, r_bc, r_p, r_m, r_bb, live_mode)
     rsi_v = rsi_out["value"]
     rsi_ma = rsi_out["ma"]
     rsi_bu = rsi_out["bb_upper"]
     rsi_bl = rsi_out["bb_lower"]
 
+    # -------------------------------------------------- LMR-RSI-CROSS1 (اختياري)
+    rc_on = bool(rsi_cross_enabled)
+    rc_fast_res = _norm_tf(rsi_cross_fast_timeframe) if rc_on else None
+    rc_slow_res = _norm_tf(rsi_cross_slow_timeframe) if rc_on else None
+    rc_f_p = _norm_num(rsi_cross_fast_period, 14)
+    rc_f_m = _norm_num(rsi_cross_fast_ma_length, 14)
+    try:
+        rc_f_bb = abs(float(rsi_cross_fast_bb_std))
+    except (TypeError, ValueError):
+        rc_f_bb = 2.0
+    rc_s_p = _norm_num(rsi_cross_slow_period, 10)
+    rc_s_m = _norm_num(rsi_cross_slow_ma_length, 14)
+    try:
+        rc_s_bb = abs(float(rsi_cross_slow_bb_std))
+    except (TypeError, ValueError):
+        rc_s_bb = 2.0
+    rc_shade_color = str(rsi_cross_shade_color or "rgba(255, 215, 0, 0.09)").strip()
+
+    rc_fast_v = np.full(N, np.nan, dtype=float)
+    rc_fast_ma = np.full(N, np.nan, dtype=float)
+    rc_fast_bu = np.full(N, np.nan, dtype=float)
+    rc_fast_bl = np.full(N, np.nan, dtype=float)
+    rc_slow_v = np.full(N, np.nan, dtype=float)
+    rc_slow_ma = np.full(N, np.nan, dtype=float)
+    rc_slow_bu = np.full(N, np.nan, dtype=float)
+    rc_slow_bl = np.full(N, np.nan, dtype=float)
+    rc_ok_np = np.ones(N, dtype=float)
+    rc_shade_np = np.zeros(N, dtype=float)
+    rc_spread_np = np.full(N, np.nan, dtype=float)
+    rc_up_np = np.zeros(N, dtype=float)
+    rc_down_np = np.zeros(N, dtype=float)
+    rc_f_bc_size = 0
+    rc_f_wr = False
+    rc_f_wb = 0
+    rc_s_bc_size = 0
+    rc_s_wr = False
+    rc_s_wb = 0
+
+    if rc_on:
+        for nm, info, raw in (
+            ("rsi_cross_fast", rc_fast_res, rsi_cross_fast_timeframe),
+            ("rsi_cross_slow", rc_slow_res, rsi_cross_slow_timeframe),
+        ):
+            if not info or info.get("kind") != "fixed" or not info.get("step_ms"):
+                return _failed_result(f"فريم {nm} غير مفهوم ({raw!r})")
+        rcf_starts, rcf_ct, rcf_bc, rc_f_wr, rc_f_wb = _htf(rc_fast_res)
+        rcs_starts, rcs_ct, rcs_bc, rc_s_wr, rc_s_wb = _htf(rc_slow_res)
+        rc_f_bc_size = int(rcf_bc.size)
+        rc_s_bc_size = int(rcs_bc.size)
+
+        rcf_out = _live_rsi_projection(
+            t, c, base_step, rcf_starts, rcf_ct, rcf_bc,
+            rc_f_p, rc_f_m, rc_f_bb, live_mode)
+        rcs_out = _live_rsi_projection(
+            t, c, base_step, rcs_starts, rcs_ct, rcs_bc,
+            rc_s_p, rc_s_m, rc_s_bb, live_mode)
+        rc_fast_v = rcf_out["value"]
+        rc_fast_ma = rcf_out["ma"]
+        rc_fast_bu = rcf_out["bb_upper"]
+        rc_fast_bl = rcf_out["bb_lower"]
+        rc_slow_v = rcs_out["value"]
+        rc_slow_ma = rcs_out["ma"]
+        rc_slow_bu = rcs_out["bb_upper"]
+        rc_slow_bl = rcs_out["bb_lower"]
+
+        rc_valid = ~np.isnan(rc_fast_v) & ~np.isnan(rc_slow_v)
+        rc_spread_np = np.where(rc_valid, rc_fast_v - rc_slow_v, np.nan)
+        # ✅ lmr_rsi_cross_ok يبقى حصراً (RSI 1H > RSI 1D) حتى لا يتأثر الخروج الفوري بشرط MA!
+        rc_ok_np = (rc_valid & (rc_fast_v > rc_slow_v)).astype(float)
+        # ✅ LMR-RSI-MA1: إيجابية الـ RSIين معاً فوق متوسطهما (RSI 1H > MA_1H ∧ RSI 1D > MA_1D)
+        _r_req_ma_rc = bool(rsi_require_above_ma)
+        _rc_ma_valid = (
+            rc_valid & ~np.isnan(rc_fast_ma) & ~np.isnan(rc_slow_ma)
+        )
+        _rc_ma_ok_bool = (
+            _rc_ma_valid & (rc_fast_v > rc_fast_ma) & (rc_slow_v > rc_slow_ma)
+        )
+        # ✅ التظليل الأصفر فقط عندما يكون السريع فوق البطيء وكلاهما فوق 50 وكلاهما إيجابي فوق MA
+        rc_shade_np = (
+            rc_valid
+            & (rc_fast_v > rc_slow_v)
+            & (rc_fast_v > r_lvl)
+            & (rc_slow_v > r_lvl)
+            & (_rc_ma_ok_bool if _r_req_ma_rc else True)
+        ).astype(float)
+        if warmup_neutral:
+            rc_ok_np = np.where(~rc_valid, 1.0, rc_ok_np)
+        if N > 1:
+            p_ok = rc_valid[:-1] & rc_valid[1:]
+            c_up = p_ok & (rc_fast_v[:-1] <= rc_slow_v[:-1]) & (rc_fast_v[1:] > rc_slow_v[1:])
+            c_dn = p_ok & (rc_fast_v[:-1] > rc_slow_v[:-1]) & (rc_fast_v[1:] <= rc_slow_v[1:])
+            rc_up_np[1:] = np.where(c_up, 1.0, 0.0)
+            rc_down_np[1:] = np.where(c_dn, 1.0, 0.0)
+
     # -------------------------------------------------- الشروط الحية
-    macd_ok_np = (
+    _m_req_pos = bool(macd_require_positive)
+    _m_req_sig = bool(macd_require_above_signal)
+    _r_req_ma = bool(rsi_require_above_ma)
+    _macd_ok_bool = (
         ~np.isnan(up_line) & ~np.isnan(lo_line) & (up_line > lo_line)
-    ).astype(float)
+    )
+    if _m_req_pos:
+        _macd_ok_bool = _macd_ok_bool & (up_line > 0.0) & (lo_line > 0.0)
+    if _m_req_sig:
+        _macd_ok_bool = (
+            _macd_ok_bool
+            & ~np.isnan(up_sig) & ~np.isnan(lo_sig)
+            & (up_line > up_sig) & (lo_line > lo_sig)
+        )
+    macd_ok_np = _macd_ok_bool.astype(float)
+    # ✅ LMR-RSI-MA1: إيجابية الـ RSI فوق الـ MA (للدخول والتظليل فقط — لا يؤثر على الخروج الفوري)
+    if rc_on:
+        _ma_vld = ~np.isnan(rc_fast_v) & ~np.isnan(rc_fast_ma) & ~np.isnan(rc_slow_v) & ~np.isnan(rc_slow_ma)
+        rsi_ma_ok_np = (_ma_vld & (rc_fast_v > rc_fast_ma) & (rc_slow_v > rc_slow_ma)).astype(float)
+    else:
+        _ma_vld = ~np.isnan(rsi_v) & ~np.isnan(rsi_ma)
+        rsi_ma_ok_np = (_ma_vld & (rsi_v > rsi_ma)).astype(float)
+    if warmup_neutral:
+        rsi_ma_ok_np = np.where(~_ma_vld, 1.0, rsi_ma_ok_np)
     rsi_above_np = (
         ~np.isnan(rsi_v) & (rsi_v > r_lvl)
+        & ((rsi_ma_ok_np > 0.5) if _r_req_ma else True)
     ).astype(float)
     if warmup_neutral:
         # حياد الإحماء (غير افتراضي): القيم الغائبة لا تحجب — عقد mtf_gates
         miss = (np.isnan(up_line) | np.isnan(lo_line) | np.isnan(rsi_v))
         macd_ok_np = np.where(miss, 1.0, macd_ok_np)
         rsi_above_np = np.where(np.isnan(rsi_v), 1.0, rsi_above_np)
-    gate_np = ((macd_ok_np > 0.5) & (rsi_above_np > 0.5)).astype(float)
+    gate_np = (
+        (macd_ok_np > 0.5) & (rsi_above_np > 0.5)
+        & ((rc_ok_np > 0.5) if rc_on else True)
+        & ((rsi_ma_ok_np > 0.5) if _r_req_ma else True)
+    ).astype(float)
 
     # حدث العبور الصعودي للمستوى (على السلسلة الحية — شمعة الدقيقة)
     rsi_cross_np = np.zeros(N, dtype=float)
@@ -595,15 +738,37 @@ def lmr_gates(
         "lmr_rsi_bb_upper": [_jsonable(x) for x in rsi_bu.tolist()],
         "lmr_rsi_bb_lower": [_jsonable(x) for x in rsi_bl.tolist()],
         "lmr_rsi_above": [_jsonable(x) for x in rsi_above_np.tolist()],
+        "lmr_rsi_ma_ok": [_jsonable(x) for x in rsi_ma_ok_np.tolist()],
         "lmr_rsi_cross_up": [_jsonable(x) for x in rsi_cross_np.tolist()],
     }
+    if rc_on:
+        series.update({
+            "lmr_rsi_cross_ok": [_jsonable(x) for x in rc_ok_np.tolist()],
+            "lmr_rsi_cross_shade_on": [_jsonable(x) for x in rc_shade_np.tolist()],
+            "lmr_rsi_cross_spread": [_jsonable(x) for x in rc_spread_np.tolist()],
+            "lmr_rsi_cross_up_event": [_jsonable(x) for x in rc_up_np.tolist()],
+            "lmr_rsi_cross_down_event": [_jsonable(x) for x in rc_down_np.tolist()],
+            "lmr_rsi_fast_value": [_jsonable(x) for x in rc_fast_v.tolist()],
+            "lmr_rsi_fast_ma": [_jsonable(x) for x in rc_fast_ma.tolist()],
+            "lmr_rsi_fast_bb_upper": [_jsonable(x) for x in rc_fast_bu.tolist()],
+            "lmr_rsi_fast_bb_lower": [_jsonable(x) for x in rc_fast_bl.tolist()],
+            "lmr_rsi_slow_value": [_jsonable(x) for x in rc_slow_v.tolist()],
+            "lmr_rsi_slow_ma": [_jsonable(x) for x in rc_slow_ma.tolist()],
+            "lmr_rsi_slow_bb_upper": [_jsonable(x) for x in rc_slow_bu.tolist()],
+            "lmr_rsi_slow_bb_lower": [_jsonable(x) for x in rc_slow_bl.tolist()],
+        })
 
     def _count(x: np.ndarray) -> int:
         return int(np.count_nonzero(x > 0.5)) if x.size else 0
 
+    def _ms_to_iso(ms_val: int) -> str:
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(ms_val / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     gate_bars = _count(gate_np)
     macd_ok_bars = _count(macd_ok_np)
     rsi_ok_bars = _count(rsi_above_np)
+    rc_ok_bars = _count(rc_ok_np) if rc_on else 0
     cross_events: List[Dict[str, Any]] = []
     for i in np.flatnonzero(rsi_cross_np > 0.5):
         i = int(i)
@@ -614,6 +779,138 @@ def lmr_gates(
             "prev_value": _jsonable(rsi_v[i - 1]) if i > 0 else None,
             "level": _jsonable(r_lvl),
         })
+
+    # ✅ LMR-RSI-CROSS1 — التظليل الأصفر (إحداثيات فترات RSI_fast > RSI_slow)
+    # وأحداث التقاطع الصاعد/الهابط ووصف خطوط الرسم للفرونت إند
+    rsi_cross_shaded_zones: List[Dict[str, Any]] = []
+    rsi_cross_up_events: List[Dict[str, Any]] = []
+    rsi_cross_down_events: List[Dict[str, Any]] = []
+    rsi_cross_lines: List[Dict[str, Any]] = []
+    if rc_on:
+        _rcf_lbl = str(rc_fast_res.get("label") or rsi_cross_fast_timeframe)
+        _rcs_lbl = str(rc_slow_res.get("label") or rsi_cross_slow_timeframe)
+        _rcf_disp = "1H" if _rcf_lbl == "60" else _rcf_lbl
+        _rcs_disp = _rcs_lbl
+        _zone_lbl = f"RSI {_rcf_disp} ({rc_f_p}/{rc_f_m}/{rc_f_bb:g}) > RSI {_rcs_disp} ({rc_s_p}/{rc_s_m}/{rc_s_bb:g}) > {r_lvl:g}"
+        _zone_lbl_ar = f"تظليل أصفر: RSI {_rcf_disp} الحي ({rc_f_p}/{rc_f_m}/{rc_f_bb:g}) فوق RSI {_rcs_disp} الحي ({rc_s_p}/{rc_s_m}/{rc_s_bb:g}) وكلاهما فوق {r_lvl:g}"
+        rc_seg_on = False
+        rc_seg_start = -1
+        for i in range(N):
+            on = bool(rc_shade_np[i] > 0.5)
+            if on and not rc_seg_on:
+                rc_seg_on = True
+                rc_seg_start = i
+            elif (not on) and rc_seg_on:
+                rc_seg_on = False
+                st_ms = int(t[rc_seg_start])
+                en_ms = int(t[i - 1])
+                rsi_cross_shaded_zones.append({
+                    "start_bar": int(rc_seg_start),
+                    "end_bar": int(i - 1),
+                    "start_time": st_ms,
+                    "end_time": en_ms,
+                    "start_time_sec": int(st_ms // 1000),
+                    "end_time_sec": int(en_ms // 1000),
+                    "start_iso": _ms_to_iso(st_ms),
+                    "end_iso": _ms_to_iso(en_ms),
+                    "bars": int(i - rc_seg_start),
+                    "color": rc_shade_color,
+                    "border_color": "#FFD700",
+                    "label": _zone_lbl,
+                    "label_ar": _zone_lbl_ar,
+                })
+        if rc_seg_on:
+            st_ms = int(t[rc_seg_start])
+            en_ms = int(t[N - 1])
+            rsi_cross_shaded_zones.append({
+                "start_bar": int(rc_seg_start),
+                "end_bar": int(N - 1),
+                "start_time": st_ms,
+                "end_time": en_ms,
+                "start_time_sec": int(st_ms // 1000),
+                "end_time_sec": int(en_ms // 1000),
+                "start_iso": _ms_to_iso(st_ms),
+                "end_iso": _ms_to_iso(en_ms),
+                "bars": int(N - rc_seg_start),
+                "color": rc_shade_color,
+                "border_color": "#FFD700",
+                "label": _zone_lbl,
+                "label_ar": _zone_lbl_ar,
+            })
+
+        for i in np.flatnonzero(rc_up_np > 0.5):
+            i = int(i)
+            tm = int(t[i])
+            rsi_cross_up_events.append({
+                "bar": i,
+                "time": tm,
+                "time_sec": int(tm // 1000),
+                "iso": _ms_to_iso(tm),
+                "fast_value": _jsonable(rc_fast_v[i]),
+                "slow_value": _jsonable(rc_slow_v[i]),
+                "prev_fast_value": _jsonable(rc_fast_v[i - 1]) if i > 0 else None,
+                "prev_slow_value": _jsonable(rc_slow_v[i - 1]) if i > 0 else None,
+            })
+        for i in np.flatnonzero(rc_down_np > 0.5):
+            i = int(i)
+            tm = int(t[i])
+            rsi_cross_down_events.append({
+                "bar": i,
+                "time": tm,
+                "time_sec": int(tm // 1000),
+                "iso": _ms_to_iso(tm),
+                "fast_value": _jsonable(rc_fast_v[i]),
+                "slow_value": _jsonable(rc_slow_v[i]),
+                "prev_fast_value": _jsonable(rc_fast_v[i - 1]) if i > 0 else None,
+                "prev_slow_value": _jsonable(rc_slow_v[i - 1]) if i > 0 else None,
+            })
+
+        rsi_cross_lines = [
+            {
+                "id": "rsi_fast_value",
+                "column": "ind_lmr_rsi_fast_value",
+                "label": f"RSI {_rcf_disp} ({rc_f_p}/{rc_f_m}/{rc_f_bb:g}) Live",
+                "label_ar": f"RSI {_rcf_disp} الحي ({rc_f_p}/{rc_f_m}/{rc_f_bb:g})",
+                "pane": "rsi_cross",
+                "color": "#FFD700",
+                "line_width": 2,
+                "line_style": "solid",
+                "primary": True,
+            },
+            {
+                "id": "rsi_fast_ma",
+                "column": "ind_lmr_rsi_fast_ma",
+                "label": f"RSI {_rcf_disp} MA ({rc_f_m})",
+                "label_ar": f"متوسط RSI {_rcf_disp} ({rc_f_m})",
+                "pane": "rsi_cross",
+                "color": "#FFA500",
+                "line_width": 1,
+                "line_style": "dashed",
+                "primary": False,
+            },
+            {
+                "id": "rsi_slow_value",
+                "column": "ind_lmr_rsi_slow_value",
+                "label": f"RSI {_rcs_disp} ({rc_s_p}/{rc_s_m}/{rc_s_bb:g}) Live",
+                "label_ar": f"RSI {_rcs_disp} الحي ({rc_s_p}/{rc_s_m}/{rc_s_bb:g})",
+                "pane": "rsi_cross",
+                "color": "#A855F7",
+                "line_width": 2,
+                "line_style": "solid",
+                "primary": True,
+            },
+            {
+                "id": "rsi_slow_ma",
+                "column": "ind_lmr_rsi_slow_ma",
+                "label": f"RSI {_rcs_disp} MA ({rc_s_m})",
+                "label_ar": f"متوسط RSI {_rcs_disp} ({rc_s_m})",
+                "pane": "rsi_cross",
+                "color": "#C084FC",
+                "line_width": 1,
+                "line_style": "dashed",
+                "primary": False,
+            },
+        ]
 
     # فترات فتح البوابة (للرسم — شرائح مدمجة)
     gate_intervals: List[Dict[str, Any]] = []
@@ -714,6 +1011,8 @@ def lmr_gates(
             "macd_lower_timeframe": l_res.get("label"),
             "macd_lower_fast": l_f, "macd_lower_slow": l_s,
             "macd_lower_signal": l_g,
+            "macd_require_positive": _m_req_pos,
+            "macd_require_above_signal": _m_req_sig,
             "rsi_timeframe": r_res.get("label"),
             "rsi_period": r_p, "rsi_ma_length": r_m,
             "rsi_bb_std": r_bb, "rsi_level": _jsonable(r_lvl),
@@ -722,6 +1021,61 @@ def lmr_gates(
             "source": str(source or "close"),
         },
     }
+    if rc_on:
+        rcf_fv = _fv(rc_fast_v)
+        rcs_fv = _fv(rc_slow_v)
+        _rcf_lbl = str(rc_fast_res.get("label") or rsi_cross_fast_timeframe)
+        _rcs_lbl = str(rc_slow_res.get("label") or rsi_cross_slow_timeframe)
+        _rcf_disp = "1H" if _rcf_lbl == "60" else _rcf_lbl
+        meta["instances"].extend([
+            {
+                "role": "rsi_cross_fast",
+                "timeframe": _rcf_lbl,
+                "display_timeframe": _rcf_disp,
+                "period": rc_f_p, "ma_length": rc_f_m, "bb_std": rc_f_bb,
+                "htf_bars": rc_f_bc_size,
+                "warmup_real_bars": int(rc_f_wb),
+                "warmup_source": ("real-candles" if rc_f_wr else "base-aggregation"),
+                "first_valid_index": rcf_fv,
+                "first_valid_time": (int(t[rcf_fv]) if rcf_fv is not None and rcf_fv < N else None),
+            },
+            {
+                "role": "rsi_cross_slow",
+                "timeframe": _rcs_lbl,
+                "display_timeframe": _rcs_lbl,
+                "period": rc_s_p, "ma_length": rc_s_m, "bb_std": rc_s_bb,
+                "htf_bars": rc_s_bc_size,
+                "warmup_real_bars": int(rc_s_wb),
+                "warmup_source": ("real-candles" if rc_s_wr else "base-aggregation"),
+                "first_valid_index": rcs_fv,
+                "first_valid_time": (int(t[rcs_fv]) if rcs_fv is not None and rcs_fv < N else None),
+            },
+        ])
+        meta["conditions"]["rsi_cross_ok"] = (
+            f"RSI({_rcf_disp} {rc_f_p}/{rc_f_m}/{rc_f_bb:g}) > "
+            f"RSI({_rcs_lbl} {rc_s_p}/{rc_s_m}/{rc_s_bb:g}) — حي (دخول + خروج فوري عند الكسر)"
+        )
+        meta["counts"]["rsi_cross_ok_bars"] = rc_ok_bars
+        meta["counts"]["rsi_cross_shaded_zones"] = len(rsi_cross_shaded_zones)
+        meta["counts"]["rsi_cross_up_events"] = len(rsi_cross_up_events)
+        meta["counts"]["rsi_cross_down_events"] = len(rsi_cross_down_events)
+        meta["rsi_cross_enabled"] = True
+        meta["rsi_cross_shaded_zones"] = rsi_cross_shaded_zones
+        meta["rsi_cross_up_events"] = rsi_cross_up_events
+        meta["rsi_cross_down_events"] = rsi_cross_down_events
+        meta["rsi_cross_lines"] = rsi_cross_lines
+        meta["params_echo"].update({
+            "rsi_cross_enabled": True,
+            "rsi_cross_fast_timeframe": _rcf_lbl,
+            "rsi_cross_fast_period": rc_f_p,
+            "rsi_cross_fast_ma_length": rc_f_m,
+            "rsi_cross_fast_bb_std": rc_f_bb,
+            "rsi_cross_slow_timeframe": _rcs_lbl,
+            "rsi_cross_slow_period": rc_s_p,
+            "rsi_cross_slow_ma_length": rc_s_m,
+            "rsi_cross_slow_bb_std": rc_s_bb,
+            "rsi_cross_shade_color": rc_shade_color,
+        })
     return {
         "name": "LMR Gates — بوابة MACD الحية (3D فوق 1D) + RSI الحية فوق 50",
         "engine": LMR_GATES_ENGINE_NAME,

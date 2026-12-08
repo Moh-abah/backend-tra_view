@@ -697,8 +697,19 @@ def zigzag_fib_e2e_trendy_quantum(
                     "zone_struct": zone_struct,
                 })
 
-            # ✅ LL-BREAK-GATE1 — تحديث حالة بوابة «تجاوز أدنى قمة (LL)» عند المحور المؤكد:
-            if both_down and last_high is not None and last_low is not None:
+            # ✅ LL-BREAK-GATE1 + LL-PEAK-FIX1 — تحديث حالة بوابة «تجاوز أدنى قمة (LL)» عند المحور المؤكد:
+            # داخل المنطقة الممنوعة: أي قاع زقزاق مؤكد أدنى من أدنى قاع مسجّل (last_low < ll_low_px)
+            # يحدّث خط المقاومة مباشرةً إلى قمة الساق الكاسر (last_high) حتى لو كانت تلك القمة
+            # أعلى من القمة الصغيرة السابقة (high_state == +1).
+            _ll_new_deeper_low = (
+                (not ll_zone_on)
+                and (kind not in ("top", "high"))
+                and (last_high is not None)
+                and (last_low is not None)
+                and (ll_low_px is not None)
+                and (float(last_low) < float(ll_low_px))
+            )
+            if (both_down or _ll_new_deeper_low) and last_high is not None and last_low is not None:
                 if ll_zone_on:
                     # تغيّر الاتجاه (LL+LH) → إغلاق البوابة وفتح منطقة ممنوعة جديدة بخط مقاومة جديد
                     if ll_active_line_idx is not None:
@@ -775,6 +786,20 @@ def zigzag_fib_e2e_trendy_quantum(
                 _close_ll_zone(i, "allowed")
                 ll_zone_on = True
                 ll_gate_enter_arr[i] = 1.0
+
+        # ✅ LL-RELOCK1 — إعادة القفل الفوري إذا فشل الاختراق وعاد الإغلاق تحت خط المقاومة الأحمر:
+        # يمنع أي دخول (S1/S2/S3 أو RM1 أو Auto-Buy) تحت خط LL المكسور حتى يعود السعر
+        # ويخترقه مجدداً بـ _ll_break_bars شموع خضراء متتالية.
+        if ll_zone_on and ll_level is not None and i < len(c):
+            if float(c[i]) < float(ll_level):
+                _close_ll_zone(i, "forbidden")
+                ll_zone_on = False
+                ll_break_streak = 0
+                ll_gate_exit_arr[i] = 1.0
+                if ll_active_line_idx is not None:
+                    ll_lines[ll_active_line_idx]["status"] = "active"
+                    ll_lines[ll_active_line_idx]["extend_to_bar"] = int(i)
+                    ll_lines[ll_active_line_idx]["extend_to_time"] = _bar_time(i)
 
         # ✅ LL-BREAK-GATE1 + LL-BREAK-GREEN2 — فحص اختراق المقاومة بإغلاق _ll_break_bars
         # شموع متتالية عند/فوق الخط (مع خيار اشتراط اللون الأخضر close > open).

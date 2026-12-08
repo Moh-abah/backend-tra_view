@@ -1,0 +1,189 @@
+==============================================================================
+✅ LIQ-FUTURES-24-7-MASTER — حزمة اختبارات القبول الآلية
+==============================================================================
+قاعدة الاختبار المعزولة: /tmp/liq_auto_verify_15es13xv/liquidity_auto.db
+
+[T1] صفر الاستشراق — بتر الشموع عند شمعة الدخول (قبول §2)
+  ✅ نمط مكتمل بدخول مؤكد (launch=1.0) — أنماط بدخول: 1
+  ✅ البتر يعطي نفس الدخول (launch=1.0) — كامل=1.03 · مبتور=1.03
+  ✅ البتر يعطي نفس is_golden (launch=1.0) — كامل=True · مبتور=True
+  ✅ البتر يعطي نفس rebreak_time (launch=1.0)
+  ✅ نمط مكتمل بدخول مؤكد (launch=7e-05) — أنماط بدخول: 1
+  ✅ البتر يعطي نفس الدخول (launch=7e-05) — كامل=7.209999999999999e-05 · مبتور=7.209999999999999e-05
+  ✅ البتر يعطي نفس is_golden (launch=7e-05) — كامل=True · مبتور=True
+  ✅ البتر يعطي نفس rebreak_time (launch=7e-05)
+  ✅ نمط مكتمل بدخول مؤكد (launch=123.45) — أنماط بدخول: 1
+  ✅ البتر يعطي نفس الدخول (launch=123.45) — كامل=127.15350000000001 · مبتور=127.15350000000001
+  ✅ البتر يعطي نفس is_golden (launch=123.45) — كامل=True · مبتور=True
+  ✅ البتر يعطي نفس rebreak_time (launch=123.45)
+
+[T2] حارس الانزلاق ±2% — رفض 2.5% وقبول 1.9% (قبول §3)
+  ✅ انزلاق 2.5% رُفض skipped_slippage — status=skipped_slippage
+  ✅ سبب الرفض عربي بنسبة الانزلاق — ابتعد السعر بنسبة 2.50% (يتجاوز حد ±2.0%) عن سعر الإشارة
+  ✅ لا أمر سوق أُرسل عند الرفض
+  ✅ انزلاق 1.9% اجتاز الحارس ونُفذ — status=open
+  ✅ أمر السوق أُرسل بعد الاجتياز
+
+[T3] دقة Decimal — tickSize/stepSize بلا صيغة علمية أبداً
+  ✅ سعر 7.8923e-05 على tick 0.00000001 ⇐ 0.00007892 — وصل '0.00007892'
+  ✅ سعر 1234.567 على tick 0.01 ⇐ 1234.57 — وصل '1234.57'
+  ✅ سعر 0.85035 على tick 0.001 ⇐ 0.850 — وصل '0.850'
+  ✅ سعر 6.28318 على tick 0.05 ⇐ 6.30 — وصل '6.30'
+  ✅ سعر 1.23e-08 على tick 0.00000001 ⇐ 0.00000001 — وصل '0.00000001'
+  ✅ كمية 1234.5678 على step 0.001 ⇐ 1234.567 — وصل '1234.567'
+  ✅ كمية 0.000987 على step 0.001 ⇐ 0.000 — وصل '0.000'
+  ✅ كمية 999999.9 على step 1 ⇐ 999999 — وصل '999999'
+  ✅ كمية 0.5 على step 0.1 ⇐ 0.5 — وصل '0.5'
+  ✅ fmt_plain لا ينتج علمياً أبداً — 0.00000001
+
+[T4] التنفيذ الجاف — الخطوات الثماني بمعاملات حرفية (قبول §3)
+  ✅ التنفيذ اكتمل بحالة open — status=open
+  ✅ marginType=CROSSED أُرسل
+  ✅ leverage=MAX (50x من الشريحة الأولى) — [{'method': 'leverage', 'symbol': 'ALPHAUSDT', 'leverage': 50}]
+  ✅ أمر MARKET واحد للدخول
+  ✅ كمية الدخول = هامش$1 × 50 رافعة ÷ السعر — qty=0.5 (المتوقع 0.5)
+  ✅ أمر TAKE_PROFIT_MARKET واحد عبر /fapi/v1/algoOrder
+  ✅ أمر STOP_MARKET واحد عبر /fapi/v1/algoOrder
+  ✅ algoType=CONDITIONAL في TP وSL
+  ✅ closePosition=true في TP وSL
+  ✅ workingType=MARK_PRICE في TP وSL
+  ✅ priceProtect=TRUE في TP وSL
+  ✅ TP على حركة السعر +15% بtriggerPrice (وليس بالرافعة) — 115.00
+  ✅ SL على حركة السعر -7% بtriggerPrice (وليس بالرافعة) — 93.00
+  ✅ side=SELL للخروج من LONG
+  ✅ لا stopPrice ولا quantity ولا reduceOnly في مسار Algo (قاعدة -1106)
+  ✅ الصفقة محفوظة open بfill_price وleverage — fill=100.0 lev=50
+  ✅ algoId مخزّن في tp_order_id وsl_order_id (ترحيل ALGO-V1) — tp=1002 sl=1003
+
+[T5] منع التكرار dedup_key — نفس الإشارة لا تُنفذ مرتين
+  ✅ الإشارة المكررة رُفضت skipped_duplicate — status=skipped_duplicate
+  ✅ لا أمر سوق للإشارة المكررة
+
+[T6] طوارئ -2021 — فشل STOP_MARKET ⇐ إغلاق MARKET عكسي فوري
+liquidity_auto: SL فور-التفعيل لـ GAMMAUSDT — إغلاق طوارئ فوري
+  ✅ إغلاق طوارئ MARKET عكسي أُرسل — [{'method': 'order.MARKET.close', 'symbol': 'GAMMAUSDT', 'side': 'SELL', 'quantity': '0.5', 'reduceOnly': 'true'}]
+  ✅ reduceOnly=true في أمر الطوارئ
+  ✅ الصفقة أُغلقت (لا مركز بلا وقف أبداً) — status=closed_manual
+
+[T7] التخزين المستقل + تشفير Fernet + القناع a8f3••••91cd
+LIQ_AUTO_MASTER_KEY غير محدد — اشتُق مفتاح تشفير مفاتيح Binance من SECRET_KEY بنطاق liq-auto (تشغيل ساندبوكس؛ حدد LIQ_AUTO_MASTER_KEY في الإنتاج)
+  ✅ التشفير ينتج نصاً مشفراً غير المفتاح الأصلي
+  ✅ فك التشفير يعيد المفتاحين حرفياً
+  ✅ القناع بصيغة a8f3••••91cd — a8f3••••91cd
+  ✅ صف الإعدادات الافتراضي مطابق للوثيقة
+  ✅ القاعدة المستقلة في ملف مستقل تماماً — /tmp/liq_auto_verify_15es13xv/liquidity_auto.db
+  ✅ قيد UNIQUE على dedup_key يُفرض (إعادة التشغيل لا تكرر صفقة)
+
+[T8] العزل واللاإكسار — راوتر مستقل + بادئة صحيحة + استيراد آمن
+  ✅ كل نقاط الباب الخامس مسجلة تحت /api/v1/liquidity-auto/* — 12 نقطة
+  ✅ لا نقطة واحدة خارج البادئة المعزولة — []
+  ✅ صفر استيراد من كود المحركات القديمة (فيما عدا envelope/config للعقد) — مستورد: []
+
+[T9] منطق 💎 امتياز الانفجار + إلغاء كسر 0.75 + درجة score
+  ✅ has_initial_liquidity True (مضاعف 2.0 ≥ 1.4)
+  ✅ held_fibo_floor True (قاع 1.015 ≥ 0.85)
+  ✅ is_golden_explosion True 💎
+  ✅ score ضمن [65..100] لrebreak — 77
+  ✅ سيولة أولية 0.9 ⇐ is_golden_explosion False
+  ✅ كسر 0.75 ⇐ إلغاء النمط بلا دخول أبداً — ملغاة=1 دخول=0
+
+[T10] معادلات حسم المحاكاة — resolveOutcome/resolveShortOutcome حرفياً
+  ✅ LONG: هدف فقط ⇐ hit_tp
+  ✅ LONG: وقف فقط ⇐ hit_sl
+  ✅ LONG: تلامس مع clean_run للهدف ⇐ hit_tp
+  ✅ LONG: تلامس مع dd قبل القمة ⇐ hit_sl
+  ✅ LONG: بلا هدف ولا وقف ⇐ open
+  ✅ SHORT: هبوط للهدف ⇐ hit_tp
+  ✅ SHORT: صعود ضد الشورت ⇐ hit_sl
+  ✅ SHORT: تلامس مع clean_run ضد الشورت ⇐ hit_sl
+
+[T11] مخطط الطلبات — القوالب الجاهزة + التحقق من المدى
+  ✅ قالب 🏆 sieve_15_7 حرفي
+  ✅ قالب 🎯 sieve_20_10 حرفي
+  ✅ قالب ⚡ sieve_10_5 حرفي (بوابة trend)
+  ✅ gate_filter غير الصالح يُرفض
+  ✅ retest_timeframes غير الصالح يُرفض
+  ✅ retest_timeframes=[15m,1h] مقبول (تشغيل الفريمين معاً)
+
+[T12] فرز الغربال — شروط LONG/SHORT حرفياً من البابين 2.1/2.2
+  ✅ USDCUSDT مستقرة
+  ✅ PAXGUSDT مستقرة (ذهب مرجعي)
+  ✅ BTCUSDT ليست مستقرة
+  ✅ AAPLBUSDT سهم مرمّز
+  ✅ BNBUSDT ليست سهماً (استثناء حرفي)
+  ✅ إشارة كاملة الشروط تجتاز غربال LONG
+  ✅ launch_ext_pct = 10%
+  ✅ candle_usd_vol = 1.1M$
+  ✅ فريم مخالف يُرفض (timeframe_mismatch)
+  ✅ نوع إشارة مخالف يُرفض
+  ✅ سيولة شمعة < 500K$ تُرفض
+  ✅ vol_ratio 3.0 خارج [1.5..2.5] يُرفض
+  ✅ تمدد 80% خارج [4..65] يُرفض
+  ✅ تمدد 2% تحت 4% يُرفض
+  ✅ بوابة struct مع هيكل مكسور تُرفض
+  ✅ بوابة struct مع هيكل سليم تجتاز
+  ✅ إشارة فاسدة (هيكل مكسور + 2.6x + 10%) تجتاز غربال SHORT
+  ✅ TP/SL الشورت على السعر: 10%/6%
+  ✅ هيكل سليم يُرفض من الشورت (require_no_struct)
+  ✅ vol_ratio 2.0 < 2.5 يُرفض من الشورت
+
+[T13] ترحيل ALGO-V1 — Algo Order API (إصلاح -4120) + إصلاح إقلاع العامل
+  ✅ الجيل الجديد: POST /fapi/v1/algoOrder (لا /fapi/v1/order إطلاقاً)
+  ✅ معاملات Algo الحرفية: algoType=CONDITIONAL + triggerPrice + closePosition — [{'method': 'POST', 'path': '/fapi/v1/algoOrder', 'symbol': 'BTCUSDT', 'side': 'SELL', 'type': 'STOP_MARKET', 'algoType': 'CONDITIONAL', 'triggerPrice': '9300.00', 'closePosition': 'true', 'workingType': 'MARK_PRICE', 'priceProtect': 'TRUE'}]
+  ✅ extract_close_order_id يستخرج algoId من رد الجيل الجديد
+  ✅ extract_close_order_id يتعامل مع data.algoId وorderId
+  ✅ close_order_state: عضو openAlgoOrders ⇐ open
+  ✅ close_order_state: غائب عن openAlgoOrders ⇐ gone
+  ✅ كاش الجيل: _algo_api_available=True بعد نجاح Algo
+  ✅ إلغاء ذكي في الجيل الجديد: DELETE /fapi/v1/algoOrder بalgoId
+  ✅ الجيل الأقدم: تراجع تلقائي للمسار القديم POST /fapi/v1/order
+  ✅ المسار القديم بمعاملاته الحرفية (stopPrice + priceProtect=true)
+  ✅ كاش الجيل: _algo_api_available=False بعد 404 (لا إعادة محاولة)
+  ✅ بعد اكتشاف الجيل القديم: صفر محاولات Algo في النداءات التالية
+  ✅ إلغاء ذكي في الجيل الأقدم: DELETE /fapi/v1/order بorderId
+  ✅ close_order_state في الجيل الأقدم: NEW ⇐ open عبر get_order
+  ✅ -4509 (يتطلب مركزاً) يُرفع كما هو — لا تراجع خاطئ — code=-4509
+  ✅ التسوية أ: TP فعّل ⇐ hit_tp — hit_tp
+  ✅ التسوية أ: SL الناجي أُلغي (إلغاء ذكي) — [222]
+  ✅ التسوية ب: SL فعّل ⇐ hit_sl — hit_sl
+  ✅ التسوية ب: TP الناجي أُلغي — [111]
+  ✅ التسوية ج: إغلاق يدوي ⇐ closed_manual — closed_manual
+  ✅ التسوية ج: الأمران اليتيمان أُلطيا معاً — [111, 222]
+  ✅ التسوية د: اختفاء الأمرين + ربح موجب ⇐ hit_tp — hit_tp
+  ✅ التسوية هـ: اختفاء الأمرين + خسارة ⇐ hit_sl — hit_sl
+  ✅ التسوية و: تصفية قسرية ⇐ liquidated (أولوية الحسم) — liquidated
+  ✅ التسوية: realized_pnl_usd (صافي بعد العمولة) محفوظ — pnl=-0.42 comm=0.02
+  ✅ التسوية: exit_time_ms ويُصفَّر uPnL
+  ✅ مرآة النبض: بنية worker{running,started_at,pid} كاملة
+  ✅ مرآة النبض: balance/today/loops موجودة
+  ✅ BOOT-STATUS: عملية غير مالك + نبض طازج ⇐ worker_running=True
+  ✅ BOOT-STATUS: الرصيد من أعمدة الحساب (المطابقة كل ~6ث) — {'wallet_usdt': 5000.0, 'available_usdt': 4998.0, 'at_ms': 1796739345937}
+  ✅ BOOT-STATUS: started_at من مرآة النبض + pid مكشوف
+  ✅ BOOT-STATUS: نبض متقادم ⇐ worker_running=False (لا كذب)
+  ✅ BOOT-STATUS: المالك يرى ذاكرته أولاً
+
+[T13.6] حارس MIN_NOTIONAL بعد التقريب — سيناريو BTCUSDT الحي
+  ✅ BTCUSDT: التنفيذ نجح بعد رفع الكمية (لا رفض -4164) — status=open
+  ✅ BTCUSDT: الكمية رُفعت إلى 0.003 (143.1$ ≥ 100$ بعد floor) — [{'method': 'order.MARKET', 'symbol': 'BTCUSDT', 'side': 'BUY', 'quantity': '0.003', 'positionSide': None}]
+  ✅ رمز غالٍ برافعة منخفضة: رفض شفاف skipped_min_notional (لا كسر سقف الأمان) — status=skipped_min_notional
+  ✅ رمز غالٍ: صفر أوامر سوق أُرسلت
+
+[T13.7] LOCK-WATCH-V1 — تعافٍ ذاتي عند تحرر قفل الإقلاع (سباق إعادة التشغيل)
+  ✅ start مع قفل مشغول: True (دور API فقط) بلا خيط عامل
+  ✅ مراقب الاستحواذ الذاتي مسلّح (خيط حي)
+  ✅ تحرر القفل ⇐ إقلاع تلقائي للمحرك خلال ثوانٍ (لا موت صامت) — running=True
+فك تشفير مفتاح Binance فشل (LIQ_AUTO_MASTER_KEY مغاير؟) — أعيد نصاً فارغاً
+فك تشفير مفتاح Binance فشل (LIQ_AUTO_MASTER_KEY مغاير؟) — أعيد نصاً فارغاً
+  ✅ إيقاف نظيف بعد التعافي الذاتي
+  ✅ الحارس الوهمي تحرر عند الإيقاف
+
+[T13.8] DEADLOCK-FIX-V1 — عدادات اليوم بلا جمود (اختبار ضغط متزامن)
+  ✅ _bump_today المتزامن + قراءة الحالة: صفر جمود (كان يتجمد حياً) — acquired=True hammer_alive=False
+  ✅ العدادات تراكمت فعلاً (300×3 تراكم) — {'date': '2026-12-08', 'sieve_long_evaluated': 300, 'sieve_long_qualified': 0, 'sieve_short_evaluated': 0, 'sieve_short_qualified': 0, 'retest_scans': 0, 'retest_new_rebreaks': 0, 'executed': 300, 'skipped': 300, 'errors': 0}
+
+[LIVE] اختبار اتصال Binance Futures Testnet (اختياري — يتطلب مفاتيح البيئة)
+  ✅ اتصال Testnet حقيقي ناجح — wallet=4999.79718953 · symbols=604
+
+==============================================================================
+النتيجة: ✅ 143 نجح · ❌ 0 فشل
+==============================================================================

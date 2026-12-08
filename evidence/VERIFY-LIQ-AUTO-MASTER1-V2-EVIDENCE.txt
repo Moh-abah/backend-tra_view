@@ -1,0 +1,172 @@
+================================================================================
+VERIFY-LIQ-AUTO-MASTER1-V2-EVIDENCE — الأدلة الكاملة لجولة التحقق من التوافق
+السؤال: هل تسليم LIQ-AUTO-MASTER1 سليم ولا يتعارض مع تعديلات المالك الأخيرة؟
+الجواب المثبت أدناه: نعم — صفر تعارض على المستويات الأربعة كلها.
+================================================================================
+التاريخ: 2026-12-08 (UTC) · البيئة: عزل كامل liq-auto-v2/ (base/ + new/ + work/)
+
+--------------------------------------------------------------------------------
+[دليل 0] المصدران المحمّلان من Drive (منفصلان تماماً عن بيئة العمل)
+--------------------------------------------------------------------------------
+old_base.zip  ← Drive 1SGVUN9D8FJF4Peo6lJcQrrfS18x4pgAI  (backend_PRO169 — أساس جولة V1)
+               الحجم: 85,365,912 بايت · MD5: c8f8a041330a1d5ea94de7bb3e9ea480
+new_latest.zip ← Drive 1MTiNRQQSSr7ipohS_D3CKIKXlLBMgK2F  (آخر إصدار — تعديلات المالك)
+               الحجم: 85,372,569 بايت · MD5: aef3525f2ce9666680fed488c79643c0
+
+--------------------------------------------------------------------------------
+[دليل 1] تعديلات المالك المكتشفة — diff -rq كامل شجرة-بشجرة (376 مدخلاً)
+--------------------------------------------------------------------------------
+ملفات معدّلة (7):
+  1) app/backtest/engine1.py                      ← SMART-VISUAL-WINDOW1 + LMR-RSI-MA1
+  2) app/services/indicators/overlays_lmr_gates.py ← macd_require_above_signal=True افتراضياً
+                                                    + rsi_require_above_ma=True (شرط جديد)
+                                                    + عمود مخرجات جديد lmr_rsi_ma_ok
+  3) app/services/indicators/overlays.py           ← تمرير باراميتر rsi_require_above_ma
+  4) app/services/indicators/overlay_columns.py    ← عمود ind_lmr_rsi_ma_ok + تمرير الباراميتر
+  5) verify/verify_lmr_rsi_cross.py               ← تحديث لتمرير الباراميترات الجديدة صراحة
+  6) verify/verify_full_visual_and_signal_snapshot.py ← تحديث لمنطق النافذة الذكية
+  7) DEPLOY_INSTRUCTIONS_AR.md + FRONTEND_HANDOFF_*.md (وثائق)
+ملف جديد (1):
+  8) verify/verify_lmr_defaults_and_rsi_ma.py      ← اختبار تحقق جديد للمالك
+
+⚠️ الحسم الأهم: app/main.py و app/routers/* و app/radar/* و app/envelope.py
+   وكل نقاط تكامل وحدتي — غير موجودة في قائمة الفروق إطلاقاً = لم تُمس.
+
+--------------------------------------------------------------------------------
+[دليل 2] التوافق على مستوى الملف — main.py بت-بت
+--------------------------------------------------------------------------------
+$ md5sum base/app/main.py new/app/main.py
+a4ac3a1ed4990898e2c79c9ef21aace9  base/app/main.py
+a4ac3a1ed4990898e2c79c9ef21aace9  new/app/main.py   ← متطابقان 100%
+
+⇒ البقعة التي تُلصق فيها أسطري الدفاعية الثلاثة موجودة حرفياً كما كانت،
+  والنسخة المعدّلة المسلّمة في V1 تصلح كما هي بلا أي تعديل.
+
+--------------------------------------------------------------------------------
+[دليل 3] التوافق على مستوى الاستيراد — صفر ربط مع النظام المعدَّل
+--------------------------------------------------------------------------------
+استيرادات liquidity_auto من كود المشروع القديم محصورة في:
+  app.envelope + app.config + app.services.r70_boot_lock  (كلها غير معدّلة)
+صفر استيراد من: app/backtest/* أو app/services/indicators/*
+  (وهما النظامان الوحيدان اللذان عدّلهما المالك — أنظمة منفصلة تماماً).
+
+--------------------------------------------------------------------------------
+[دليل 4] التوافق على مستوى التشغيل — اختبارات المالك نفسه على الشجرة المدموجة
+--------------------------------------------------------------------------------
+$ python verify/verify_lmr_defaults_and_rsi_ma.py     (اختبار المالك الجديد)
+  PASS 1/3: Signature defaults verified (macd_require_above_signal=True, rsi_require_above_ma=True)
+  PASS 2/3: RSI>MA gate verified (both_ok=36 bars, blocked_while_cross_ok=1, 0 exit leaks!)
+  PASS 3/3: Engine snapshot verified: RSI 1H (75.90 > MA 65.64) & RSI 1D (75.86 > MA 69.75)
+  ⇒ ALL 3/3 LMR-DEFAULTS-RSI-MA1 TESTS PASSED 100% ✅
+
+$ python verify/verify_lmr_rsi_cross.py               (اختبار المالك المحدّث)
+  PASS 1/6..8/8 (كل الفحوصات الثمانية) — من التوافق الخلفي إلى الماكد الإيجابي الكامل
+  ⇒ ALL 8/8 LMR-RSI-CROSS1 + BULLISH MACD VERIFICATION TESTS PASSED! ✅
+
+$ python verify/verify_full_visual_and_signal_snapshot.py
+  PASS 1/2: Short run (<=20k bars): 120/120 full candles + 3 entries with signal_snapshot!
+  PASS 2/2: Long run (42,000 bars -> 21,126 visual_candles, OOM-safe!) with 100% intact
+            ±120 window (0 gaps, 0 dupes) & signal_snapshot!
+  ⇒ ALL SMART-VISUAL-WINDOW1 & SIGNAL-SNAPSHOT1 TESTS PASSED 100%! ✅
+
+--------------------------------------------------------------------------------
+[دليل 5] التوافق على مستوى وحدتي — بطارية القبول على الأساس الجديد
+--------------------------------------------------------------------------------
+$ python -m app.liquidity_auto.verify_liquidity_auto  (على شجرة work/ المدموجة)
+  ==============================================================================
+  النتيجة: ✅ 96 نجح · ❌ 0 فشل
+  ==============================================================================
+$ python -m py_compile app/main.py app/liquidity_auto/*.py
+  ⇒ py_compile: ALL OK ✅
+
+--------------------------------------------------------------------------------
+[دليل 6] إقلاع حقيقي كامل + مقارنة OpenAPI رياضية (أقوى إثبات عدم الكسر)
+--------------------------------------------------------------------------------
+أُقلع النسختان معاً على جهاز واحد:
+  work/ (المدموجة)  → 127.0.0.1:8000 — HTTP 200
+  new/  (الأصلية)   → 127.0.0.1:8001 — HTTP 200
+
+$ مقارنة openapi.json:
+  pristine paths: 222  |  merged paths: 234
+  in pristine but NOT merged: NONE — zero breakage ✅
+  in merged but NOT pristine: 12 (كلها /api/v1/liquidity-auto/*)
+  shared paths with DIFFERENT schema: NONE — all 222 shared paths byte-identical ✅
+
+  المسارات الاثنا عشر الجديدة:
+    + /api/v1/liquidity-auto/accounts            (GET/POST)
+    + /api/v1/liquidity-auto/accounts/{id}       (PUT/DELETE)
+    + /api/v1/liquidity-auto/accounts/{id}/test  (POST)
+    + /api/v1/liquidity-auto/config              (GET/PUT)
+    + /api/v1/liquidity-auto/engine/{action}     (POST)
+    + /api/v1/liquidity-auto/positions/live      (GET)
+    + /api/v1/liquidity-auto/retest/scan-now     (POST)
+    + /api/v1/liquidity-auto/retest/snapshot     (GET)
+    + /api/v1/liquidity-auto/status              (GET)
+    + /api/v1/liquidity-auto/trades              (GET)
+    + /api/v1/liquidity-auto/trades/close-all    (POST)
+    + /api/v1/liquidity-auto/trades/{id}/close   (POST)
+
+  المجموعات القديمة سليمة بت-بت: radar/liquidity (4) · exec (33) · market/candles (2)
+
+--------------------------------------------------------------------------------
+[دليل 7] E2E حي على الشجرة المدموجة — البيانات الحقيقية تتدفق
+--------------------------------------------------------------------------------
+- الماسح R72 (غير المعدَّل) جلب بيانات بايننس الحية أثناء الإقلاع (klines فعلية).
+- GET /api/v1/radar/liquidity/live → أحداث G-S1 حقيقية: BIGTIMEUSDT 15m S1 (1.62x)
+  + ANTBUSDT 15m S1 (5.34x) + ANTBUSDT 15m S1 (2.13x) + غيرها.
+- POST /retest/scan-now?tf=15m → scanned=5, snapshots_touched=5, ok=true.
+- GET /retest/snapshot?tf=15m → 13 لقطة نشطة منها أنماط انفجار ذهبي 💎 حية الآن:
+    AEVOUSDT   15m stage=rebreak_now golden=True score=76 (dist +2.80%)
+    BIGTIMEUSDT 15m stage=rebreak_now golden=True score=75
+    CATIUSDT   15m stage=rebreak_now golden=True score=83 (dist +10.72%)
+- POST /engine/stop ثم /engine/start → كلاهما ok=true (الإيقاف يوقف الدخول الجديد فقط
+  والمراقبة تستمر — كما مصمم).
+- GET /config + GET /trades → مظروف {ok,data,meta} سليم، KPIs محسوبة، صفر صفقات
+  (التنفيذ معطل افتراضياً — أمان أول تشغيل).
+- سجل الإقلاع نظيف: تحذير وحيد عابر في أول نبضة عاملة (سباق بدء متوقع، التقطته
+  التصميم وأعاد المحاولة بنجاح في الدورة التالية) — ثم 30 صفاً كُتبت في الأرشيف.
+
+--------------------------------------------------------------------------------
+[دليل 8] إثبات سلامة الدمج النهائي — diff شجرة-بشجرة
+--------------------------------------------------------------------------------
+$ diff -rq new/ work/   (آخر إصدار للمالك مقابل المدموج)
+  Only in work/app: liquidity_auto     ← مجلدي الجديد (12 ملفاً)
+  Files new/app/main.py and work/app/main.py differ   ← أسطري الدفاعية الثلاثة فقط
+
+$ diff -u new/app/main.py work/app/main.py  (كامل الفرق حرفياً):
+  +# ✅ LIQ-FUTURES-24-7-MASTER — الوحدة المعزولة 100% (كاشف السيولة G-S1 + اختبار
+  +# الفيبو + التنفيذ الآلي 24/7 على Binance Futures Testnet تحت /api/v1/liquidity-auto/*)
+  +# الربط الوحيد المسموح: 3 أسطر دفاعية داخل try/except — أي فشل فيها لا يوقف التطبيق.
+  +try:
+  +    from app.liquidity_auto.router import router as liquidity_auto_router, attach_liquidity_auto_lifecycle
+  +    app.include_router(liquidity_auto_router)
+  +    attach_liquidity_auto_lifecycle(app)
+  +except Exception as _liq_auto_err:
+  +    logger.warning("liquidity_auto isolated module skipped: %s", _liq_auto_err)
+
+⇒ لا حذف، لا تعديل على أي ملف آخر، لا ملف معدَّل غير main.py — نظيف 100%.
+
+--------------------------------------------------------------------------------
+[دليل 9] وحدتي نفسها لم تتغير — بصمات بت-بت مطابقة لجولة V1
+--------------------------------------------------------------------------------
+02ade84b3ece10eb480d5ce0064ab444  app/liquidity_auto/__init__.py
+96e1e3e54d5a9fff3d6b394a6fae914e  app/liquidity_auto/binance_futures_client.py
+91870d9d9cfa20bf291709e0e916c1af  app/liquidity_auto/crypto.py
+c88d410ba89bb625fffebc630f8becb2  app/liquidity_auto/executor.py
+fa56d28eb1a6d8ffd36fd5db7a2134a7  app/liquidity_auto/reconciler.py
+67fd4dd98a0e5cb8c4ccc86a2b62d14e  app/liquidity_auto/retest_engine.py
+89a5d2c4267791feaf440b3b1493ac22  app/liquidity_auto/router.py
+a949b8edfe2c679cd6c86363f8f7fe28  app/liquidity_auto/schemas.py
+f9527517a034bb53d1a6da7533a69320  app/liquidity_auto/sieve_engine.py
+d494bc886043875d8c3b4c6550599982  app/liquidity_auto/storage.py
+f5939c3217babdfa524945134a5baeb7  app/liquidity_auto/verify_liquidity_auto.py
+4dd497f804c8c19e15fa79dc0b0bdcc1  app/liquidity_auto/worker.py
+c221f2eae250766a053e6612e5009525  app/main.py
+(كلها مطابقة 100% لملفات حزمة V1 المسلّمة سابقاً — نفس البصمات حرفياً)
+
+================================================================================
+الخلاصة: تسليم LIQ-AUTO-MASTER1 سليم ✅ ولا يتعارض مع تعديلات المالك الأخيرة
+(النافذة البصرية الذكية + بوابة RSI>MA) إطلاقاً — مثبت على 4 مستويات:
+ملفية (main.py بت-بت) · استيرادية (أنظمة منفصلة) · تشغيلية (اختبارات المالك 13/13
+على الشجرة المدموجة) · معمارية (222+12=234 بلا أي تغيير في المسارات المشتركة).
+================================================================================

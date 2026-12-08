@@ -1,0 +1,215 @@
+{
+  "name": "PYR-MAX-DIST ±2.50% · LL-PEAK-FIX1 · LMR #10002230 (STRKUSDT) · 2026-11-01 → 2026-12-06 [إعادة #10002288] [من #10002297]",
+  "description": "【ما هذا التنفيذ】\nتكوين #10002230 من مجموعة G1 (رصة EMA 50/100/200 على فريم الساعة 60m) + بوابة LMR-GATES1 الحية على شراء التنفيذ.\nمقارنةً بمرجعه BASE-10002230: نفس الكود والبيانات والنافذة والمعاملات تماماً — الفرق الوحيد مؤشر المومنتوم + بوابة التنفيذ ind_lmr_gate (لا شيء غيرهما).\n\n【النافذة والتنفيذ】\nالنافذة: 2026-01-01 → 2026-05-07 · السوق: Binance · الرمز: STRKUSDT · رأس المال: $300.0 · حد الصفقات المتزامنة: 3.\nالتنفيذ على فريم الدقيقة 1m · هيكل الزقزاق-فيب على 15m (إشارات S1/S2/S3 من محرك ALMIGHTY).\nرصة EMA الثلاثة 50/100/200 على الساعة تُشترط فوق السعر عند إشارات S1/S2/S3.\n\n【بوابات التنفيذ عند الشراء】\n   - بوابة trendfloor (ind_trf_p200_lower): السعر فوق ind_trf_p200_lower — أرضية الاتجاه\n   - بوابة LMR-LIVE (ind_lmr_gate > 0.5): MACD الحي 3D فوق MACD اليومي 1D ∧ RSI اليومي الحي فوق 50 — بالقيم الحية لحظة القرار، لا إغلاقات الفريم\n\n【بوابة LMR-GATES1 — القيم الحية لا الإغلاق】\nالشرط 1: MACD أعلى فريم 3D (5/11/4) فوق MACD أدنى فريم 1D (12/26/4).\nالشرط 2: RSI 1D (10/14/2) اختراق صاعد فوق 50.\nالحي لا يعتمد الإغلاق (htf_mode=live): الشريط النامي 1D/3D يُحدَّث بإغلاق كل شمعة دقيقة — مثل TradingView الحي — والبوابة تُقرأ لحظة القرار على شمعة الدقيقة قبل التعبئة. لا شراء إلا إذا تحقق الشرطان معاً (ind_lmr_gate > 0.5 · require=value_above).\nالإحماء: 180 يوماً بشموع 1D/3D حقيقية قبل بداية النافذة (warmup_source=real-candles بفضل إصلاح FIX-LMR-WARMUP-TF) — قيم البوابة صالحة من أول شمعة داخل النافذة (first_valid_index=0).\n\n【إدارة الصفقة】\nتريلينق 6.0% · بوابة التريلينق-ريكليم مفعّلة (قفل الدخول بعد ضربه حتى إغلاق 2 شموع متتالية فوق قمة شمعة التريلينق · تتطلب شموعاً خضراء) · شراء تلقائي بعد الاسترداد: مبالغ الدورة 10.0$ ثم معزّز 100.0$ · بلا عمولة/انزلاق (Zero-Fee).\n\n【نتيجة الجولة المحلية المرجعية (نفس الكود والبيانات والنافذة)】\nمع LMR: +7.79% · 4 صفقات · WR 75.0% · PF 80.69 · حجب 10 محاولة شراء (البوابة مغلقة).\nمرجعه BASE-10002230 بلا البوابة: +13.64% · 14 صفقة · WR 57.1%.",
+  "mode": "standard",
+  "start_date": "2026-11-01T00:00:00Z",
+  "end_date": "2026-12-06T23:59:59Z",
+  "days": null,
+  "timeframe": "1m",
+  "timezone": "UTC",
+  "tz_offset_minutes": 0,
+  "market": "crypto",
+  "symbols": [
+    "STRKUSDT"
+  ],
+  "strategy_config": {
+    "name": "LMR #10002230 — STRKUSDT (بدون EMA 350/500/1500 · تريلينق-ريكليم + شراء تلقائي)",
+    "version": "1.0.0",
+    "description": "تكوين #10002230: تكوين #10002216 (بوابة التريلينق + Auto-Buy + $10→$100) · بدون EMA 350/500/1500 + الشرطين الإضافيين الجديدين LMR-GATES1: (1) MACD اللحظي الحي 3D 5/11/4 فوق MACD اليومي 1D 12/26/4، (2) RSI اليومي الحي 1D 10/14/2 اختراق فوق 50 لأعلى — كلاهما حي لا يعتمد الإغلاق (الشريط النامي مرئي محدّثاً بإغلاق كل شمعة دقيقة — مثل TradingView الحي · إحماء بشموع 1D/3D حقيقية 180 يوماً قبل النافذة). البوابة عند التنفيذ: require=value_above على ind_lmr_gate — لا شراء إلا بتحقق الشرطين معاً.",
+    "base_timeframe": "1m",
+    "position_side": "long",
+    "indicators": [
+      {
+        "name": "zigzag_fib_e2e_trendy_quantum_ema",
+        "type": "support_resistance",
+        "params": {
+          "mode": "luxalgo",
+          "length": 100,
+          "touch_level": 0.618,
+          "trend_periods": [
+            7,
+            15,
+            25
+          ],
+          "trend_confirm": "majority",
+          "trend_gate": "none",
+          "zone_gate": [
+            "s1",
+            "s2",
+            "s3"
+          ],
+          "ema_lengths": [
+            50,
+            100,
+            200
+          ],
+          "ema_resolution": "60",
+          "ema_source": "close",
+          "ema_offset": 0,
+          "ema_gate": [
+            "s1",
+            "s2",
+            "s3"
+          ],
+          "zone_exit_resolution": "5m",
+          "zone_exit_length": 113,
+          "struct_reversal_pct": 22,
+          "zone_mode": "ll_high_break",
+          "structure_resolution": "15m",
+          "ll_break_bars": 2,
+          "ll_break_require_green": true
+        },
+        "enabled": true,
+        "timeframe": "15m"
+      },
+      {
+        "name": "trend_fractal",
+        "type": "trend",
+        "params": {
+          "periods": [
+            50,
+            100,
+            200,
+            350
+          ],
+          "resolution": "15m"
+        },
+        "enabled": true
+      },
+      {
+        "name": "lmr_gates",
+        "type": "momentum",
+        "params": {
+          "macd_upper_timeframe": "3D",
+          "macd_upper_fast": 5,
+          "macd_upper_slow": 11,
+          "macd_upper_signal": 4,
+          "macd_lower_timeframe": "1D",
+          "macd_lower_fast": 12,
+          "macd_lower_slow": 26,
+          "macd_lower_signal": 4,
+          "rsi_timeframe": "1D",
+          "rsi_period": 10,
+          "rsi_ma_length": 14,
+          "rsi_bb_std": 2,
+          "rsi_level": 50,
+          "htf_mode": "live",
+          "warmup_days": 180
+        },
+        "enabled": true
+      }
+    ],
+    "execution_gates": [
+      {
+        "enabled": true,
+        "on": "entry",
+        "column": "ind_trf_p200_lower",
+        "require": "price_above",
+        "side": "long",
+        "name": "trendfloor-p200"
+      },
+      {
+        "enabled": true,
+        "on": "entry",
+        "side": "long",
+        "column": "ind_lmr_gate",
+        "require": "value_above",
+        "value": 0.5,
+        "name": "LMR-LIVE — MACD(3D 5/11/4) فوق MACD(1D 12/26/4) ∧ RSI(1D 10/14/2) فوق 50 (حي لا يعتمد الإغلاق)"
+      }
+    ],
+    "entry_rules": [
+      {
+        "name": "ALMIGHTY S1 · الاختراق الكامل المؤكد + رصة EMA الثلاثة (50/100/200 على الساعة) ∧ بوابة LMR الحية عند التنفيذ",
+        "condition": {
+          "type": "indicator_value",
+          "operator": ">",
+          "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s1",
+          "right_value": 0
+        },
+        "position_side": "long",
+        "weight": 0.34,
+        "enabled": true
+      },
+      {
+        "name": "ALMIGHTY S2 · الاختراق بدون هيمنة الحجم + رصة EMA الثلاثة (50/100/200 على الساعة) ∧ بوابة LMR الحية عند التنفيذ",
+        "condition": {
+          "type": "indicator_value",
+          "operator": ">",
+          "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s2",
+          "right_value": 0
+        },
+        "position_side": "long",
+        "weight": 0.33,
+        "enabled": true
+      },
+      {
+        "name": "ALMIGHTY S3 · الامتصاص قبل الاختراق + رصة EMA الثلاثة (50/100/200 على الساعة) ∧ بوابة LMR الحية عند التنفيذ",
+        "condition": {
+          "type": "indicator_value",
+          "operator": ">",
+          "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_entry_s3",
+          "right_value": 0
+        },
+        "position_side": "long",
+        "weight": 0.33,
+        "enabled": true
+      }
+    ],
+    "exit_rules": [],
+    "risk_management": {
+      "stop_loss_percentage": 2.0,
+      "take_profit_percentage": 99.0
+    }
+  },
+  "initial_capital": 300.0,
+  "position_sizing": "fixed_usd",
+  "position_size_percent": 100.0,
+  "max_positions": 3,
+  "pyramid_only_in_profit": true,
+  "compounding": false,
+  "multi_position_compounding": false,
+  "position_size_usd": 100.0,
+  "commission_rate": 0.0,
+  "slippage_percent": 0.0,
+  "fill_model": "next_open",
+  "stop_loss_percent": null,
+  "take_profit_percent": null,
+  "take_profit_splits": [
+    {
+      "gain_percent": 5.0,
+      "size_percent": 70.0,
+      "name": "TP1 +5% (70%)"
+    },
+    {
+      "gain_percent": 10.0,
+      "size_percent": 10.0,
+      "name": "TP2 +10% (10%)"
+    },
+    {
+      "gain_percent": 15.0,
+      "size_percent": 10.0,
+      "name": "TP3 +15% (10%)"
+    }
+  ],
+  "structure_split_exits": null,
+  "dca_rebuy_drops_pct": null,
+  "trailing_stop_percent": 6.0,
+  "trailing_stop_mode": null,
+  "trailing_reclaim_gate": true,
+  "trailing_reclaim_bars": 2,
+  "trailing_reclaim_initial_usd": 10.0,
+  "trailing_reclaim_boosted_usd": 100.0,
+  "trailing_reclaim_cycle_col": null,
+  "trailing_reclaim_auto_buy": true,
+  "trailing_reclaim_require_green": true,
+  "max_daily_loss_percent": null,
+  "enable_short_selling": false,
+  "enable_margin": false,
+  "leverage": 1.0,
+  "require_confirmation": false,
+  "execution_timeframe": null,
+  "green_confirm_candles": 2,
+  "exit_strategy": null,
+  "pyramid_max_distance_from_first_pct": 2.5
+}

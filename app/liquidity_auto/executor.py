@@ -1,0 +1,596 @@
+# app/liquidity_auto/executor.py
+"""✅ LIQ-FUTURES-24-7-MASTER — بوابة الحماية والتنفيذ على Binance Futures.
+
+(الباب الثالث — بروتوكول التنفيذ الفعلي بالترتيب الحرفي + الباب التاسع)
+
+بوابة التنفيذ (GUARD):
+  1) Futures-Only Filter  — الرمز في exchangeInfo بحالة TRADING حصراً.
+  2) Slippage Guard (±2%) — |live - signal|/signal×100 > max ⇐ منع نهائي.
+  3) Dedup & Max Positions — لا مركز مفتوح على (symbol, side) · سقف المراكز ·
+     رصيد متاح >= هامش×1.2.
+  4) CROSSED + MAX Leverage + $1 — الهامش المتبادل وأقصى رافعة متاحة.
+
+خطوات التنفيذ الثماني (الباب 3.1 بالترتيب الحرفي):
+  1. تفعيل الحساب والمصدر (account.enabled + source auto_execute).
+  2. وجود الرمز في Binance Futures — وإلا skipped_not_futures.
+  3. منع التكرار والحد الأقصى — skipped_duplicate / skipped_max_positions /
+     skipped_insufficient_balance.
+  4. حارس الانزلاق ±2% — skipped_slippage (سبب عربي بنسبة الانزلاق).
+  5. CROSSED + MAX leverage (تجاهل -4046 · تقليل تدريجي آمن · احتياطي 20x).
+  6. qty من هامش $1 × الرافعة + فحص MIN_NOTIONAL/stepSize
+     (auto_bump إلى min_notional×1.05 ضمن حد الأمان $3 — وإلا skipped_min_notional).
+  7. أمر الدخول MARKET (newOrderRespType=RESULT → fill_price=avgPrice).
+  8. أمري TP/SL على حركة السعر نفسها (TAKE_PROFIT_MARKET + STOP_MARKET
+     closePosition=true · workingType=MARK_PRICE · priceProtect)
+     ✅ ترحيل ALGO-V1: عبر Algo Order API (POST /fapi/v1/algoOrder —
+     algoType=CONDITIONAL + triggerPrice) — يُخزّن algoId في
+     tp_order_id/sl_order_id، مع تراجع تلقائي للمسار القديم في أجيال API
+     الأقدم — بلا -4120 أبداً
+     + طوارئ -2021: إغلاق فوري MARKET عكسي (لا مركز بلا وقف أبداً).
+
+إضافات الباب التاسع المطبقة هنا:
+  * Hedge Mode (-4061): فحص positionSide/dual وتمرير positionSide حيث يلزم.
+  * قاعدة -1106: closePosition=true بلا quantity و reduceOnly أبداً.
+  * Decimal فقط: كل أسعار/كميات الأوامر نصوص Decimal صريحة (لا 1e-5).
+  * dedup_key UNIQUE — إعادة التشغيل لا تفتح نفس الصفقة أبداً.
+  * hide_stocks إلزامي عند التنفيذ الفعلي حتى لو أطفأه الإعداد.
+"""
+from __future__ import annotations
+
+import logging
+import math
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import select
+
+from app.liquidity_auto import storage
+from app.liquidity_auto.binance_futures_client import (
+    BinanceFuturesClient,
+    BinanceFuturesError,
+    dec_floor_qty,
+    dec_round_price,
+)
+from app.liquidity_auto.sieve_engine import SignalCandidate, is_tokenized_stock
+
+logger = logging.getLogger(__name__)
+
+#: حد أمان رفع الهامش عند auto-bump إلى MIN_NOTIONAL (الباب 3.1 خطوة 6)
+MAX_MARGIN_BUMP_USD = 3.0
+
+#: إلزامية استبعاد الأسهم المرمّزة عند التنفيذ الفعلي (الباب 2.1)
+def force_execution_exclusions(symbol: str) -> Optional[str]:
+    """فلاتر التنفيذ الإلزامية — تعيد سبب الرفض العربي أو None."""
+    if is_tokenized_stock(symbol):
+        return "سهم مرمّز — غير مدرج في بايننس فيوتشر (استبعاد إلزامي)"
+    return None
+
+
+class ExecutionResult(dict):
+    """نتيجة تنفيذ واحدة — dict مرن {status, trade_id, reason_ar, ...}."""
+
+
+def _client_for(account: storage.LiqAutoAccount) -> BinanceFuturesClient:
+    from app.liquidity_auto.crypto import decrypt_pair
+
+    api_key, api_secret = decrypt_pair(account.api_key_enc, account.api_secret_enc)
+    if not api_key or not api_secret:
+        raise RuntimeError("مفاتيح الحساب غير قابلة لفك التشفير — أعد حفظ المفاتيح")
+    return BinanceFuturesClient(
+        api_key, api_secret, "testnet" if account.is_testnet else "live"
+    )
+
+
+async def record_skipped(
+    session,
+    candidate: SignalCandidate,
+    account_id: Optional[int],
+    status: str,
+    reason_ar: str,
+    raw_error: Optional[str] = None,
+) -> storage.LiqAutoTrade:
+    """تسجيل صفقة مرفوضة (شفافية كاملة — لا حذف أبداً)."""
+    trade = storage.LiqAutoTrade(
+        account_id=account_id,
+        source=candidate.source,
+        dedup_key=candidate.dedup_key,
+        symbol=candidate.symbol,
+        side=candidate.side,
+        timeframe=candidate.timeframe,
+        signal_label=candidate.signal_label,
+        is_golden_explosion=candidate.is_golden_explosion,
+        signal_price=candidate.signal_price,
+        status=status,
+        tp_pct=candidate.tp_pct,
+        sl_pct=candidate.sl_pct,
+        reason_ar=reason_ar[:400] if reason_ar else None,
+        raw_exchange_error=str(raw_error)[:800] if raw_error else None,
+        signal_time_ms=candidate.signal_time_ms,
+    )
+    session.add(trade)
+    await session.commit()
+    return trade
+
+
+# ===========================================================================
+# ✅ بوابة التنفيذ الكاملة — الخطوات الثماني بالترتيب الحرفي (الباب 3.1)
+# ===========================================================================
+async def execute_signal(
+    candidate: SignalCandidate,
+    session,
+    client: BinanceFuturesClient,
+    account: storage.LiqAutoAccount,
+    cfg: storage.LiqAutoConfig,
+) -> ExecutionResult:
+    """تنفيذ إشارة مؤهّلة عبر الخطوات الثماني — يعيد ExecutionResult.
+
+    لا يرفع أبداً (كل فشل يُسجل صفقة بحالة مناسبة) — Zero Survivorship:
+    كل إشارة صدرت تترك أثراً دائماً في liq_auto_trades.
+    """
+    symbol = candidate.symbol
+    side = candidate.side
+    account_id = int(account.id)
+
+    # --- خطوة 1: مفعّلية الحساب والمصدر (يفحصها المستدعي قبل النداء) ---
+    # (المستدعي: worker._execute_candidate تحقق account.enabled + auto_execute)
+
+    # --- خطوة 2: الرمز في Binance Futures (exchangeInfo) ---
+    try:
+        await client.load_exchange_info()
+    except Exception as exc:  # noqa: BLE001
+        trade = await record_skipped(session, candidate, account_id, "error",
+                                     f"تعذّر جلب exchangeInfo: {exc}"[:400], str(exc))
+        return ExecutionResult(status="error", trade_id=trade.id, reason_ar=trade.reason_ar)
+
+    forced_reject = force_execution_exclusions(symbol)
+    if forced_reject:
+        trade = await record_skipped(session, candidate, account_id, "skipped_not_futures",
+                                     forced_reject)
+        return ExecutionResult(status="skipped_not_futures", trade_id=trade.id,
+                               reason_ar=forced_reject)
+    if not client.is_futures_symbol(symbol):
+        trade = await record_skipped(
+            session, candidate, account_id, "skipped_not_futures",
+            "الرمز غير مدرج في بايننس فيوتشر",
+        )
+        return ExecutionResult(status="skipped_not_futures", trade_id=trade.id,
+                               reason_ar="الرمز غير مدرج في بايننس فيوتشر")
+
+    # --- خطوة 3: منع التكرار + الحد الأقصى للمراكز + الرصيد ---
+    existing = await storage.find_trade_by_dedup(session, candidate.dedup_key)
+    if existing is not None:
+        return ExecutionResult(status="skipped_duplicate", trade_id=existing.id,
+                               reason_ar="إشارة منفذة/معالجة سابقاً (dedup_key)")
+
+    open_same = (
+        await session.execute(
+            select(storage.LiqAutoTrade).where(
+                storage.LiqAutoTrade.symbol == symbol,
+                storage.LiqAutoTrade.side == side,
+                storage.LiqAutoTrade.status == "open",
+            )
+        )
+    ).scalars().first()
+    if open_same is not None:
+        trade = await record_skipped(
+            session, candidate, account_id, "skipped_duplicate",
+            f"يوجد مركز {('SHORT' if side == 'LONG' else 'LONG')} مفتوح على {symbol} "
+            f"بنفس الاتجاه — منع التكرار",
+        )
+        return ExecutionResult(status="skipped_duplicate", trade_id=trade.id,
+                               reason_ar=trade.reason_ar)
+
+    open_count = await storage.count_open_trades(session)
+    max_positions = int(account.max_open_positions or 15)
+    if open_count >= max_positions:
+        trade = await record_skipped(
+            session, candidate, account_id, "skipped_max_positions",
+            f"بلغت الحد الأقصى للمراكز المفتوحة ({open_count}/{max_positions})",
+        )
+        return ExecutionResult(status="skipped_max_positions", trade_id=trade.id,
+                               reason_ar=trade.reason_ar)
+
+    margin_usd = float(account.margin_usd_per_trade or 1.0)
+    balances = {"available_usdt": None}
+    try:
+        balances = await client.get_balance()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("liquidity_auto: جلب الرصيد فشل (%s) — متابعة بحذر", exc)
+    available = balances.get("available_usdt")
+    if available is not None and available < margin_usd * 1.2:
+        trade = await record_skipped(
+            session, candidate, account_id, "skipped_insufficient_balance",
+            f"الرصيد المتاح {available:.2f}$ أقل من الهامش المطلوب ×1.2 "
+            f"({margin_usd * 1.2:.2f}$)",
+        )
+        return ExecutionResult(status="skipped_insufficient_balance", trade_id=trade.id,
+                               reason_ar=trade.reason_ar)
+
+    # --- خطوة 4: حارس الانزلاق الصارم ±2% (في أي اتجاه) ---
+    live_price: Optional[float] = None
+    try:
+        live_price = await client.get_ticker_price(symbol)
+    except Exception:
+        try:
+            live_price = await client.get_mark_price(symbol)
+        except Exception as exc:  # noqa: BLE001
+            trade = await record_skipped(session, candidate, account_id, "error",
+                                         f"تعذّر جلب السعر الحي: {exc}"[:400], str(exc))
+            return ExecutionResult(status="error", trade_id=trade.id, reason_ar=trade.reason_ar)
+
+    slippage_pct = abs(live_price - candidate.signal_price) / candidate.signal_price * 100.0
+    max_slip = float(account.max_slippage_pct or 2.0)
+    if slippage_pct > max_slip:
+        reason = (
+            f"ابتعد السعر بنسبة {slippage_pct:.2f}% (يتجاوز حد ±{max_slip:.1f}%) "
+            f"عن سعر الإشارة"
+        )
+        trade = await record_skipped(session, candidate, account_id, "skipped_slippage",
+                                     reason)
+        return ExecutionResult(status="skipped_slippage", trade_id=trade.id,
+                               reason_ar=reason, slippage_pct=round(slippage_pct, 4),
+                               live_price=live_price)
+
+    # عنصر الصفقة الأساسي (يُنشأ الآن ويُحدَّث عبر الخطوات)
+    trade = storage.LiqAutoTrade(
+        account_id=account_id,
+        source=candidate.source,
+        dedup_key=candidate.dedup_key,
+        symbol=symbol,
+        side=side,
+        timeframe=candidate.timeframe,
+        signal_label=candidate.signal_label,
+        is_golden_explosion=candidate.is_golden_explosion,
+        signal_price=candidate.signal_price,
+        live_price_at_check=live_price,
+        slippage_pct=round(slippage_pct, 4),
+        margin_type="CROSSED",
+        tp_pct=candidate.tp_pct,
+        sl_pct=candidate.sl_pct,
+        status="open",
+        signal_time_ms=candidate.signal_time_ms,
+    )
+    session.add(trade)
+    await session.commit()  # حجز dedup_key فوراً (سباق مستحيل)
+
+    try:
+        await _execute_steps_5_to_8(session, trade, candidate, client, account, live_price)
+    except Exception as exc:  # noqa: BLE001
+        trade.status = "error"
+        trade.reason_ar = f"فشل تنفيذ غير متوقع: {exc}"[:400]
+        trade.raw_exchange_error = str(exc)[:800]
+        await session.commit()
+        logger.exception("liquidity_auto: فشل تنفيذ %s %s", side, symbol)
+        return ExecutionResult(status="error", trade_id=trade.id, reason_ar=trade.reason_ar)
+
+    return ExecutionResult(status=trade.status, trade_id=trade.id,
+                           fill_price=trade.fill_price, reason_ar=trade.reason_ar)
+
+
+# ---------------------------------------------------------------------------
+# الخطوات 5→8 (داخل معاملة واحدة منطقياً — الصفقة محجوزة بالفعل)
+# ---------------------------------------------------------------------------
+async def _execute_steps_5_to_8(
+    session,
+    trade: storage.LiqAutoTrade,
+    candidate: SignalCandidate,
+    client: BinanceFuturesClient,
+    account: storage.LiqAutoAccount,
+    live_price: float,
+) -> None:
+    symbol = trade.symbol
+    side = trade.side
+    margin_usd = float(account.margin_usd_per_trade or 1.0)
+
+    info = client.symbol_info(symbol) or {}
+    tick_size = str(info.get("tick_size", "0.01"))
+    step_size = str(info.get("step_size", "0.001"))
+    min_notional = float(info.get("min_notional", "5.0") or 5.0)
+
+    # --- خطوة 5: الهامش المتبادل CROSSED + أقصى رافعة متاحة MAX ---
+    await client.set_crossed_margin(symbol)
+    if (account.leverage_mode or "MAX").upper() == "CUSTOM" and account.custom_leverage:
+        leverage = await client.set_leverage(symbol, int(account.custom_leverage))
+    else:
+        max_lev = await client.get_max_leverage(symbol)
+        leverage = await client.set_leverage(symbol, max_lev)
+
+    # --- خطوة 6: الكمية من هامش $1 × الرافعة + فحص MIN_NOTIONAL/stepSize ---
+    target_notional = margin_usd * leverage
+    # سقف notional اختياري (0 = بلا سقف — أقصى رافعة كاملة)
+    notional_cap = float(account.max_notional_per_trade_usd or 0.0)
+    if notional_cap > 0 and target_notional > notional_cap:
+        target_notional = notional_cap
+
+    effective_notional = target_notional
+    if target_notional < min_notional:
+        if bool(account.auto_bump_min_notional):
+            bumped = min_notional * 1.05
+            bumped_margin = bumped / leverage if leverage > 0 else bumped
+            if bumped_margin <= margin_usd + MAX_MARGIN_BUMP_USD:
+                effective_notional = bumped
+            else:
+                trade.status = "skipped_min_notional"
+                trade.reason_ar = (
+                    f"القيمة الاسمية المطلوبة ({target_notional:.2f}$) تحت الحد الأدنى "
+                    f"({min_notional:.2f}$) ورفعها يتجاوز حد أمان الهامش "
+                    f"(+{MAX_MARGIN_BUMP_USD:.1f}$)"
+                )
+                await session.commit()
+                return
+        else:
+            trade.status = "skipped_min_notional"
+            trade.reason_ar = (
+                f"القيمة الاسمية المطلوبة ({target_notional:.2f}$) تحت الحد الأدنى "
+                f"للعقد ({min_notional:.2f}$)"
+            )
+            await session.commit()
+            return
+
+    qty = dec_floor_qty(effective_notional / live_price, step_size)
+    if float(qty) <= 0:
+        trade.status = "skipped_min_notional"
+        trade.reason_ar = "الكمية بعد التقريب لأسفل stepSize أصبحت صفراً"
+        await session.commit()
+        return
+
+    # ✅ حارس ما بعد التقريب (POST-ROUND-V1): التقريب لأسفل إلى stepSize قد
+    # يُسقط القيمة الاسمية الفعلية تحت MIN_NOTIONAL (مثال حي: BTCUSDT بهامش
+    # $1 × رافعة عالية ⇐ 0.002 × 47700 = 95.4$ < حد 100$ ⇐ رفض -4164).
+    # المعالجة: رفع الكمية لأصغر مضاعف step يجتاز الحد — ضمن سقف أمان
+    # الهامش (+$3 — نفس عقد auto_bump للباب 3.1 خطوة 6).
+    if min_notional > 0 and float(step_size or 0) > 0:
+        actual_notional = float(qty) * live_price
+        if actual_notional < min_notional:
+            step_f = float(step_size)
+            steps_needed = math.ceil((min_notional / live_price) / step_f)
+            bumped_qty = dec_floor_qty(steps_needed * step_f, step_size)
+            bumped_notional = float(bumped_qty) * live_price
+            bumped_margin = bumped_notional / leverage if leverage > 0 else bumped_notional
+            if bumped_margin <= margin_usd + MAX_MARGIN_BUMP_USD:
+                logger.info(
+                    "liquidity_auto: رفع الكمية لاجتياز MIN_NOTIONAL بعد التقريب — "
+                    "%s: %s (قيمة اسمية %.2f$ ≥ %.2f$)",
+                    symbol, qty, bumped_notional, min_notional,
+                )
+                qty = bumped_qty
+            else:
+                trade.status = "skipped_min_notional"
+                trade.reason_ar = (
+                    f"القيمة الاسمية بعد تقريب stepSize ({actual_notional:.2f}$) تحت الحد "
+                    f"الأدنى ({min_notional:.2f}$) ورفعها يتجاوز حد أمان الهامش "
+                    f"(+{MAX_MARGIN_BUMP_USD:.1f}$)"
+                )
+                await session.commit()
+                return
+
+    # --- خطوة 7: أمر الدخول MARKET (fill_price من avgPrice الحقيقي) ---
+    hedge = await client.is_hedge_mode()
+    entry_side = "BUY" if side == "LONG" else "SELL"
+    hedge_position_side = side if hedge else None
+
+    res = await client.market_entry(symbol, entry_side, qty, hedge_position_side)
+    fill_price = float(res.get("avgPrice") or 0.0) or live_price
+    executed_qty = float(res.get("executedQty") or 0.0) or float(qty)
+    entry_order_id = int(res.get("orderId") or 0)
+
+    trade.fill_price = fill_price
+    trade.quantity = executed_qty
+    trade.margin_usd = round(executed_qty * fill_price / leverage, 6) if leverage else None
+    trade.notional_usd = round(executed_qty * fill_price, 6)
+    trade.leverage_used = leverage
+    trade.entry_order_id = entry_order_id
+    trade.entry_time_ms = storage.now_ms()
+    await session.commit()
+
+    # --- خطوة 8: أمري TP/SL على حركة السعر نفسها (بغض النظر عن الرافعة) ---
+    close_side = "SELL" if side == "LONG" else "BUY"
+    if side == "LONG":
+        tp_price = dec_round_price(fill_price * (1 + trade.tp_pct / 100.0), tick_size)
+        sl_price = dec_round_price(fill_price * (1 - trade.sl_pct / 100.0), tick_size)
+    else:
+        tp_price = dec_round_price(fill_price * (1 - trade.tp_pct / 100.0), tick_size)
+        sl_price = dec_round_price(fill_price * (1 + trade.sl_pct / 100.0), tick_size)
+
+    trade.tp_price = float(tp_price)
+    trade.sl_price = float(sl_price)
+
+    # TP أولاً (جني الربح أولوية) — ✅ ALGO-V1: algoId يُخزّن في tp_order_id
+    try:
+        tp_res = await client.place_close_position_order(
+            symbol, close_side, "TAKE_PROFIT_MARKET", tp_price, hedge_position_side,
+        )
+        trade.tp_order_id = (
+            client.extract_close_order_id(tp_res)
+            or int(tp_res.get("orderId") or 0)
+        )
+    except BinanceFuturesError as exc:
+        if exc.is_immediate_trigger:
+            # السعر قفز فوق الهدف لحظياً — إغلاق فوري لجني الربح (الباب 9 §4)
+            logger.warning(
+                "liquidity_auto: TP فور-التفعيل لـ %s — إغلاق فوري لجني الربح", symbol,
+            )
+            await _emergency_market_close(session, trade, client, hedge,
+                                          reason="tp_immediate_trigger")
+            return
+        raise
+
+    # ثم SL (لا مركز مفتوح بلا وقف خسارة أبداً) — ✅ ALGO-V1: algoId في sl_order_id
+    try:
+        sl_res = await client.place_close_position_order(
+            symbol, close_side, "STOP_MARKET", sl_price, hedge_position_side,
+        )
+        trade.sl_order_id = (
+            client.extract_close_order_id(sl_res)
+            or int(sl_res.get("orderId") or 0)
+        )
+    except BinanceFuturesError as exc:
+        # إلغاء TP اليتيم أولاً — ✅ ALGO-V1: الإلغاء الذكي ثنائي الجيل
+        if trade.tp_order_id:
+            try:
+                await client.cancel_close_order(symbol, int(trade.tp_order_id))
+            except Exception:  # noqa: BLE001
+                pass
+            trade.tp_order_id = None
+        if exc.is_immediate_trigger:
+            # السعر تجاوز الوقف لحظياً — إغلاق فوري MARKET عكسي (الباب 3.1)
+            logger.warning(
+                "liquidity_auto: SL فور-التفعيل لـ %s — إغلاق طوارئ فوري", symbol,
+            )
+            await _emergency_market_close(session, trade, client, hedge,
+                                          reason="sl_immediate_trigger")
+            return
+        # أي فشل آخر في SL: إغلاق طوارئ أيضاً — لا مركز بلا وقف أبداً
+        await _emergency_market_close(session, trade, client, hedge,
+                                      reason="sl_place_failed",
+                                      raw_error=str(exc))
+        return
+
+    await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# الطوارئ: إغلاق MARKET عكسي فوري (reduceOnly) — المركز لا يبقى بلا وقف
+# ---------------------------------------------------------------------------
+async def _emergency_market_close(
+    session,
+    trade: storage.LiqAutoTrade,
+    client: BinanceFuturesClient,
+    hedge: bool,
+    reason: str,
+    raw_error: Optional[str] = None,
+) -> None:
+    symbol = trade.symbol
+    close_side = "SELL" if trade.side == "LONG" else "BUY"
+    hedge_position_side = trade.side if hedge else None
+    qty = dec_floor_qty(trade.quantity or 0.0,
+                        (client.symbol_info(symbol) or {}).get("step_size", "0.001"))
+    try:
+        if float(qty) > 0:
+            await client.market_close(symbol, close_side, qty, hedge_position_side)
+        trade.status = "closed_manual"
+        trade.exit_time_ms = storage.now_ms()
+        trade.reason_ar = f"إغلاق طوارئ ({reason}) — أمر السوق العكسي نفّذ المركز كاملاً"
+        if raw_error:
+            trade.raw_exchange_error = raw_error[:800]
+        await session.commit()
+    except Exception as exc:  # noqa: BLE001
+        trade.status = "error"
+        trade.reason_ar = f"فشل إغلاق الطوارئ ({reason}): {exc}"[:400]
+        trade.raw_exchange_error = str(exc)[:800]
+        await session.commit()
+        logger.exception("liquidity_auto: فشل إغلاق الطوارئ لـ %s", symbol)
+
+
+# ===========================================================================
+# الإغلاق اليدوي (زر «إغلاق الآن») + طوارئ «إغلاق الكل»
+# ===========================================================================
+async def close_trade_manual(
+    session,
+    trade: storage.LiqAutoTrade,
+    client: BinanceFuturesClient,
+) -> ExecutionResult:
+    """إغلاق فوري لصفقة مفتوحة بسعر السوق وإلغاء أوامر TP/SL المرتبطة."""
+    if trade.status != "open":
+        return ExecutionResult(status=trade.status, trade_id=trade.id,
+                               reason_ar="الصفقة ليست مفتوحة")
+    symbol = trade.symbol
+    # 1) إلغاء أمري TP/SL المرتبطين — ✅ ALGO-V1: الإلغاء الذكي
+    #    (DELETE /fapi/v1/algoOrder في جيل Testnet الجديد)
+    for oid_field in ("tp_order_id", "sl_order_id"):
+        oid = getattr(trade, oid_field, None)
+        if oid:
+            try:
+                await client.cancel_close_order(symbol, int(oid))
+            except Exception:  # noqa: BLE001 — أمر ملغى مسبقاً/منفذ
+                pass
+            setattr(trade, oid_field, None)
+
+    # 2) إغلاق المركز بسعر السوق (reduceOnly)
+    try:
+        hedge = await client.is_hedge_mode()
+        close_side = "SELL" if trade.side == "LONG" else "BUY"
+        qty = dec_floor_qty(trade.quantity or 0.0,
+                            (client.symbol_info(symbol) or {}).get("step_size", "0.001"))
+        if float(qty) > 0:
+            res = await client.market_close(
+                symbol, close_side, qty, trade.side if hedge else None,
+            )
+            trade.exit_price = float(res.get("avgPrice") or 0.0) or None
+        trade.status = "closed_manual"
+        trade.exit_time_ms = storage.now_ms()
+        trade.reason_ar = "إغلاق يدوي من الواجهة (زر إغلاق الآن)"
+        await session.commit()
+        return ExecutionResult(status="closed_manual", trade_id=trade.id)
+    except Exception as exc:  # noqa: BLE001
+        trade.raw_exchange_error = str(exc)[:800]
+        await session.commit()
+        return ExecutionResult(status="error", trade_id=trade.id,
+                               reason_ar=f"فشل الإغلاق اليدوي: {exc}"[:400])
+
+
+async def close_all_positions(
+    session,
+    client: BinanceFuturesClient,
+    account: storage.LiqAutoAccount,
+) -> Dict[str, Any]:
+    """زر الطوارئ: إغلاق كل المراكز المفتوحة فوراً وإلغاء جميع الأوامر المعلقة."""
+    closed: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+
+    trades = (
+        await session.execute(
+            select(storage.LiqAutoTrade).where(storage.LiqAutoTrade.status == "open")
+        )
+    ).scalars().all()
+
+    symbols = sorted({t.symbol for t in trades})
+    # 1) إلغاء جميع الأوامر المعلقة لكل رمز له مركز مفتوح
+    #    ✅ ALGO-V1: أوامر TP/SL الشرطية تُلغى لكل صفقة بمعرّفها عبر
+    #    الإلغاء الذكي (algoId) — وcancel_all_orders يبقى دفاعاً إضافياً
+    #    للأوامر القديمة غير الشرطية على الرمز.
+    for t in trades:
+        for oid_field in ("tp_order_id", "sl_order_id"):
+            oid = getattr(t, oid_field, None)
+            if oid:
+                try:
+                    await client.cancel_close_order(t.symbol, int(oid))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append({"trade_id": t.id, "symbol": t.symbol,
+                                   "stage": "cancel_algo", "error": str(exc)})
+                setattr(t, oid_field, None)
+    for sym in symbols:
+        try:
+            await client.cancel_all_orders(sym)
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"symbol": sym, "stage": "cancel_orders", "error": str(exc)})
+
+    # 2) إغلاق كل مركز بسعر السوق
+    for t in trades:
+        try:
+            hedge = await client.is_hedge_mode()
+            close_side = "SELL" if t.side == "LONG" else "BUY"
+            qty = dec_floor_qty(t.quantity or 0.0,
+                                (client.symbol_info(t.symbol) or {}).get("step_size", "0.001"))
+            if float(qty) > 0:
+                await client.market_close(t.symbol, close_side, qty,
+                                          t.side if hedge else None)
+            t.status = "closed_manual"
+            t.exit_time_ms = storage.now_ms()
+            t.reason_ar = "إغلاق طوارئ جماعي (زر إغلاق الكل)"
+            closed.append({"trade_id": t.id, "symbol": t.symbol, "side": t.side,
+                           "status": "closed_manual"})
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"trade_id": t.id, "symbol": t.symbol, "stage": "close",
+                           "error": str(exc)})
+    await session.commit()
+    return {"closed": closed, "errors": errors, "closed_count": len(closed)}
+
+
+__all__ = [
+    "execute_signal",
+    "close_trade_manual",
+    "close_all_positions",
+    "record_skipped",
+    "force_execution_exclusions",
+    "MAX_MARGIN_BUMP_USD",
+]

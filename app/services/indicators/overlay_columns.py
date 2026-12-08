@@ -516,7 +516,14 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         "ind_lmr_macd_lower_signal", "ind_lmr_macd_lower_hist",
         "ind_lmr_rsi_value", "ind_lmr_rsi_ma",
         "ind_lmr_rsi_bb_upper", "ind_lmr_rsi_bb_lower",
-        "ind_lmr_rsi_above", "ind_lmr_rsi_cross_up",
+        "ind_lmr_rsi_above", "ind_lmr_rsi_ma_ok", "ind_lmr_rsi_cross_up",
+        # ✅ LMR-RSI-CROSS1 — تقاطع RSI الحي (مثلاً 1H 14/14/2 فوق 1D 10/14/12)
+        "ind_lmr_rsi_cross_ok", "ind_lmr_rsi_cross_shade_on", "ind_lmr_rsi_cross_spread",
+        "ind_lmr_rsi_cross_up_event", "ind_lmr_rsi_cross_down_event",
+        "ind_lmr_rsi_fast_value", "ind_lmr_rsi_fast_ma",
+        "ind_lmr_rsi_fast_bb_upper", "ind_lmr_rsi_fast_bb_lower",
+        "ind_lmr_rsi_slow_value", "ind_lmr_rsi_slow_ma",
+        "ind_lmr_rsi_slow_bb_upper", "ind_lmr_rsi_slow_bb_lower",
     ],
 }
 
@@ -898,6 +905,9 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         esm = p.get("ema_stack_mode")
         if esm is not None:
             out["ema_stack_mode"] = esm
+        eso = p.get("ema_stack_order")
+        if eso is not None:
+            out["ema_stack_order"] = eso
         esb = _num(("ema_stack_base",), int)
         if esb is not None:
             out["ema_stack_base"] = max(1, esb)
@@ -1026,6 +1036,9 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         esm = p.get("ema_stack_mode")
         if esm is not None:
             out["ema_stack_mode"] = esm
+        eso = p.get("ema_stack_order")
+        if eso is not None:
+            out["ema_stack_order"] = eso
         esb = _num(("ema_stack_base",), int)
         if esb is not None:
             out["ema_stack_base"] = max(1, esb)
@@ -1243,8 +1256,16 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
             "macd_upper_signal",
             "macd_lower_timeframe", "macd_lower_fast", "macd_lower_slow",
             "macd_lower_signal",
+            "macd_require_positive", "macd_require_above_signal",
+            "rsi_require_above_ma",
             "rsi_timeframe", "rsi_period", "rsi_ma_length",
             "rsi_bb_std", "rsi_level",
+            "rsi_cross_enabled",
+            "rsi_cross_fast_timeframe", "rsi_cross_fast_period",
+            "rsi_cross_fast_ma_length", "rsi_cross_fast_bb_std",
+            "rsi_cross_slow_timeframe", "rsi_cross_slow_period",
+            "rsi_cross_slow_ma_length", "rsi_cross_slow_bb_std",
+            "rsi_cross_shade_color",
             "warmup_days", "source", "warmup_neutral",
         )
         for k in _lmr_keys:
@@ -1918,5 +1939,13 @@ def columns_for_configs(
                     "warmup_policy": _lmr_meta.get("warmup_policy"),
                     "conditions": _lmr_meta.get("conditions") or {},
                 }
+                if _lmr_meta.get("rsi_cross_enabled"):
+                    sections["lmr_gates"].update({
+                        "rsi_cross_enabled": True,
+                        "rsi_cross_shaded_zones": _lmr_meta.get("rsi_cross_shaded_zones") or [],
+                        "rsi_cross_up_events": _lmr_meta.get("rsi_cross_up_events") or [],
+                        "rsi_cross_down_events": _lmr_meta.get("rsi_cross_down_events") or [],
+                        "rsi_cross_lines": _lmr_meta.get("rsi_cross_lines") or [],
+                    })
         return cols, sections
     return cols

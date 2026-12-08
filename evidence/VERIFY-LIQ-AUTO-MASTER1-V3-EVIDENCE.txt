@@ -1,0 +1,151 @@
+# ✅ VERIFY-LIQ-AUTO-MASTER1-V3 — الأدلة الكاملة (ALGO-V1 + BOOT-STATUS + LOCK-WATCH + DEADLOCK-FIX)
+
+التاريخ: 2026-12-08 (UTC) · الشجرة: آخر إصدار من المستخدم (backend_PRO170.zip — Drive ID 1MTiNRQQSSr7ipohS_D3CKIKXlLBMgK2F) + وحدة LIQ-AUTO-MASTER1
+الحساب الحي: Binance USD-M Futures Testnet · account_id 1 · api_key_masked onEe••••myqR (نفس حساب السيرفر)
+
+════════════════════════════════════════════════════════════════════
+1) الحقيقة الميدانية لـ Algo Order API (استطلاع موقعي موقّع قبل أي كود)
+════════════════════════════════════════════════════════════════════
+GET /fapi/v2/balance → 200 · USDT balance=4999.975 · available=4998.97 ✓
+GET /fapi/v1/positionSide/dual → {"dualSidePosition": false} (One-Way) ✓
+GET /fapi/v2/positionRisk → مركز SAGAUSDT 4000 @ 0.0125 (متروك من اختبار المستخدم السابق — لم يُمس)
+
+LEGACY POST /fapi/v1/order type=STOP_MARKET closePosition=true → 400
+  {"code":-4120,"msg":"Order type not supported for this endpoint. Please use the Algo Order API endpoints instead."}
+LEGACY POST /fapi/v1/order type=TAKE_PROFIT_MARKET closePosition=true → 400 نفس الرمز -4120
+  ✅ إعادة إنتاج حرفي لخطأ المستخدم — المسار القديم مرفوض فعلاً
+
+POST /fapi/v1/algoOrder (closePosition بلا مركز) → 400
+  {"code":-4509,"msg":"Time in Force (TIF) GTE can only be used with open positions. Please ensure that positions are available."}
+  ✅ النقطة موجودة وتقبل المعاملات — closePosition الشرطي يتطلب مركزاً مفتوحاً
+  (وهو ترتيب المنفّذ حرفياً: الدخول MARKET أولاً ثم TP/SL)
+
+GET /fapi/v1/openAlgoOrders → 200 [] (تعمل) ✓
+GET /fapi/v1/historicalAlgoOrders|algoOrder/history|algoOrders → 404 (-5000) — لا توجد نقاط تاريخية
+
+════════════════════════════════════════════════════════════════════
+2) بطارية القبول — 143/143 (منها LIVE حقيقي)
+════════════════════════════════════════════════════════════════════
+$ LIQ_AUTO_TESTNET_KEY=••• LIQ_AUTO_TESTNET_SECRET=••• \
+  python -m app.liquidity_auto.verify_liquidity_auto
+
+النتيجة: ✅ 143 نجح · ❌ 0 فشل
+أبرز الأقسام الجديدة (T13):
+  ✅ الجيل الجديد: POST /fapi/v1/algoOrder (لا /fapi/v1/order إطلاقاً)
+  ✅ معاملات Algo الحرفية: algoType=CONDITIONAL + triggerPrice + closePosition
+  ✅ extract_close_order_id يستخرج algoId من رد الجيل الجديد
+  ✅ close_order_state: عضو openAlgoOrders ⇐ open / غائب ⇐ gone
+  ✅ الجيل الأقدم: تراجع تلقائي للمسار القديم POST /fapi/v1/order (stopPrice)
+  ✅ بعد اكتشاف الجيل القديم: صفر محاولات Algo في النداءات التالية
+  ✅ -4509 (يتطلب مركزاً) يُرفع كما هو — لا تراجع خاطئ
+  ✅ التسوية أ-و: hit_tp/hit_sl/closed_manual/حسم-إشارة-الربح/liquidated + إلغاء الناجي
+  ✅ BOOT-STATUS: عملية غير مالك + نبض طازج ⇐ worker_running=True
+  ✅ BOOT-STATUS: الرصيد من أعمدة الحساب (المطابقة كل ~6ث)
+  ✅ BOOT-STATUS: نبض متقادم ⇐ worker_running=False (لا كذب)
+  ✅ BTCUSDT: التنفيذ نجح بعد رفع الكمية (لا رفض -4164) — POST-ROUND-V1
+  ✅ تحرر القفل ⇐ إقلاع تلقائي للمحرك خلال ثوانٍ — LOCK-WATCH-V1
+  ✅ _bump_today المتزامن + قراءة الحالة: صفر جمود — DEADLOCK-FIX-V1
+[LIVE] ✅ اتصال Testnet حقيقي ناجح — wallet=4999.79718953 · symbols=604
+
+(الملف الكامل: evidence_battery.txt)
+
+════════════════════════════════════════════════════════════════════
+3) الإقلاع الحي — worker_running: true + الرصيد الحي (شكوى المستخدم رقم 2)
+════════════════════════════════════════════════════════════════════
+سجل الإقلاع (boot4):
+INFO:app.liquidity_auto.router:liquidity_auto: دورة الحياة مرفقة (المحرك يعمل 24/7 مع التطبيق)
+INFO:app.liquidity_auto.worker:liquidity_auto: محرك التنفيذ الآلي 24/7 أقلع (خيط مشرف)
+INFO:app.liquidity_auto.reconciler:liquidity_auto: استشفاء الإقلاع — مفتوحة 0 · مُحدّثة 0 · مُغلقة 0 · أخطاء 0
+
+GET /api/v1/liquidity-auto/status (بعد تفعيل كل الخيارات):
+engine.worker_running: true
+engine.enabled: true
+engine.worker_pid: 19125 · engine.beat_age_seconds: 20.0
+balance: {"wallet_usdt": 4999.975, "available_usdt": 4999.3145896, "at_ms": ...}
+loops.reconcile: {"last_run_ms": ..., "last_closed": 0, "last_error": null}
+loops.retest:   {"last_symbols": 37, "last_snapshots": 37, "last_new_rebreaks": 0, "last_error": null}
+loops.sieve:    {"last_run_ms": ..., "last_events": 0, "last_error": null}
+
+✅ الحلقات الثلاث تعمل 24/7 بلا أخطاء — و/positions/live يعيد الرصيد الحي مباشرة.
+
+════════════════════════════════════════════════════════════════════
+4) الاختبار الحي الإلزامي E2E — تنفيذ فعلي عبر executor.py نفسه
+════════════════════════════════════════════════════════════════════
+الحساب #1 · Binance Futures Demo — Testnet · testnet=True
+BTCUSDT السعر الحي: 47638.3
+
+EXECUTE_RESULT: {"status": "open", "trade_id": 2, "fill_price": 47638.3}
+
+GET /fapi/v1/openAlgoOrders (فور التنفيذ — كلا الأمرين عبر Algo API بلا -4120):
+  TAKE_PROFIT_MARKET · algoId 1000000320529014 · triggerPrice 54784.0 (+15% حرفياً)
+    algoType CONDITIONAL · closePosition true · workingType MARK_PRICE · priceProtect true · algoStatus NEW
+  STOP_MARKET · algoId 1000000320529015 · triggerPrice 44303.6 (−7% حرفياً)
+    algoType CONDITIONAL · closePosition true · workingType MARK_PRICE · priceProtect true · algoStatus NEW
+
+GET /api/v1/liquidity-auto/trades:
+  id=2 · BTCUSDT · LONG · status=open · fill_price=47638.3 · quantity=0.0026
+  leverage_used=125 · margin_type=CROSSED · tp_price=54784.0 · sl_price=44303.6
+  tp_order_id=1000000320529014 (algoId) · sl_order_id=1000000320529015 (algoId)
+  entry_order_id=28717931448
+
+GET /api/v1/liquidity-auto/positions/live:
+  balance.wallet_usdt=4999.92543457
+  trade_id=2 · BTCUSDT · LONG · quantity=0.0026 · exchange_position_amt=0.0026 (مؤكد على البورصة)
+  leverage_used=125 · margin_type=CROSSED · fill_price=47638.3 · live_mark_price=47630.91
+  unrealized_pnl_usd=-0.073225 · tp_price=54784.0 · sl_price=44303.6
+
+  (صفقة #1 سجلت شفافية كاملة: CTKUSDT skipped_not_futures — انفجار ذهبي 💎 حي
+   ظهر أثناء المسح ورُفض لأنه غير مدرج في بايننس فيوتشر)
+
+════════════════════════════════════════════════════════════════════
+5) دورة الإغلاق الكاملة (زر إغلاق الآن — مسار إلغاء Algo + التسوية)
+════════════════════════════════════════════════════════════════════
+POST /api/v1/liquidity-auto/trades/2/close →
+  {"ok": true, "data": {"result": {"status": "closed_manual", "trade_id": 2}}}
+
+بعد دورة المطابقة (~6ث):
+  id=2 · status=closed_manual · reason_ar="إغلاق يدوي من الواجهة (زر إغلاق الآن)"
+  exit_time_iso=2026-12-08T14:14:48Z · tp_order_id=null · sl_order_id=null (أُلطيا)
+  pnl_pct_on_price=-0.0149 · roe_pct_on_margin=-1.8606
+
+GET /fapi/v1/openAlgoOrders (BTCUSDT) → [] ✅ نظيفة تماماً — كلا أمري Algo أُلغيت
+  (الأمران المتبقيان على الحساب SAGAUSDT أُنشئا 13:41 — قبل جولتي — من سيرفر
+   المستخدم ولم يُمسا)
+
+════════════════════════════════════════════════════════════════════
+6) ثلاثة أخطاء إنتاجية حقيقية اكتُشفت حياً وأُصلحت (إثبات py-spy)
+════════════════════════════════════════════════════════════════════
+أ) DEADLOCK-FIX-V1 (جمود عدادات اليوم — اكتُشف بـ py-spy أثناء E2E):
+   خيط العامل توقف في:
+     LiquidityAutoWorker._today (worker.py:332)
+     LiquidityAutoWorker._bump_today (worker.py:342)   ← يمسك _status_lock ثم
+   _today() يمسك نفس threading.Lock (غير قابل لإعادة الدخول) = جمود ذاتي
+   يجمّد حلقة العامل كاملة لحظة تقييم أول حدث حي (انفجار CTKUSDT الذهبي!).
+   والخيط الرئيسي علق في router.py:153 ينتظر القفل نفسه → كل HTTP معلق.
+   الإصلاح: إزالة التداخل في _bump_today + تحويل القفل إلى RLock.
+   اختبار الانحدار: T13.8 — 300×3 عدادات متزامنة + قراءة الحالة = صفر جمود ✅
+
+ب) LOCK-WATCH-V1 (سباق إعادة التشغيل — اكتُشف حياً عند boot2):
+   إعادة تشغيل الخادم أثناء إغلاق بطيء للعملية القديمة (الماسح ينهي دورته)
+   ⇐ العامل الجديد يجد القفل مشغولاً ⇐ يكتفي بدور API-only ولن يحاول
+   الاستحواذ ثانية أبداً — المحرك يموت صامتاً ونبض القاعدة يتقادم.
+   الإصلاح: مراقب استحواذ ذاتي (خيط خفيف كل 30ث — قابل للضبط بـ
+   LIQ_AUTO_LOCK_WATCH_SECONDS) — عند تحرر القفل يقلع المحرك تلقائياً.
+   الاختبار: T13.7 — تحرر القفل ⇐ إقلاع تلقائي خلال ثوانٍ ✅
+
+ج) POST-ROUND-V1 (MIN_NOTIONAL بعد التقريب — اكتُشف بالحساب المسبق):
+   qty=floor($1×رافعة/سعر, stepSize) قد يهبط تحت MIN_NOTIONAL
+   (مثال BTCUSDT: 0.002×47638=95.3$ < حد 100$ ⇐ رفض -4164).
+   الإصلاح: رفع الكمية لأصغر مضاعف step يجتاز الحد — ضمن سقف أمان
+   الهامش +$3 (نفس عقد auto_bump). الاختبار: T13.6 ✅
+
+════════════════════════════════════════════════════════════════════
+7) العزل الجراحي (ZERO-BREAKAGE)
+════════════════════════════════════════════════════════════════════
+diff -rq <شجرة المستخدم الأصلية> <الشجرة المدموجة>:
+  Only in base/app: liquidity_auto          ← الوحدة (12 ملفاً)
+  Files .../app/main.py differ               ← نفس أسطر V2 الثلاثة الدفاعية (md5 c221f2ea...)
+  (ما عدا ذلك: قطع parquet/db مؤقتات إقلاع فقط — لا تدخل الحزمة)
+
+app/main.py متطابق بت-بت مع حزمة V2 (md5 c221f2eae250766a053e6612e5009525)
+✅ كل تعديلات V3 داخل app/liquidity_auto/ حصراً — لم يُمس أي ملف آخر إطلاقاً.

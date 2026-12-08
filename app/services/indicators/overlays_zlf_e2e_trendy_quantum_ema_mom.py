@@ -109,6 +109,7 @@ def zigzag_fib_e2e_trendy_quantum_ema_mom(
     # ✅ EMAGATE-UNIFIED — تمرير حرفي لنواة الرصة الموحدة (الشروط السبعة)
     ema_stack_mode: Any = None,
     ema_stack_base: Any = None,
+    ema_stack_order: Any = None,
     # ---- قالب بوابة الشروط المرنة (نواة PRO76) ----
     osc_instances: Optional[Sequence[Any]] = None,
     osc_conditions: Optional[Dict[str, Any]] = None,
@@ -183,6 +184,7 @@ def zigzag_fib_e2e_trendy_quantum_ema_mom(
         # (كموميه الزخم الاولى فيها البوابة — لا مسار جانبي إطلاقاً).
         ema_stack_mode=ema_stack_mode,
         ema_stack_base=ema_stack_base,
+        ema_stack_order=ema_stack_order,
     )
 
     # --- ✅ R78 (عقد الإضافة الصرفة — «الدمج فقط إضافة») ---

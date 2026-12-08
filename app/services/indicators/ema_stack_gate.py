@@ -68,21 +68,49 @@ __all__ = [
     "compute_ema_stack_gate",
     "norm_ema_stack_mode",
     "norm_ema_stack_base",
+    "norm_ema_stack_order",
     "EMA_STACK_MODE_HIERARCHICAL",
     "EMA_STACK_MODE_STRICT",
     "EMA_STACK_MODES",
+    "EMA_STACK_ORDER_DESC",
+    "EMA_STACK_ORDER_ASC",
+    "EMA_STACK_ORDER_BOTH",
     "DEFAULT_EMA_STACK_BASE",
     "DEFAULT_EMA_STACK_MODE",
+    "DEFAULT_EMA_STACK_ORDER",
 ]
 
 EMA_STACK_MODE_HIERARCHICAL = "hierarchical"
 EMA_STACK_MODE_STRICT = "strict"
 EMA_STACK_MODES = (EMA_STACK_MODE_HIERARCHICAL, EMA_STACK_MODE_STRICT)
 
+EMA_STACK_ORDER_DESC = "desc"   # الترتيب القياسي التنازلي: 50 > 100 > 200
+EMA_STACK_ORDER_ASC = "asc"     # الترتيب المعكوس التصاعدي: 200 > 100 > 50
+EMA_STACK_ORDER_BOTH = "both"   # قبول كلا الترتيبين (50>100>200 أو 200>100>50)
+
 # حدّ الإعفاء الافتراضي — نص الشرط 2: «أصغر من ema 21» (قالبي قابل
 # للتخصيص من الواجهة عبر ema_stack_base — لا أرقام حاكمة داخل المنطق).
 DEFAULT_EMA_STACK_BASE = 21
 DEFAULT_EMA_STACK_MODE = EMA_STACK_MODE_HIERARCHICAL
+DEFAULT_EMA_STACK_ORDER = EMA_STACK_ORDER_DESC
+
+
+def norm_ema_stack_order(raw: Any) -> str:
+    """تطبيع اتجاه ترتيب متوسطات EMA:
+      - 'desc' (الافتراضي): تنازلي قياسي (50 > 100 > 200)
+      - 'asc'  (معكوس):     تصاعدي (200 > 100 > 50)
+      - 'both' (كلاهما):    يمر إذا كان تنازلياً أو تصاعدياً
+    """
+    if raw is None:
+        return DEFAULT_EMA_STACK_ORDER
+    s = str(raw).strip().lower()
+    if s in ("", "desc", "descending", "normal", "default", "bull", "standard"):
+        return EMA_STACK_ORDER_DESC
+    if s in ("asc", "ascending", "reverse", "reversed", "invert", "inverted", "inverse", "bear"):
+        return EMA_STACK_ORDER_ASC
+    if s in ("both", "either", "any", "both_orders", "desc_or_asc"):
+        return EMA_STACK_ORDER_BOTH
+    return DEFAULT_EMA_STACK_ORDER
 
 
 def norm_ema_stack_mode(raw: Any) -> str:
@@ -132,6 +160,7 @@ def compute_ema_stack_gate(
     ema_values: Dict[Any, Sequence[Any]],
     mode: Any = None,
     base: Any = None,
+    order: Any = None,
 ) -> Dict[str, Any]:
     """بوابة رصة EMA الموحدة — الشروط السبعة (شرح صاحب القرار).
 
@@ -152,6 +181,7 @@ def compute_ema_stack_gate(
     """
     mode_n = norm_ema_stack_mode(mode)
     base_n = norm_ema_stack_base(base)
+    order_n = norm_ema_stack_order(order)
 
     # أطوال موحدة (int) مع الحفاظ على أول قيم لكل طول — الأطوال المكررة
     # مستحيلة من المحرك (يفردها _norm_ema_lengths) وهنا نحتاط.
@@ -222,15 +252,29 @@ def compute_ema_stack_gate(
         p_ok = all(f_close > v for v in f_all)
         if p_ok:
             price_ok[i] = 1.0
-        # الشروط 2-7: ترتيب السلّم (أزواج متجاورة تكفي بالتسلسل).
-        l_ok = True
+        # الشروط 2-7: ترتيب السلّم (تنازلي desc: 50>100>200 | تصاعدي asc: 200>100>50 | كلاهما both).
         f_ladder = [float(ladder_lines[k][i]) for k in range(K)]
+        desc_ok = True
+        asc_ok = True
         for k in range(K - 1):
-            pair_state = f_ladder[k] > f_ladder[k + 1]
+            is_desc = f_ladder[k] > f_ladder[k + 1]
+            is_asc = f_ladder[k] < f_ladder[k + 1]
+            if not is_desc:
+                desc_ok = False
+            if not is_asc:
+                asc_ok = False
+            pair_state = (
+                is_desc if order_n == EMA_STACK_ORDER_DESC
+                else (is_asc if order_n == EMA_STACK_ORDER_ASC else (is_desc or is_asc))
+            )
             if pair_state:
                 pair_ok[f"pair_{ladder[k]}_{ladder[k + 1]}"][i] = 1.0
-            else:
-                l_ok = False
+        if order_n == EMA_STACK_ORDER_DESC:
+            l_ok = desc_ok
+        elif order_n == EMA_STACK_ORDER_ASC:
+            l_ok = asc_ok
+        else:
+            l_ok = desc_ok or asc_ok
         if l_ok:
             ladder_ok[i] = 1.0
         if p_ok and l_ok:

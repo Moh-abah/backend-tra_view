@@ -101,6 +101,7 @@ from app.services.indicators.ema_stack_gate import (
     compute_ema_stack_gate,
     norm_ema_stack_base as _norm_ema_stack_base,
     norm_ema_stack_mode as _norm_ema_stack_mode,
+    norm_ema_stack_order as _norm_ema_stack_order,
 )
 
 logger = logging.getLogger(__name__)
@@ -586,6 +587,7 @@ def zigzag_fib_e2e_trendy_quantum_ema(
     ll_break_require_green: bool = False,
     ema_stack_mode: Any = None,
     ema_stack_base: Any = None,
+    ema_stack_order: Any = None,
     # ✅ STRUCT1 — نسبة انعكاس تأكيد محاور الهيكل الكبير (قمة/قاع كبرى).
     #      None = الافتراضي 22.0 (معايرة GOLD-MC1 على THETAUSDT 15m).
     struct_reversal_pct: Any = None,
@@ -691,6 +693,7 @@ def zigzag_fib_e2e_trendy_quantum_ema(
     ema_lengths_norm = _norm_ema_lengths(ema_lengths)
     ema_stack_mode_norm = _norm_ema_stack_mode(ema_stack_mode)
     ema_stack_base_norm = _norm_ema_stack_base(ema_stack_base)
+    ema_stack_order_norm = _norm_ema_stack_order(ema_stack_order)
     res_raw = ema_resolution if ema_resolution is not None else ZLF_E2E_TRENDY_QUANTUM_EMA_DEFAULT_RESOLUTION
     src_norm = str(ema_source or "close").strip().lower()
     if src_norm not in ("open", "high", "low", "close", "hl2", "hlc3", "ohlc4"):
@@ -723,6 +726,7 @@ def zigzag_fib_e2e_trendy_quantum_ema(
          for n in ema_lengths_norm},
         mode=ema_stack_mode_norm,
         base=ema_stack_base_norm,
+        order=ema_stack_order_norm,
     )
     stack_meta: Dict[str, Any] = stack["meta"]
     e_ok: List[float] = [1.0 if v else 0.0 for v in stack["ok"]]
@@ -1257,6 +1261,7 @@ def zigzag_fib_e2e_trendy_quantum_ema(
     params_echo["ema_gate"] = [f"s{x}" for x in ema_cells]
     # ✅ EMAGATE-UNIFIED — صدى وضع الرصة الهرمي (الشروط السبعة)
     params_echo["ema_stack_mode"] = stack_meta.get("mode")
+    params_echo["ema_stack_order"] = ema_stack_order_norm
     params_echo["ema_stack_base"] = stack_meta.get("base")
     # ✅ ZONE-EXIT-TF1 — صدى فريم هيكل الخروج (None = فريم الشارت)
     params_echo["zone_exit_resolution"] = (

@@ -323,6 +323,16 @@ app.include_router(r72_liquidity_router.router, prefix=f"{API_PREFIX}/radar")   
 app.include_router(r70_exec_router.router, prefix=f"{API_PREFIX}/exec")        # ⚡ محرك التنفيذ (34 نقطة)
 app.include_router(r70_notifications_router.router, prefix=f"{API_PREFIX}/notifications")  # 🔔 الإشعارات (4 نقاط)
 
+# ✅ LIQ-FUTURES-24-7-MASTER — الوحدة المعزولة 100% (كاشف السيولة G-S1 + اختبار
+# الفيبو + التنفيذ الآلي 24/7 على Binance Futures Testnet تحت /api/v1/liquidity-auto/*)
+# الربط الوحيد المسموح: 3 أسطر دفاعية داخل try/except — أي فشل فيها لا يوقف التطبيق.
+try:
+    from app.liquidity_auto.router import router as liquidity_auto_router, attach_liquidity_auto_lifecycle
+    app.include_router(liquidity_auto_router)
+    attach_liquidity_auto_lifecycle(app)
+except Exception as _liq_auto_err:
+    logger.warning("liquidity_auto isolated module skipped: %s", _liq_auto_err)
+
 # ✅ R70 — معالج أخطاء المظروف الموحد (للمحركات الجديدة فقط — لا يمس القائم)
 from app.envelope import register_exception_handlers  # noqa: E402
 

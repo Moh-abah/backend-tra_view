@@ -1,22 +1,56 @@
 {
-  "package": "FIX_FD_ULIMIT_AND_RADAR_WATCHDOG_PACKAGE",
-  "issue": "OSError: [Errno 24] Too many open files in trading-backend container + radar_supervisor infinite dead-thread revive loop",
-  "created_at_utc": "2026-12-06T16:21:13.477715+00:00",
+  "package": "PYRAMID_MAX_DIST_250_MERGE_PACKAGE",
+  "spec": "PYR-MAX-DIST1",
+  "created_at_utc": "2026-12-07T10:55:46.063162+00:00",
+  "backward_compatible": true,
+  "verified_tests": {
+    "py_compile": "2/2 PASS",
+    "verify/verify_pyramid_max_distance.py": "6/6 PASS (real BacktestEngine next_open + signal_close + upward/downward symmetry + candle audit)",
+    "verify/verify_trailing_reclaim_gate.py": "4/4 PASS",
+    "verify/verify_trailing_reclaim_cycle.py": "3/3 PASS",
+    "4_payloads_schema_validation": "4/4 PASS"
+  },
   "files": [
     {
-      "path": "docker-compose.yml",
-      "bytes": 7772,
-      "sha256": "a6cd3c7df06ffd987cf21766448dc424241df09815811c3ff96cc64fa569638d"
+      "path": "app/backtest/schemas.py",
+      "bytes": 77582,
+      "sha256": "c50d3c3353d608efb08f540ad3fe2454933224e600ca9719d6095cf7469e85f5"
     },
     {
-      "path": "app/engines/radar_supervisor.py",
-      "bytes": 67174,
-      "sha256": "23b7fb4c8a1f8d1c2dd8f685c3ac1c59e6ec53f0dce603ce18ea08eef4e19f7d"
+      "path": "app/backtest/engine1.py",
+      "bytes": 376276,
+      "sha256": "0e77fe161859399f13f9ba986e4c8a896d669fdb57d671f19b43206326860594"
+    },
+    {
+      "path": "verify/verify_pyramid_max_distance.py",
+      "bytes": 8258,
+      "sha256": "9a421591c21dffda60ba2b15408f4a28794493f1c1be2908dbecf231572b81a6"
+    },
+    {
+      "path": "payloads/pyr_max_dist_250/payload_PYR250_10002296_CKBUSDT.json",
+      "bytes": 10117,
+      "sha256": "f38c683cabb52a5f6c5742672512d9526e97fbb882a3561c26689eef9d98f37e"
+    },
+    {
+      "path": "payloads/pyr_max_dist_250/payload_PYR250_10002297_STRKUSDT.json",
+      "bytes": 10134,
+      "sha256": "4a7d21dca8869f6fc2aa4cad4fb84b95f054e3302fb9dd1826b219afeb89e8a7"
+    },
+    {
+      "path": "payloads/pyr_max_dist_250/payload_PYR250_10002298_CKBUSDT.json",
+      "bytes": 9837,
+      "sha256": "6f11cf4670457727183dc40d2b3913d95a40a26790e5dc1c13d17f4e4d157b7e"
+    },
+    {
+      "path": "payloads/pyr_max_dist_250/payload_PYR250_10002299_STRKUSDT.json",
+      "bytes": 9856,
+      "sha256": "26d6c3e59390494057d9014117b890d6a7b889232d6b81900ee397f3929939e9"
     }
   ],
   "deploy_steps_linux": [
-    "unzip -o FIX_FD_ULIMIT_AND_RADAR_WATCHDOG_PACKAGE.zip -d ~/TR_platform/backend/",
-    "cd ~/TR_platform/backend && docker compose up -d --force-recreate backend celery-worker",
-    "docker exec trading-backend sh -c ulimit_-n (verify 65536)"
+    "unzip -o PYRAMID_MAX_DIST_250_MERGE_PACKAGE.zip -d ~/TR_platform/backend/",
+    "cd ~/TR_platform/backend && python3 -m py_compile app/backtest/schemas.py app/backtest/engine1.py",
+    "PYTHONPATH=. python3 verify/verify_pyramid_max_distance.py",
+    "docker compose restart backend celery-worker"
   ]
 }

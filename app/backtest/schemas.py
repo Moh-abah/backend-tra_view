@@ -336,6 +336,17 @@ class BacktestConfig(BaseModel):
             "(أعلى من سعر دخول المركز الأساسي للشراء، أو أدنى للبيع) — يمنع التكديس على الخسارة."
         ),
     )
+    pyramid_max_distance_from_first_pct: Optional[float] = Field(
+        None,
+        ge=0.0,
+        le=100.0,
+        description=(
+            "PYR-MAX-DIST1: أقصى مسافة سعرية مسموحة (%) بين سعر الدخول الثاني/الثالث "
+            "وسعر الدخول الأول (صعوداً أو هبوطاً: |entry_n - entry_1| / entry_1 * 100 <= max_pct). "
+            "مثلاً 2.5 يمنع الدخول الإضافي إذا ابتعد السعر أكثر من 2.50% صعوداً أو هبوطاً عن الدخول الأول. "
+            "None (الافتراضي) = معطّل بت-بت."
+        ),
+    )
 
     # ✅ R60 — وضع «رأس المال الكامل والربح التزايدي» (compounding):
     # طلب المستخدم الحرفي: زر تفعيل في الواجهة يجعل كل صفقة تدخل
@@ -696,6 +707,10 @@ class BacktestConfig(BaseModel):
     trailing_reclaim_require_green: bool = Field(
         False,
         description="TRAIL-RECLAIM-GREEN2: عند True يُشترط أن تكون شموع استرداد خط التريلينق (trailing_reclaim_bars) خضراء (close > open للشراء، close < open للبيع). الافتراضي False يحفظ السلوك التاريخي بت-بت.",
+    )
+    trailing_reclaim_persist: bool = Field(
+        False,
+        description="TRAIL-RECLAIM-PERSIST1: عند True لا يُلغى خط كسر التريلينق عند الاسترداد بل يبقى ممتداً وفعّالاً ويعيد القفل إذا عاد السعر تحته، ولا يُلغى إلا في حالتين: (1) ظهور خط تريلينق جديد، أو (2) ظهور خط قمة أدنى قاع (LL) جديد. الافتراضي False يحفظ السلوك التاريخي بت-بت.",
     )
     # غير مقروء من أي محرك — يُحفظ كما أُرسل فقط (null عند الغياب)
     max_daily_loss_percent: Optional[float] = Field(None, ge=0.1, le=50.0)

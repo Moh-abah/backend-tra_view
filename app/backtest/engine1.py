@@ -21,21 +21,6 @@ warnings.filterwarnings('ignore')
 
 logger = logging.getLogger(__name__)
 
-
-def _dbg_rss(tag: str) -> None:
-    """✅ تشخيص OOM — مجس RSS خفيف (stderr · بلا أي أثر على النتائج)."""
-    try:
-        import sys
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    print(f"[rss] {tag}: {int(line.split()[1]) // 1024}MB",
-                          file=sys.stderr, flush=True)
-                    return
-    except Exception:
-        pass
-
-
 # حدود قصوى للحفاظ على زمن تشغيل معقول (Runtime bounds)
 MAX_WALK_FORWARD_WINDOWS = 20
 MAX_MONTE_CARLO_SIMULATIONS = 500
@@ -667,9 +652,18 @@ class BacktestEngine:
                 warm = int(params.get("warmup_days", 180) or 180)
             except (TypeError, ValueError):
                 warm = 180
-            for key in ("macd_upper_timeframe", "macd_lower_timeframe",
-                        "rsi_timeframe"):
+            _tf_keys = [
+                ("macd_upper_timeframe", None),
+                ("macd_lower_timeframe", None),
+                ("rsi_timeframe", None),
+            ]
+            if bool(params.get("rsi_cross_enabled")):
+                _tf_keys.append(("rsi_cross_fast_timeframe", "1h"))
+                _tf_keys.append(("rsi_cross_slow_timeframe", "1D"))
+            for key, default_raw in _tf_keys:
                 raw = params.get(key)
+                if raw is None:
+                    raw = default_raw
                 if raw is None:
                     continue
                 try:
@@ -682,9 +676,27 @@ class BacktestEngine:
                 if info.get("kind") != "fixed" or not info.get("step_ms"):
                     continue
                 label = str(info.get("label"))
+                step_ms = int(info.get("step_ms") or 0)
+                # ✅ LMR-RSI-CROSS1 — للفريمات تحت اليومية (مثل 1h = 60)، يكفي 30 يوماً
+                # (~720 شمعة ساعة) لإحماء RSI(14)+MA(14) بالكامل دون إثقال جلب البيانات.
+                eff_warm = min(max(0, warm), 30) if (0 < step_ms < 86_400_000) else max(0, warm)
                 if label not in wanted:
-                    wanted[label] = max(0, warm)
+                    wanted[label] = eff_warm
+                else:
+                    wanted[label] = max(wanted[label], eff_warm)
         return wanted
+
+    @staticmethod
+    def _lmr_label_to_data_tf(label: str) -> str:
+        """تحويل تسمية _parse_resolution القانونية (مثل '60' / '1D' / '3D')
+        إلى تسمية طبقة البيانات/Binance ('1h' / '1d' / '3d')."""
+        s = str(label or "").strip()
+        if s.isdigit():
+            mins = int(s)
+            if mins >= 60 and mins % 60 == 0:
+                return f"{mins // 60}h"
+            return f"{mins}m"
+        return s.lower()
 
     async def _fetch_lmr_htf_candles(
         self, symbol: str, config: "BacktestConfig",
@@ -708,20 +720,10 @@ class BacktestEngine:
                     continue
                 from datetime import timedelta as _td
                 fetch_start = start - _td(days=int(warm_days))
-                # ✅ FIX-LMR-WARMUP-TF — التسمية القانونية (1D/3D/1W من
-                # _parse_resolution) لا يقبلها مزوّد البيانات (يتطلب صيغة
-                # Binance الأصلية الصغيرة: 1d/3d/1w) — أي تمريرها كما هي
-                # يفشل الجلب بصمت ويسقط الإحماء الحقيقي كله إلى تجميع شموع
-                # القاعدة داخل النافذة (فشل-إغلاق أول ~26 يوماً + قيم غير
-                # مطابقة لـ TV). نحوّل حرف الوحدة الكبير إلى صغير فقط
-                # ('1D'→'1d' · '3D'→'3d' · '2W'→'2w') — '1M' (شهر تقويمي)
-                # و'45m' وغيرهما لا يُمسّان (آمن بت-بت لكل الفريمات الأخرى).
-                _tf_provider = str(label)
-                if _tf_provider and _tf_provider[-1] in ("D", "W"):
-                    _tf_provider = _tf_provider[:-1] + _tf_provider[-1].lower()
+                fetch_tf = self._lmr_label_to_data_tf(label)
                 htf_df = await self.data_service.get_historicallastvirsion(
                     symbol=symbol,
-                    timeframe=_tf_provider,
+                    timeframe=fetch_tf,
                     market=config.market,
                     start_date=fetch_start,
                     end_date=config.end_date,
@@ -1267,6 +1269,11 @@ class BacktestEngine:
         equity_curve = [initial_capital]
         current_capital = initial_capital
         visual_candles = []
+        _VISUAL_CAP = 20000
+        _VISUAL_EVENT_WINDOW = 120  # ✅ SMART-VISUAL-WINDOW1: ±120 شمعة 1m كاملة حول كل دخول/خروج/إشارة
+        _visual_emitted_indices: set = set()
+        _visual_post_until: int = -1
+        _visual_backfilled_any: bool = False
         trade_points = []
         render_data = {}
         volume_bars_dict = {}
@@ -1286,13 +1293,11 @@ class BacktestEngine:
         # تحويل التواريخ مرة واحدة
         timestamps_sec = [int(ts.timestamp()) for ts in data.index]
 
-        # ✅ عينات بصرية: على البيانات الضخمة نبني VisualCandle لكل شمعة رقمها
-        # من مضاعفات visual_step (أو شموع فيها صفقات/أولى/أخيرة) — بقية الشموع
-        # تُتخطى من مرحلة العرض فقط. النتائج المالية لا تتأثر إطلاقاً.
-        _VISUAL_CAP = 20000
-        visual_step = 1
-        if len(data) > _VISUAL_CAP:
-            visual_step = int(np.ceil(len(data) / _VISUAL_CAP))
+        # ✅ SMART-VISUAL-WINDOW1 (أمر صاحب القرار 2026-12-08):
+        # - أي اختبار طوله <= 20,000 شمعة (~14 يوماً على 1m): visual_step = 1 (100% كامل بدون اختصار).
+        # - الاختبارات الطويلة (> 20,000 شمعة): تُختصر الفترات الخاملة فقط لمنع OOM،
+        #   بينما تُحفظ كل شموع الدقيقة 1m كاملة ضمن نافذة ±120 شمعة حول كل دخول وخروج وإشارة.
+        visual_step = max(1, len(data) // _VISUAL_CAP)
 
 
 
@@ -1451,9 +1456,8 @@ class BacktestEngine:
                 close_prices = data['close'].values.astype(np.float64)
                 volume_vals = data['volume'].values.astype(np.float64)
                 timestamps_sec = [int(ts.timestamp()) for ts in data.index]
-                visual_step = 1
-                if len(data) > _VISUAL_CAP:
-                    visual_step = int(np.ceil(len(data) / _VISUAL_CAP))
+                # ✅ SMART-VISUAL-WINDOW1: نفس القاعدة الذكية على فريم التنفيذ
+                visual_step = max(1, len(data) // _VISUAL_CAP)
                 try:
                     _x1_map = getattr(self, "_exec1m_ctx_by_symbol", None)
                     if not isinstance(_x1_map, dict):
@@ -1847,10 +1851,30 @@ class BacktestEngine:
             max_concurrent = int(config.max_positions) if (config.max_positions or 0) > 1 else 1
         extra_positions: List[Dict[str, Any]] = []  # المراكز الإضافية 2..N
         max_open_observed = 0
+        # ✅ PYR-MAX-DIST1 — حد أقصى لمسافة الدخول الثاني/الثالث عن الدخول الأول (صعوداً أو هبوطاً %)
+        _pyr_max_dist_raw = getattr(config, "pyramid_max_distance_from_first_pct", None)
+        _pyr_max_dist_pct: Optional[float] = (
+            float(_pyr_max_dist_raw) if _pyr_max_dist_raw is not None else None
+        )
+
+        def _check_pyr_max_dist(_add_px: float, _first_px: Optional[float]) -> Tuple[bool, Optional[float]]:
+            if _pyr_max_dist_pct is None or _first_px is None or _first_px <= 0:
+                return True, None
+            _dp = abs(float(_add_px) - float(_first_px)) / float(_first_px) * 100.0
+            return (_dp <= _pyr_max_dist_pct + 1e-12), _dp
         # ✅ TRAIL-RECLAIM1 — بوابة استرداد شمعة التريلينق (اختيارية · False = بت-بت):
         _tr_reclaim_on = bool(getattr(config, "trailing_reclaim_gate", False))
         _tr_reclaim_bars = max(1, int(getattr(config, "trailing_reclaim_bars", 2) or 2))
         _tr_auto_buy_on = bool(getattr(config, "trailing_reclaim_auto_buy", False)) and _tr_reclaim_on
+        _tr_persist_on = bool(getattr(config, "trailing_reclaim_persist", False)) and _tr_reclaim_on
+        _tr_persist_ref_price: Optional[float] = None
+        _tr_ll_armed_arr = None
+        if _tr_persist_on:
+            _p_src_df = full_calculated_data if 'full_calculated_data' in locals() and full_calculated_data is not None else data
+            for _ll_arm_c in ("ind_zzfetqe_ll_gate_armed", "ind_zzfetq_ll_gate_armed"):
+                if _ll_arm_c in _p_src_df.columns:
+                    _tr_ll_armed_arr = pd.to_numeric(_p_src_df[_ll_arm_c], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                    break
         _tr_gate_locked = False
         _tr_gate_ref_price: Optional[float] = None
         _tr_gate_dir: Optional[str] = None
@@ -1900,18 +1924,21 @@ class BacktestEngine:
         _tr_ab_e500_arr = None
         _tr_ab_e1500_arr = None
         _tr_ab_lmr_arr = None
+        _tr_ab_rsi_cross_arr = None
+        _tr_ab_rsi_ma_arr = None
+        _tr_ab_zone_arr = None
         _tr_ab_b9_arr = None
+        _ab_ema_gate_enabled_global = True
+        for _ind_cfg in ((config.strategy_config or {}).get("indicators") or []):
+            if isinstance(_ind_cfg, dict) and "quantum_ema" in str(_ind_cfg.get("name") or ""):
+                _eg = (_ind_cfg.get("params") or {}).get("ema_gate")
+                if isinstance(_eg, str) and _eg.strip().lower() in ("none", "off", "false", "0", ""):
+                    _ab_ema_gate_enabled_global = False
+                elif isinstance(_eg, list) and len(_eg) == 0:
+                    _ab_ema_gate_enabled_global = False
         if _tr_auto_buy_on:
             _ab_src_df = full_calculated_data if 'full_calculated_data' in locals() and full_calculated_data is not None else data
-            # التحقق إن كانت بوابة EMA مفعّلة في إعدادات المؤشر (لا نفرض الرصة إذا كان المستخدم عطّلها)
-            _ab_ema_gate_enabled = True
-            for _ind_cfg in ((config.strategy_config or {}).get("indicators") or []):
-                if isinstance(_ind_cfg, dict) and "quantum_ema" in str(_ind_cfg.get("name") or ""):
-                    _eg = (_ind_cfg.get("params") or {}).get("ema_gate")
-                    if isinstance(_eg, str) and _eg.strip().lower() in ("none", "off", "false", "0", ""):
-                        _ab_ema_gate_enabled = False
-                    elif isinstance(_eg, list) and len(_eg) == 0:
-                        _ab_ema_gate_enabled = False
+            _ab_ema_gate_enabled = _ab_ema_gate_enabled_global
             if _ab_ema_gate_enabled and "ind_zzfetqe_ema_stack_ok" in _ab_src_df.columns:
                 _tr_ab_stack_arr = pd.to_numeric(_ab_src_df["ind_zzfetqe_ema_stack_ok"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
             if "ind_zzfetqe_ema_500" in _ab_src_df.columns:
@@ -1920,6 +1947,14 @@ class BacktestEngine:
                 _tr_ab_e1500_arr = pd.to_numeric(_ab_src_df["ind_mtfema_value"], errors="coerce").to_numpy(dtype=np.float64)
             if "ind_lmr_gate" in _ab_src_df.columns:
                 _tr_ab_lmr_arr = pd.to_numeric(_ab_src_df["ind_lmr_gate"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            if "ind_lmr_rsi_cross_ok" in _ab_src_df.columns:
+                _tr_ab_rsi_cross_arr = pd.to_numeric(_ab_src_df["ind_lmr_rsi_cross_ok"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            if "ind_lmr_rsi_ma_ok" in _ab_src_df.columns:
+                _tr_ab_rsi_ma_arr = pd.to_numeric(_ab_src_df["ind_lmr_rsi_ma_ok"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            if "ind_zzfetqe_zone_on" in _ab_src_df.columns:
+                _tr_ab_zone_arr = pd.to_numeric(_ab_src_df["ind_zzfetqe_zone_on"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            elif "ind_zzfetq_zone_on" in _ab_src_df.columns:
+                _tr_ab_zone_arr = pd.to_numeric(_ab_src_df["ind_zzfetq_zone_on"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
             if "ind_b9g_buy" in _ab_src_df.columns:
                 _tr_ab_b9_arr = pd.to_numeric(_ab_src_df["ind_b9g_buy"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
         _tr_gate_stats: Dict[str, Any] = {
@@ -1939,6 +1974,8 @@ class BacktestEngine:
             "boosted_entries": 0,
             "reclaim_breaks": 0,
             "cycle_resets": 0,
+            "persist_enabled": _tr_persist_on,
+            "ll_cancellations": 0,
             # ✅ EXEC-1M — صدى وضع الاسترداد على فريم التنفيذ
             "exec_ltf_enabled": bool(_tr_exec_green),
             "exec_ltf_timeframe": (_exec1m_label if _tr_exec_green else None),
@@ -3122,6 +3159,35 @@ class BacktestEngine:
                 or (entry_price is None or entry_price <= 0)
                 or (open_price > entry_price if target_state == 'LONG' else open_price < entry_price)
             )
+            _pyr_dist_ok, _pyr_dist_val = _check_pyr_max_dist(open_price, entry_price)
+            if (
+                max_concurrent > 1
+                and not entering_trade
+                and target_state != 'NEUTRAL'
+                and current_state == target_state
+                and (1 + len(extra_positions)) < max_concurrent
+                and account_balance > 0
+                and _pyr_profit_ok
+                and not _pyr_dist_ok
+            ):
+                _skipped_store.append({
+                    "timestamp": current_time,
+                    "type": "skipped_entry",
+                    "symbol": symbol,
+                    "direction": str(target_state).lower(),
+                    "would_be_price": float(open_price),
+                    "first_entry_price": float(entry_price) if entry_price is not None else None,
+                    "distance_pct": round(float(_pyr_dist_val), 4) if _pyr_dist_val is not None else None,
+                    "max_distance_pct": float(_pyr_max_dist_pct) if _pyr_max_dist_pct is not None else None,
+                    "position_type": str(target_state).lower(),
+                    "decision_reason": executed_decision.reason if executed_decision else None,
+                    "fill_entry": fill_model_str,
+                    "gate_name": "pyramid_max_distance_from_first_pct",
+                    "reason": (
+                        f"PYR-MAX-DIST1: رفض الدخول الإضافي — ابتعاد السعر {_pyr_dist_val:.2f}% "
+                        f"عن الدخول الأول ({entry_price:.8g}) يتجاوز الحد {_pyr_max_dist_pct:.2f}% (صعوداً/هبوطاً)"
+                    ),
+                })
             if (
                 max_concurrent > 1
                 and not entering_trade
@@ -3130,6 +3196,7 @@ class BacktestEngine:
                 and (1 + len(extra_positions)) < max_concurrent
                 and account_balance > 0  # ✅ R58 — لا مراكز إضافية بحساب مفلس
                 and _pyr_profit_ok  # ✅ UNIV-PYR1 — تعزيز ذكي في الربح فقط عند التفعيل
+                and _pyr_dist_ok  # ✅ PYR-MAX-DIST1 — حد المسافة السعرية عن الدخول الأول (صعوداً/هبوطاً)
             ):
                 _x_entry = open_price
                 _x_time = current_time
@@ -3987,6 +4054,35 @@ class BacktestEngine:
                     or (entry_price is None or entry_price <= 0)
                     or (fill_price_sc > entry_price if target_state_sc == 'LONG' else fill_price_sc < entry_price)
                 )
+                _pyr_dist_ok_sc, _pyr_dist_val_sc = _check_pyr_max_dist(fill_price_sc, entry_price)
+                if (
+                    max_concurrent > 1
+                    and not entering_trade
+                    and target_state_sc != 'NEUTRAL'
+                    and current_state == target_state_sc
+                    and (1 + len(extra_positions)) < max_concurrent
+                    and account_balance > 0
+                    and _pyr_profit_ok_sc
+                    and not _pyr_dist_ok_sc
+                ):
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": str(target_state_sc).lower(),
+                        "would_be_price": float(fill_price_sc),
+                        "first_entry_price": float(entry_price) if entry_price is not None else None,
+                        "distance_pct": round(float(_pyr_dist_val_sc), 4) if _pyr_dist_val_sc is not None else None,
+                        "max_distance_pct": float(_pyr_max_dist_pct) if _pyr_max_dist_pct is not None else None,
+                        "position_type": str(target_state_sc).lower(),
+                        "decision_reason": decision_sc.reason,
+                        "fill_entry": fill_model_str,
+                        "gate_name": "pyramid_max_distance_from_first_pct",
+                        "reason": (
+                            f"PYR-MAX-DIST1: رفض الدخول الإضافي — ابتعاد السعر {_pyr_dist_val_sc:.2f}% "
+                            f"عن الدخول الأول ({entry_price:.8g}) يتجاوز الحد {_pyr_max_dist_pct:.2f}% (صعوداً/هبوطاً)"
+                        ),
+                    })
                 if (
                     max_concurrent > 1
                     and not entering_trade
@@ -3995,6 +4091,7 @@ class BacktestEngine:
                     and (1 + len(extra_positions)) < max_concurrent
                     and account_balance > 0  # ✅ R58 — لا مراكز إضافية بحساب مفلس
                     and _pyr_profit_ok_sc  # ✅ UNIV-PYR1 — تعزيز ذكي في الربح فقط عند التفعيل
+                    and _pyr_dist_ok_sc  # ✅ PYR-MAX-DIST1 — حد المسافة السعرية عن الدخول الأول (صعوداً/هبوطاً)
                 ):
                     _x_entry = fill_price_sc
                     _x_time = current_time
@@ -4085,7 +4182,24 @@ class BacktestEngine:
             # (TRAIL-RECLAIM1 — تحديث عداد الاسترداد)
             if _tr_reclaim_on and _tr_gate_locked and _tr_gate_lock_bar == i and _tr_gate_ref_price is not None and _tr_last_recorded_lock_bar != i:
                 _tr_open_draw_line(i, current_time_sec, float(_tr_gate_ref_price), _tr_gate_dir or 'LONG', 'trailing_stop')
+                if _tr_persist_on:
+                    _tr_persist_ref_price = float(_tr_gate_ref_price)
             _tr_cycle_reset_bar = False
+            # ✅ TRAIL-RECLAIM-PERSIST1 — الحالة (2) لإلغاء خط التريلينق: ظهور خط قمة أدنى قاع (LL) جديد
+            if _tr_persist_on and _tr_ll_armed_arr is not None and i < len(_tr_ll_armed_arr):
+                if float(_tr_ll_armed_arr[i]) > 0.5:
+                    if _tr_reclaim_active_idx is not None or _tr_gate_locked or _tr_persist_ref_price is not None:
+                        if _tr_reclaim_active_idx is not None and _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] == "active":
+                            _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] = "superseded_by_ll"
+                            _tr_reclaim_lines[_tr_reclaim_active_idx]["end_bar"] = int(i)
+                            _tr_reclaim_lines[_tr_reclaim_active_idx]["end_time"] = int(current_time_sec)
+                            _tr_reclaim_active_idx = None
+                        _tr_gate_locked = False
+                        _tr_gate_ref_price = None
+                        _tr_persist_ref_price = None
+                        _tr_gate_consec = 0
+                        _tr_gate_stats["ll_cancellations"] += 1
+                    _tr_cycle_reset_bar = True
             if _tr_cycle_sizing_on and _tr_cycle_arr is not None and i < len(_tr_cycle_arr):
                 if float(_tr_cycle_arr[i]) < 0.5:
                     # تغيّر اتجاه الزقزاق (خروج من منطقة HH+HL إلى LL+LH) → تصفير الدورة للبدء من جديد بـ $10
@@ -4136,7 +4250,22 @@ class BacktestEngine:
                             # — الماركر يحمل السعر/الوقت لاستهلاكه في كتلة الدخول.
                             if _tr_auto_buy_on:
                                 _ab_ok = True
-                                if _tr_ab_stack_arr is not None and i < len(_tr_ab_stack_arr):
+                                if _tr_ab_zone_arr is not None and i < len(_tr_ab_zone_arr):
+                                    if float(_tr_ab_zone_arr[i]) < 0.5:
+                                        _ab_ok = False
+                                        _skipped_store.append({
+                                            "timestamp": current_time,
+                                            "type": "skipped_entry",
+                                            "symbol": symbol,
+                                            "direction": (_tr_gate_dir or 'LONG').lower(),
+                                            "would_be_price": float(close_price),
+                                            "position_type": (_tr_gate_dir or 'LONG').lower(),
+                                            "decision_reason": "TRAIL-RECLAIM-AUTOBUY",
+                                            "fill_entry": fill_model_str,
+                                            "gate_name": "ll_break_gate",
+                                            "reason": "LL-RELOCK1: منع شراء التريلينق — السعر داخل المنطقة الممنوعة / تحت خط أدنى قمة (LL)",
+                                        })
+                                if _ab_ok and _tr_ab_stack_arr is not None and i < len(_tr_ab_stack_arr):
                                     if float(_tr_ab_stack_arr[i]) < 0.5:
                                         _ab_ok = False
                                 if _ab_ok and _tr_ab_e1500_arr is not None and i < len(_tr_ab_e1500_arr):
@@ -4148,6 +4277,36 @@ class BacktestEngine:
                                             _v500 = float(_tr_ab_e500_arr[i])
                                             if (not np.isnan(_v500)) and _v500 <= _v1500:
                                                 _ab_ok = False
+                                if _ab_ok and _tr_ab_rsi_cross_arr is not None and i < len(_tr_ab_rsi_cross_arr):
+                                    if float(_tr_ab_rsi_cross_arr[i]) < 0.5:
+                                        _ab_ok = False
+                                        _skipped_store.append({
+                                            "timestamp": current_time,
+                                            "type": "skipped_entry",
+                                            "symbol": symbol,
+                                            "direction": (_tr_gate_dir or 'LONG').lower(),
+                                            "would_be_price": float(close_price),
+                                            "position_type": (_tr_gate_dir or 'LONG').lower(),
+                                            "decision_reason": "TRAIL-RECLAIM-AUTOBUY",
+                                            "fill_entry": fill_model_str,
+                                            "gate_name": "lmr_rsi_cross",
+                                            "reason": "LMR-RSI-CROSS1: منع شراء التريلينق — RSI الساعة الحي (14/14/2) تحت أو عند RSI اليومي الحي (10/14/2)",
+                                        })
+                                if _ab_ok and _tr_ab_rsi_ma_arr is not None and i < len(_tr_ab_rsi_ma_arr):
+                                    if float(_tr_ab_rsi_ma_arr[i]) < 0.5:
+                                        _ab_ok = False
+                                        _skipped_store.append({
+                                            "timestamp": current_time,
+                                            "type": "skipped_entry",
+                                            "symbol": symbol,
+                                            "direction": (_tr_gate_dir or 'LONG').lower(),
+                                            "would_be_price": float(close_price),
+                                            "position_type": (_tr_gate_dir or 'LONG').lower(),
+                                            "decision_reason": "TRAIL-RECLAIM-AUTOBUY",
+                                            "fill_entry": fill_model_str,
+                                            "gate_name": "lmr_rsi_ma",
+                                            "reason": "LMR-RSI-MA1: منع شراء التريلينق — RSI الساعة أو اليومي تحت أو عند المتوسط (MA)",
+                                        })
                                 if _ab_ok and _tr_ab_lmr_arr is not None and i < len(_tr_ab_lmr_arr):
                                     if float(_tr_ab_lmr_arr[i]) < 0.5:
                                         _ab_ok = False
@@ -4205,15 +4364,39 @@ class BacktestEngine:
                                     if _tr_reclaim_active_idx is not None:
                                         _tr_reclaim_lines[_tr_reclaim_active_idx]["auto_buy_triggered"] = True
                             if _tr_reclaim_active_idx is not None and _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] == "active":
-                                _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] = "reclaimed"
-                                _tr_reclaim_lines[_tr_reclaim_active_idx]["end_bar"] = int(i)
-                                _tr_reclaim_lines[_tr_reclaim_active_idx]["end_time"] = int(current_time_sec)
                                 _tr_reclaim_lines[_tr_reclaim_active_idx]["reclaim_bar"] = int(i)
                                 _tr_reclaim_lines[_tr_reclaim_active_idx]["reclaim_time"] = int(current_time_sec)
                                 _tr_reclaim_lines[_tr_reclaim_active_idx]["reclaim_close"] = float(close_price)
-                                _tr_reclaim_active_idx = None
+                                if _tr_persist_on:
+                                    # ✅ TRAIL-RECLAIM-PERSIST1: الخط لا يُلغى بالاسترداد — يبقى active حتى خط تريلينق جديد أو خط LL جديد
+                                    _tr_reclaim_lines[_tr_reclaim_active_idx]["end_bar"] = int(i)
+                                    _tr_reclaim_lines[_tr_reclaim_active_idx]["end_time"] = int(current_time_sec)
+                                    _tr_persist_ref_price = float(_tr_gate_ref_price)
+                                else:
+                                    _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] = "reclaimed"
+                                    _tr_reclaim_lines[_tr_reclaim_active_idx]["end_bar"] = int(i)
+                                    _tr_reclaim_lines[_tr_reclaim_active_idx]["end_time"] = int(current_time_sec)
+                                    _tr_reclaim_active_idx = None
                     else:
                         _tr_gate_consec = 0
+                elif (
+                    _tr_persist_on
+                    and _tr_reclaim_on
+                    and (not _tr_gate_locked)
+                    and _tr_persist_ref_price is not None
+                ):
+                    # ✅ TRAIL-RECLAIM-PERSIST1: إذا عاد السعر وهبط تحت خط التريلينق المستمر → يعاد القفل على نفس الخط
+                    _p_broken = (
+                        (close_price < _tr_persist_ref_price)
+                        if (_tr_gate_dir or 'LONG') == 'LONG'
+                        else (close_price > _tr_persist_ref_price)
+                    )
+                    if _p_broken:
+                        _tr_gate_locked = True
+                        _tr_gate_ref_price = _tr_persist_ref_price
+                        _tr_gate_consec = 0
+                        _tr_gate_lock_bar = i
+                        _tr_gate_stats["reclaim_breaks"] += 1
                 elif (
                     _tr_cycle_sizing_on
                     and _tr_reclaim_on
@@ -4251,12 +4434,89 @@ class BacktestEngine:
                     _p_i = int(_p_arr[i])
                     _p_prev = int(_p_arr[i - 1]) if i > 0 else -1
                     _exec_boundary_visual = (_p_i != _p_prev)
+            # ✅ SMART-VISUAL-WINDOW1: توسيع نافذة الدقة الكاملة (±120 شمعة 1m) حول كل دخول وخروج وإشارة
+            _is_visual_event_bar = bool(
+                entering_trade or exiting_trade
+                or extra_entries_bar or extra_exits_bar
+                or split_exits_bar
+                or (pending_decision is not None and pending_decision.action in (DecisionAction.BUY, DecisionAction.SELL))
+            )
+            if _is_visual_event_bar:
+                _visual_post_until = max(_visual_post_until, i + _VISUAL_EVENT_WINDOW)
+                if visual_step > 1:
+                    _bf_start = max(0, i - _VISUAL_EVENT_WINDOW)
+                    _bf_pdf = getattr(strategy_engine, "current_data_frame", None)
+                    _bf_cols = (
+                        [c for c in _bf_pdf.columns if c not in ('open', 'high', 'low', 'close', 'volume')]
+                        if (_bf_pdf is not None and len(_bf_pdf) > 0) else []
+                    )
+                    for _bj in range(_bf_start, i):
+                        if _bj in _visual_emitted_indices:
+                            continue
+                        _bf_inds = {}
+                        if _bf_cols and _bj < len(_bf_pdf):
+                            _bf_row = _bf_pdf.iloc[_bj]
+                            for _bc in _bf_cols:
+                                _bv = _bf_row[_bc]
+                                if isinstance(_bv, pd.Series):
+                                    _bd = _bv.dropna()
+                                    _bv = _bd.iloc[0] if not _bd.empty else None
+                                _is_cc = str(_bc).startswith("ind_")
+                                if _bv is None or (isinstance(_bv, float) and pd.isna(_bv)):
+                                    if _is_cc:
+                                        _bf_inds[_bc] = None
+                                    continue
+                                if pd.notna(_bv):
+                                    if isinstance(_bv, (int, float, np.number)):
+                                        _bf_inds[_bc] = float(_bv)
+                                    elif isinstance(_bv, pd.Timestamp):
+                                        _bf_inds[_bc] = float(_bv.timestamp())
+                                    else:
+                                        _bf_inds[_bc] = _bv
+                                elif _is_cc:
+                                    _bf_inds[_bc] = None
+                        _bo = float(open_prices[_bj])
+                        _bh = float(high_prices[_bj])
+                        _bl = float(low_prices[_bj])
+                        _bc_px = float(close_prices[_bj])
+                        _bvol = float(volume_vals[_bj])
+                        _bpct = ((_bc_px - _bo) / _bo * 100.0) if _bo != 0 else 0.0
+                        visual_candles.append(VisualCandle(
+                            timestamp=data.index[_bj],
+                            open=_bo,
+                            high=_bh,
+                            low=_bl,
+                            close=_bc_px,
+                            volume=_bvol,
+                            indicators=_bf_inds,
+                            symbol=symbol,
+                            position_state=current_state,
+                            account_balance=current_account_balance,
+                            cumulative_pnl=cumulative_pnl,
+                            position_size=position_size,
+                            entry_price=entry_price,
+                            stop_loss=sl_price,
+                            take_profit=tp_price,
+                            risk_reward_ratio=0.0,
+                            current_pnl=0.0,
+                            unrealized_pnl=0.0,
+                            market_condition="Neutral",
+                            signal_strength=0.0,
+                            price_change_percent=float(_bpct),
+                            volatility=0.0,
+                            leverage_used=float(getattr(config, 'leverage', 1.0)),
+                            margin_used=0.0,
+                            free_margin=current_account_balance,
+                            return_on_investment=(cumulative_pnl / config.initial_capital * 100.0) if config.initial_capital > 0 else 0.0,
+                        ))
+                        _visual_emitted_indices.add(_bj)
+                        _visual_backfilled_any = True
+
             create_visual = (
                 visual_step == 1
                 or (i % visual_step == 0)
-                or entering_trade or exiting_trade
-                or extra_entries_bar or extra_exits_bar  # ✅ R55 — شموع أحداث المراكز الإضافية دائماً مرئية
-                or split_exits_bar  # ✅ SPLIT-TP1 — شموع الجني المقسم دائماً مرئية
+                or (i <= _visual_post_until)  # ✅ SMART-VISUAL-WINDOW1: نافذة +120 شمعة 1m كاملة بعد كل حدث
+                or _is_visual_event_bar
                 or _exec_boundary_visual  # ✅ EXEC-1M — شموع حدّ فريم الشارت (انتقالات الزقزاق/الفيبو عند إحداثياتها)
                 or i == 0 or i == len(data) - 1
             )
@@ -4369,14 +4629,31 @@ class BacktestEngine:
                             f"بوابة التريلينق مغلقة ({_tr_gate_consec}/{_tr_exec_needed} شمعة{_green_tag} فوق {_tr_gate_ref_price:.8g})"
                         )
                     _st_v = indicators.get("ind_zzfetqe_ema_stack_ok")
-                    if _st_v is not None and float(_st_v) < 0.5:
+                    if _ab_ema_gate_enabled_global and _st_v is not None and float(_st_v) < 0.5:
                         _vc_blockers.append("رصة EMA الخمسة على الساعة غير مرتبة")
+                    _lmr_rc_v = indicators.get("ind_lmr_rsi_cross_ok")
+                    if _lmr_rc_v is not None and float(_lmr_rc_v) < 0.5:
+                        _vc_blockers.append("RSI الساعة الحي (14/14/2) تحت أو عند RSI اليومي الحي (10/14/12) — منع الشراء (LMR-RSI-CROSS1)")
+                    _lmr_rma_v = indicators.get("ind_lmr_rsi_ma_ok")
+                    if _lmr_rma_v is not None and float(_lmr_rma_v) < 0.5:
+                        _vc_blockers.append("RSI الساعة أو اليومي تحت أو عند المتوسط (MA) — منع الشراء (LMR-RSI-MA1)")
                     _lmr_v = indicators.get("ind_lmr_gate")
                     if _lmr_v is not None and float(_lmr_v) < 0.5:
                         _vc_blockers.append("بوابة الماكد والـ RSI الحية مغلقة (LMR-GATES1)")
                     _b9_v = indicators.get("ind_b9g_buy")
                     if _b9_v is not None and float(_b9_v) < 0.5:
                         _vc_blockers.append("بوابة الماكد والـ RSI الحية غير محققة (b9_macd_gates)")
+                    if (
+                        _pyr_max_dist_pct is not None
+                        and current_state != 'NEUTRAL'
+                        and (1 + len(extra_positions)) < max_concurrent
+                        and entry_price is not None and entry_price > 0
+                    ):
+                        _vc_pd_ok, _vc_pd_val = _check_pyr_max_dist(close_price, entry_price)
+                        if not _vc_pd_ok and _vc_pd_val is not None:
+                            _vc_blockers.append(
+                                f"ابتعاد السعر {_vc_pd_val:.2f}% عن الدخول الأول يتجاوز الحد {_pyr_max_dist_pct:.2f}% (منع الدخول الثاني/الثالث)"
+                            )
                     _e1500_v = indicators.get("ind_mtfema_value")
                     _e500_v = indicators.get("ind_zzfetqe_ema_500")
                     if _e1500_v is not None and not np.isnan(float(_e1500_v)):
@@ -4482,6 +4759,63 @@ class BacktestEngine:
                     visual_candle.trade_price = float(_en_price)
                     visual_candle.trade_size = float(_en_size)
                 
+                    def _build_signal_snapshot(_sig_i: int) -> Optional[Dict[str, Any]]:
+                        """✅ SIGNAL-SNAPSHOT1: لقطة رقمية حية لقيم MACD 3D/1D و RSI 1H/1D و LL و EMA لحظة شمعة الإشارة بالثانية."""
+                        try:
+                            if _sig_i < 0 or _sig_i >= len(data):
+                                return None
+                            _pdf = getattr(strategy_engine, "current_data_frame", None)
+                            _row = _pdf.iloc[_sig_i] if (_pdf is not None and _sig_i < len(_pdf)) else None
+                            def _g(_col: str) -> Optional[float]:
+                                if _row is None or _col not in _row.index:
+                                    return None
+                                _v = _row[_col]
+                                if isinstance(_v, pd.Series):
+                                    _d = _v.dropna()
+                                    _v = _d.iloc[0] if not _d.empty else None
+                                if _v is None:
+                                    return None
+                                try:
+                                    _f = float(_v)
+                                    return _f if np.isfinite(_f) else None
+                                except (TypeError, ValueError):
+                                    return None
+                            return {
+                                "signal_bar": int(_sig_i),
+                                "signal_timestamp": data.index[_sig_i].isoformat(),
+                                "signal_time_sec": int(timestamps_sec[_sig_i]),
+                                "signal_open": float(open_prices[_sig_i]),
+                                "signal_high": float(high_prices[_sig_i]),
+                                "signal_low": float(low_prices[_sig_i]),
+                                "signal_close": float(close_prices[_sig_i]),
+                                "macd_3d_line": _g("ind_lmr_macd_upper_line"),
+                                "macd_3d_signal": _g("ind_lmr_macd_upper_signal"),
+                                "macd_3d_hist": _g("ind_lmr_macd_upper_hist"),
+                                "macd_1d_line": _g("ind_lmr_macd_lower_line"),
+                                "macd_1d_signal": _g("ind_lmr_macd_lower_signal"),
+                                "macd_1d_hist": _g("ind_lmr_macd_lower_hist"),
+                                "macd_ok": _g("ind_lmr_macd_ok"),
+                                "rsi_1h_value": _g("ind_lmr_rsi_fast_value"),
+                                "rsi_1h_ma": _g("ind_lmr_rsi_fast_ma"),
+                                "rsi_1d_value": _g("ind_lmr_rsi_slow_value") if _g("ind_lmr_rsi_slow_value") is not None else _g("ind_lmr_rsi_value"),
+                                "rsi_1d_ma": _g("ind_lmr_rsi_slow_ma") if _g("ind_lmr_rsi_slow_ma") is not None else _g("ind_lmr_rsi_ma"),
+                                "rsi_ma_ok": _g("ind_lmr_rsi_ma_ok"),
+                                "rsi_cross_ok": _g("ind_lmr_rsi_cross_ok"),
+                                "rsi_cross_shade_on": _g("ind_lmr_rsi_cross_shade_on"),
+                                "lmr_gate": _g("ind_lmr_gate"),
+                                "zone_on": _g("ind_zzfetqe_zone_on") if _g("ind_zzfetqe_zone_on") is not None else _g("ind_zzfetq_zone_on"),
+                                "ll_gate_level": _g("ind_zzfetqe_ll_gate_level") if _g("ind_zzfetqe_ll_gate_level") is not None else _g("ind_zzfetq_ll_gate_level"),
+                                "ema_stack_ok": _g("ind_zzfetqe_ema_stack_ok"),
+                                "ema_50": _g("ind_zzfetqe_ema_50"),
+                                "ema_100": _g("ind_zzfetqe_ema_100"),
+                                "ema_200": _g("ind_zzfetqe_ema_200"),
+                            }
+                        except Exception:
+                            return None
+
+                    _sig_idx_entry = (i - 1) if (fill_model_str == "next_open" and i > 0) else i
+                    _entry_sig_snap = _build_signal_snapshot(_sig_idx_entry)
+
                     trade_points.append({
                         "timestamp": current_time,
                         "type": "entry",
@@ -4493,6 +4827,7 @@ class BacktestEngine:
                         "stop_loss": float(_en_sl),
                         "take_profit": float(_en_tp),
                         "indicators_snapshot": indicators,
+                        "signal_snapshot": _entry_sig_snap,
                         "decision_reason": executed_decision.reason if executed_decision else None,
                         "confidence": executed_decision.confidence if executed_decision else None,
                         "account_balance_before": account_balance,
@@ -4572,8 +4907,59 @@ class BacktestEngine:
                     })
             
                 # ✅ R55 — نقاط دخول/خروج المراكز الإضافية لهذه الشمعة
-                # (نفس عقد النقاط + مفتا sl/tp + وسم position_kind)
+                # (نفس عقد النقاط + مفتا sl/tp + وسم position_kind + signal_snapshot)
                 for _xe in extra_entries_bar:
+                    if isinstance(_xe, dict) and "signal_snapshot" not in _xe:
+                        _sig_idx_xe = (i - 1) if (fill_model_str == "next_open" and i > 0) else i
+                        try:
+                            _pdf_xe = getattr(strategy_engine, "current_data_frame", None)
+                            _row_xe = _pdf_xe.iloc[_sig_idx_xe] if (_pdf_xe is not None and 0 <= _sig_idx_xe < len(_pdf_xe)) else None
+                            def _gxe(_col: str) -> Optional[float]:
+                                if _row_xe is None or _col not in _row_xe.index:
+                                    return None
+                                _v = _row_xe[_col]
+                                if isinstance(_v, pd.Series):
+                                    _d = _v.dropna()
+                                    _v = _d.iloc[0] if not _d.empty else None
+                                if _v is None:
+                                    return None
+                                try:
+                                    _f = float(_v)
+                                    return _f if np.isfinite(_f) else None
+                                except (TypeError, ValueError):
+                                    return None
+                            _xe["signal_snapshot"] = {
+                                "signal_bar": int(_sig_idx_xe),
+                                "signal_timestamp": data.index[_sig_idx_xe].isoformat(),
+                                "signal_time_sec": int(timestamps_sec[_sig_idx_xe]),
+                                "signal_open": float(open_prices[_sig_idx_xe]),
+                                "signal_high": float(high_prices[_sig_idx_xe]),
+                                "signal_low": float(low_prices[_sig_idx_xe]),
+                                "signal_close": float(close_prices[_sig_idx_xe]),
+                                "macd_3d_line": _gxe("ind_lmr_macd_upper_line"),
+                                "macd_3d_signal": _gxe("ind_lmr_macd_upper_signal"),
+                                "macd_3d_hist": _gxe("ind_lmr_macd_upper_hist"),
+                                "macd_1d_line": _gxe("ind_lmr_macd_lower_line"),
+                                "macd_1d_signal": _gxe("ind_lmr_macd_lower_signal"),
+                                "macd_1d_hist": _gxe("ind_lmr_macd_lower_hist"),
+                                "macd_ok": _gxe("ind_lmr_macd_ok"),
+                                "rsi_1h_value": _gxe("ind_lmr_rsi_fast_value"),
+                                "rsi_1h_ma": _gxe("ind_lmr_rsi_fast_ma"),
+                                "rsi_1d_value": _gxe("ind_lmr_rsi_slow_value") if _gxe("ind_lmr_rsi_slow_value") is not None else _gxe("ind_lmr_rsi_value"),
+                                "rsi_1d_ma": _gxe("ind_lmr_rsi_slow_ma") if _gxe("ind_lmr_rsi_slow_ma") is not None else _gxe("ind_lmr_rsi_ma"),
+                                "rsi_ma_ok": _gxe("ind_lmr_rsi_ma_ok"),
+                                "rsi_cross_ok": _gxe("ind_lmr_rsi_cross_ok"),
+                                "rsi_cross_shade_on": _gxe("ind_lmr_rsi_cross_shade_on"),
+                                "lmr_gate": _gxe("ind_lmr_gate"),
+                                "zone_on": _gxe("ind_zzfetqe_zone_on") if _gxe("ind_zzfetqe_zone_on") is not None else _gxe("ind_zzfetq_zone_on"),
+                                "ll_gate_level": _gxe("ind_zzfetqe_ll_gate_level") if _gxe("ind_zzfetqe_ll_gate_level") is not None else _gxe("ind_zzfetq_ll_gate_level"),
+                                "ema_stack_ok": _gxe("ind_zzfetqe_ema_stack_ok"),
+                                "ema_50": _gxe("ind_zzfetqe_ema_50"),
+                                "ema_100": _gxe("ind_zzfetqe_ema_100"),
+                                "ema_200": _gxe("ind_zzfetqe_ema_200"),
+                            }
+                        except Exception:
+                            _xe["signal_snapshot"] = None
                     trade_points.append(_xe)
                 for _xx in extra_exits_bar:
                     trade_points.append(_xx)
@@ -4594,8 +4980,13 @@ class BacktestEngine:
                         _sp0.get("pnl_percentage") or 0.0)
                 
                 visual_candles.append(visual_candle)
+                _visual_emitted_indices.add(i)
                 t_visual += time.perf_counter() - t0
                 t_loop += time.perf_counter() - t_loop_start
+
+        # ✅ SMART-VISUAL-WINDOW1: ترتيب visual_candles زمنياً بعد الإدراج الخلفي لنافذة -120 شمعة (O(N log N) سريع جداً)
+        if _visual_backfilled_any and len(visual_candles) > 1:
+            visual_candles.sort(key=lambda _vc: _vc.timestamp)
 
         # إغلاق في نهاية البيانات
         if current_state != 'NEUTRAL' and trade_id:
@@ -5153,10 +5544,8 @@ class BacktestEngine:
         from datetime import datetime
         from typing import Dict
         
-        _dbg_rss("result:start")  # ✅ تشخيص OOM — مجس RSS
         # 1. استخدام حاسبة المقاييس
         metrics = self.metrics_calculator.calculate(trades, config.initial_capital)
-        _dbg_rss("result:metrics")
         
         execution_time = (datetime.utcnow() - execution_start).total_seconds()
         
@@ -5506,7 +5895,6 @@ class BacktestEngine:
         
         # 3. حساب منحنى الانخفاض
         drawdown_curve = self.metrics_calculator._calculate_drawdown_curve(equity_curve)
-        _dbg_rss("result:drawdown")
         
         # 4. حساب الحقول الإضافية المطلوبة
         basic_metrics = self.metrics_calculator._calculate_basic_metrics(trades)
@@ -5520,10 +5908,8 @@ class BacktestEngine:
         
         # 6. حساب أداء الرموز
         symbols_performance = self._calculate_symbols_performance(trades, config, visual_candles)
-        _dbg_rss("result:symbols_perf")
 
         indicator_data = {}
-        _dbg_rss("result:inddata_start")
         if visual_candles:
             # استخراج أسماء جميع المؤشرات من أول شمعة
             first_candle = visual_candles[0]
@@ -5549,8 +5935,7 @@ class BacktestEngine:
 
 
         # 7. إنشاء BacktestResult الكامل
-        _dbg_rss("result:inddata_end")
-        _res = BacktestResult(
+        return BacktestResult(
             # ★ الحقول الأساسية
             id=str(uuid.uuid4()),
             config=config,
@@ -5650,8 +6035,6 @@ class BacktestEngine:
             # ✅ R55 — صدى إعدادات المخاطر المطبّقة فعلاً (نفس risk_echo)
             effective_config=dict(math_audit.get("risk_echo") or {}),
         )
-        _dbg_rss("result:built")
-        return _res
 
 
 
