@@ -27,7 +27,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
 
@@ -57,6 +57,9 @@ async def reconcile(
     out: Dict[str, Any] = {
         "open_trades": 0, "updated": 0, "closed": 0,
         "errors": [], "balance": None, "ran_at_ms": storage.now_ms(),
+        # ✅ QUIET-POLL-V5.1: صفوف المراكز الحية الخام — تُخزّن لقطةً
+        # في حالة العامل فتخدم /positions/live دون أي نداء بايننس إضافي.
+        "exchange_positions": {},
     }
 
     # --- الرصيد الحي ---
@@ -75,12 +78,27 @@ async def reconcile(
             account.last_error = str(exc)[:500]
 
     # --- المراكز الحية من بايننس ---
-    positions: Dict[str, Dict[str, Any]] = {}
+    # ✅ HEDGE-SIDE-V5.4: مفتاح مزدوج (symbol, side) — في Hedge Mode تعيد
+    # بايننس صفاً منفصلاً لكل اتجاه على نفس الرمز، فكان الصف الأخير يطمس
+    # الآخر (تحديث شورت بسعر علامة اللونق وحبل صفقة أُغلق مركزها فعلاً).
+    # المطابقة أصبحت واعية بالاتجاه، ولقطة /positions/live تبقى مفتاحية
+    # بالرمز وحده (آخر صف يفوز) كما تعتمدها الواجهة وstats_today.
+    positions: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    snapshot_positions: Dict[str, Dict[str, Any]] = {}
     try:
         for p in await client.position_risk():
             amt = float(p.get("positionAmt", 0.0) or 0.0)
             if abs(amt) > 0:
-                positions[str(p.get("symbol"))] = p
+                pside = str(p.get("positionSide", "BOTH") or "BOTH")
+                if pside == "LONG":
+                    row_side = "LONG"
+                elif pside == "SHORT":
+                    row_side = "SHORT"
+                else:  # BOTH = one-way mode: direction from sign
+                    row_side = "LONG" if amt > 0 else "SHORT"
+                positions[(str(p.get("symbol")), row_side)] = p
+                snapshot_positions[str(p.get("symbol"))] = p
+        out["exchange_positions"] = snapshot_positions  # ✅ QUIET-POLL-V5.1
     except Exception as exc:  # noqa: BLE001
         out["errors"].append({"stage": "position_risk", "error": str(exc)})
         await session.commit()
@@ -95,7 +113,7 @@ async def reconcile(
 
     for trade in open_trades:
         try:
-            pos = positions.get(trade.symbol)
+            pos = positions.get((trade.symbol, trade.side))  # ✅ HEDGE-SIDE-V5.4
             if pos is not None:
                 # --- المركز ما زال مفتوحاً: تحديث القيم الحية ---
                 mark = float(pos.get("markPrice", 0.0) or 0.0)

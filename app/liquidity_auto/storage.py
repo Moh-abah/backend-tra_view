@@ -1,6 +1,25 @@
 # app/liquidity_auto/storage.py
 """✅ LIQ-FUTURES-24-7-MASTER — قاعدة البيانات المستقلة (SQLite WAL).
 
+✅ STATE-PERSIST-V5 (جولة 2026-12-09 — “لماذا لا يحفظ النظام حالته؟”):
+  السبب الجذري الميداني: القاعدة كانت تعيش في طبقة الحاوية المؤقتة
+  (/app/data) — أي إعادة بناء للحاوية (نشر V4) تمسحها بالكامل:
+  الصفقات + الحساب والمفاتيح المشفرة + الإعدادات + أرشيف الفيبو.
+  الطبقات الثلاث الجديدة:
+  1) نشر مستقر: LIQ_AUTO_DB_PATH يشير داخل volume دائم
+     (deploy/docker-compose.yml: liq_auto_state:/app/state) — بقاء
+      فيزيائي عبر كل إعادة بناء/نشر.
+  2) نسخ احتياطي دوّار (generation-2): liquidity_auto.db.bak + .bak.1
+      بجانب الملف الحي على الـvolume نفسه — يُكتب عبر sqlite3 backup API
+      (لقطة متسقة تشمل محتوى WAL) عند كل حدث مهم + مع كل نبضة (20ث)،
+      واسترجاع تلقائي عند الإقلاع إذا وُجد الملف الحي مفقوداً/تالفاً
+      والنسخة سلينة (حماية من تلف الملف نفسه — الطبقة الثانية).
+  3) تصدير/استيراد كامل JSON (GET /state/export · POST /state/import)
+      — نسخة خارجية قابلة للتنزيل تعيد بناء كل الجداول (المفاتيح تُنقل
+      مشفرة Fernet كما هي — لا سرّ يخرج plaintext أبداً).
+  عدادات اليوم أصبحت تعيش في القاعدة (عمود stats_today الموجود أصلاً —
+  صفر ترحيل: نفس الجداول الأربعة ونفس الأعمدة) وتُسترجع عند إقلاع العامل.
+
 عزل كامل 100% (الباب الثامن 8.1):
   * ملف قاعدة مستقل تماماً: data/liquidity_auto.db (SQLite + WAL) —
     لا يمس قاعدة الإنتاج PostgreSQL/SQLite القائمة ولا جداولها، ولا
@@ -21,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 import weakref
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,6 +74,14 @@ DB_PATH = Path(os.environ.get("LIQ_AUTO_DB_PATH", "") or DEFAULT_DB_PATH).resolv
 
 #: حالة التشغيل عبر العمال تُكتب هنا (صف الإعدادات id=1) — عقد /status
 STATUS_FRESH_SECONDS = 30
+
+# ---------------------------------------------------------------------------
+# ✅ STATE-PERSIST-V5 — مسارات النسخ الاحتياطية (تولد-2) بجوار الملف الحي
+# ---------------------------------------------------------------------------
+BACKUP_PATH = DB_PATH.with_suffix(DB_PATH.suffix + ".bak")
+BACKUP_PATH_OLD = DB_PATH.with_suffix(DB_PATH.suffix + ".bak.1")
+#: أقل فاصل بين نسختين متتاليتين (خنق — الحفظ المتكرر بلا جدوى إهدار)
+BACKUP_MIN_INTERVAL_SEC = 5.0
 
 
 class LABase(DeclarativeBase):
@@ -161,6 +189,12 @@ class LiqAutoConfig(LABase):
     engine_last_error = Column(String(500))
     last_retest_scan_at = Column(JSON, nullable=False, default=dict)  # {"1h": {"at_ms":…,"symbols":…}}
     stats_today = Column(JSON, nullable=False, default=dict)  # {"date":"YYYY-MM-DD", counters…}
+
+    # ✅ QUIET-POLL-V5.1: فاصل نداءات المطابقة على بايننس (ثوانٍ).
+    # كان ثابتاً 6ث = 30 نداء/دقيقة موقعة (43,200/يوم) — الآن 45ث افتراضياً
+    # قابل للتعديل من الواجهة [5..300]. TP/SL أوامر مرتاحة على المنصة
+    # تُنفّذ من بايننس نفسها — هذه الدورة للكشف والتحديث فقط.
+    reconcile_interval_sec = Column(Integer, nullable=False, default=45)
 
     updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
 
@@ -291,6 +325,126 @@ import threading  # noqa: E402 — قفل مزامنة التهيئة عبر ا�
 _init_lock = threading.Lock()
 _initialized = False
 
+# ===========================================================================
+# ✅ STATE-PERSIST-V5 — نظام النسخ الاحتياطي الدوّار + الاسترجاع التلقائي
+# ===========================================================================
+import shutil  # noqa: E402
+import sqlite3  # noqa: E402 — stdlib: backup API يأخذ لقطة متسقة تشمل WAL
+
+_backup_lock = threading.Lock()
+_backup_pending = threading.Event()
+_backup_flusher_started = False
+_backup_flusher_lock = threading.Lock()
+_last_backup_ts = 0.0
+_last_backup_at_iso: Optional[str] = None
+_last_restore_info: Dict[str, Any] = {"restored": False, "from": None, "at": None, "reason": None}
+
+
+def _candidate_ok(path: Path) -> bool:
+    """هل ملف النسخة مرشح صالح للاسترجاع؟ (موجود · غير فارغ · integrity سليم ·
+    فيه جدول الإعدادات) — أي استثناء = غير صالح."""
+    try:
+        if not path.exists() or path.stat().st_size <= 0:
+            return False
+        con = sqlite3.connect(str(path))
+        try:
+            row = con.execute("PRAGMA integrity_check").fetchone()
+            if not row or str(row[0]).lower() != "ok":
+                return False
+            names = {
+                r[0] for r in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            return "liq_auto_configs" in names
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _main_db_valid() -> bool:
+    """صلاحية الملف الحي بنفس معايير المرشح (يُستخدم قبل الاسترجاع)."""
+    try:
+        if not DB_PATH.exists() or DB_PATH.stat().st_size <= 0:
+            return False
+        con = sqlite3.connect(str(DB_PATH))
+        try:
+            row = con.execute("PRAGMA integrity_check").fetchone()
+            if not row or str(row[0]).lower() != "ok":
+                return False
+            names = {
+                r[0] for r in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            return "liq_auto_configs" in names
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _drop_sidecars() -> None:
+    """مسح ملفات -wal/-shm الجانبية بعد الاسترجاع (تُبنى من جديد نظيفة)."""
+    for suffix in ("-wal", "-shm"):
+        p = Path(str(DB_PATH) + suffix)
+        try:
+            if p.exists():
+                p.unlink()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _maybe_restore_db_at_boot() -> None:
+    """✅ الطبقة الثانية: استرجاع تلقائي عند الإقلاع قبل فتح أي محرك.
+
+    السيناريوهات المفترضة (كلها ميدانية):
+      * الملف الحي مفقود (حجم مطحون/مجلد مسح) و.bak سليمة ⇐ استرجاع.
+      * الملف الحي تالف (integrity_check != ok / bytes قمامة) و.bak سليمة ⇐ استرجاع
+        (الملف التالف يُنقل إلى .corrupt حتى لا يُفقد للتحقيق).
+      * .bak تالفة و.bak.1 سليمة ⇐ استرجاع من الأقدم.
+      * لا شيء سليم ⇐ إقلاع طبيعي بقاعدة جديدة (سلوك اليوم — بلا استرجاع كاذب).
+    تُستدعى من init_db() مرة واحدة لكل عملية — عكس العملية آمن (نسخ مطابقة).
+    """
+    global _last_restore_info
+    if _main_db_valid():
+        return  # الملف الحي سليم — لا استرجاع
+    reason = "missing"
+    if DB_PATH.exists():
+        reason = "corrupt"
+    for cand, label in ((BACKUP_PATH, ".bak"), (BACKUP_PATH_OLD, ".bak.1")):
+        if not _candidate_ok(cand):
+            continue
+        try:
+            if reason == "corrupt":
+                # نُبقي الملف التالف جانباً للتحقيق — لا نطمس الدليل
+                corrupt_keep = DB_PATH.with_suffix(DB_PATH.suffix + ".corrupt")
+                try:
+                    shutil.copy2(DB_PATH, corrupt_keep)
+                except Exception:  # noqa: BLE001
+                    pass
+            tmp_dest = DB_PATH.with_suffix(DB_PATH.suffix + ".restoring")
+            shutil.copy2(cand, tmp_dest)
+            _drop_sidecars()
+            os.replace(tmp_dest, DB_PATH)
+            _drop_sidecars()
+            _last_restore_info = {
+                "restored": True, "from": label,
+                "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "reason": reason,
+            }
+            logger.warning(
+                "liquidity_auto STATE-PERSIST: الملف الحي كان (%s) — استُرجعت القاعدة "
+                "تلقائياً من النسخة %s (الصفقات/الحساب/الإعدادات/الأرشيف عادت). "
+                "نسخة تالفة أُبقيت للتحقيق: %s",
+                reason, label, str(DB_PATH.with_suffix(DB_PATH.suffix + ".corrupt")) if reason == "corrupt" else "-",
+            )
+            return
+        except Exception:  # noqa: BLE001
+            logger.exception("liquidity_auto: محاولة الاسترجاع من %s فشلت", label)
+
+
 # جلسات لكل حلقة أحداث: حلقة uvicorn ≠ حلقة خيط العامل
 _makers: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, async_sessionmaker]" = (
     weakref.WeakKeyDictionary()
@@ -330,16 +484,52 @@ def _build_engine():
     return eng
 
 
+async def _migrate_v51_reconcile_interval(conn) -> None:
+    """✅ QUIET-POLL-V5.1 — ترحيل قواعد V1..V5 القائمة: إضافة عمود
+    reconcile_interval_sec (INTEGER NOT NULL DEFAULT 45) إن لم يوجد.
+
+    create_all لا يضيف أعمدة لجداول موجودة — هذا هو الجسر. يستخدم
+    PRAGMA table_info (يدويّاً بدل reflection) + ALTER TABLE ADD COLUMN
+    (SQLite يدعم NOT NULL مع ثابت فقط — 45 ثابت).
+    idempotent: وجود العمود ⇐ لا شيء. أي فشل يُسجل ولا يمنع الإقلاع.
+    ✅ FIX-T16.5: اسم الجدول يُشتق من الموديل (liq_auto_configs جمع) —
+    كان مكتوباً بالمفرد liq_auto_config ⇐ PRAGMA يعود فارغاً على قاعدة
+    حقيقية ⇐ الترحيل يُتخطى بصمت والعمود لا يُضاف أبداً (كشفه فحص
+    «بيانات الصف القائمة نجت» في T16.5).
+    """
+    try:
+        from sqlalchemy import text
+
+        tbl = LiqAutoConfig.__tablename__   # "liq_auto_configs" — من الموديل
+        res = await conn.execute(text(f"PRAGMA table_info({tbl})"))
+        cols = {str(r[1]) for r in res.fetchall()}
+        if cols and "reconcile_interval_sec" not in cols:
+            await conn.execute(text(
+                f"ALTER TABLE {tbl} "
+                "ADD COLUMN reconcile_interval_sec INTEGER NOT NULL DEFAULT 45"
+            ))
+            logger.info("liquidity_auto: ترحيل V5.1 — أُضيف عمود "
+                        "reconcile_interval_sec (افتراضي 45ث) لقاعدة قائمة")
+    except Exception:  # noqa: BLE001
+        logger.exception("liquidity_auto: ترحيل V5.1 فشل (غير قاتل)")
+
+
 async def init_db() -> None:
     """إنشاء الجداول الأربعة (CREATE TABLE IF NOT EXISTS) + بذر صف الإعدادات.
 
     آمن للاستدعاء المتكرر ومن عدة عمال (idempotent) — لا يمس أي جدول قائم.
+    ✅ STATE-PERSIST-V5: قبل أي شيء — استرجاع تلقائي إن كان الملف الحي
+    مفقوداً/تالفاً وتوجد نسخة سليمة (بلا هذا لا معنى لفتح محرك على قاعدة فارغة).
+    ✅ QUIET-POLL-V5.1: ترحيل ALTER — قواعد V1..V5 بلا العمود
+    reconcile_interval_sec تُرقّى هنا (create_all لا يضيف أعمدة لجداول قائمة).
     """
     global _initialized
+    _maybe_restore_db_at_boot()
     eng = _build_engine()
     try:
         async with eng.begin() as conn:
             await conn.run_sync(LABase.metadata.create_all)
+            await _migrate_v51_reconcile_interval(conn)
         # بذر صف الإعدادات id=1 إن لم يوجد
         maker = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False, autoflush=False)
         async with maker() as session:
@@ -489,6 +679,312 @@ async def count_open_trades(session: AsyncSession) -> int:
     )
 
 
+# ===========================================================================
+# ✅ STATE-PERSIST-V5 — النسخ الاحتياطي الفعلي (snapshot دوّار تولد-2)
+# ===========================================================================
+def _write_state_backup_unlocked() -> bool:
+    """لقطة متسقة عبر sqlite3 backup API (تشمل محتوى WAL) + تدوير تولد-2.
+
+    الترتيب: .bak الحالية ⇐ .bak.1 (نُطمس القديمة القديمة) ثم اللقطة
+    الجديدة ⇐ .bak. الكتابة عبر ملف مؤقت + os.replace (ذرية — لا توجد
+    لحظة يكون فيها .bak نصف مكتوب). يعيد True عند النجاح.
+    """
+    global _last_backup_ts, _last_backup_at_iso
+    if not DB_PATH.exists():
+        return False
+    tmp_path = BACKUP_PATH.with_suffix(BACKUP_PATH.suffix + ".tmp")
+    try:
+        src = sqlite3.connect(str(DB_PATH))
+        try:
+            dst = sqlite3.connect(str(tmp_path))
+            try:
+                src.backup(dst)  # لقطة متسقة حتى أثناء الكتابة المتزامنة
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        # تدوير: .bak ⇐ .bak.1 ثم اللقطة ⇐ .bak
+        if BACKUP_PATH.exists():
+            os.replace(BACKUP_PATH, BACKUP_PATH_OLD)
+        os.replace(tmp_path, BACKUP_PATH)
+        _last_backup_ts = time.time()
+        _last_backup_at_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return True
+    except Exception:  # noqa: BLE001
+        logger.exception("liquidity_auto STATE-PERSIST: كتابة النسخة الاحتياطية فشلت")
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
+def _backup_flush_loop() -> None:
+    """خيط خفي: ينتظر علم «معلّق» ثم ينفّذ لقطة بعد الخنق — أبداً لا يرفع."""
+    while True:
+        try:
+            _backup_pending.wait()
+            _backup_pending.clear()
+            # خنق: نبضة العامل تطلب كل 20ث — الحد الأدنى بين لقطتين 5ث
+            elapsed = time.time() - _last_backup_ts
+            if elapsed < BACKUP_MIN_INTERVAL_SEC:
+                time.sleep(max(0.0, BACKUP_MIN_INTERVAL_SEC - elapsed))
+            with _backup_lock:
+                _write_state_backup_unlocked()
+        except Exception:  # noqa: BLE001
+            logger.exception("liquidity_auto STATE-PERSIST: خيط النسخ تعطل (دورة جديدة)")
+            time.sleep(1.0)
+
+
+def _ensure_backup_flusher() -> None:
+    """إقلاع الخيط الخفي مرة واحدة فقط لكل عملية (كسول — عند أول طلب)."""
+    global _backup_flusher_started
+    if _backup_flusher_started:
+        return
+    with _backup_flusher_lock:
+        if _backup_flusher_started:
+            return
+        try:
+            t = threading.Thread(
+                target=_backup_flush_loop,
+                name="liq-auto-state-backup", daemon=True,
+            )
+            t.start()
+            _backup_flusher_started = True
+        except Exception:  # noqa: BLE001
+            logger.exception("liquidity_auto: إقلاع خيط النسخ فشل (غير قاتل)")
+
+
+def request_state_backup() -> None:
+    """طلب نسخة احتياطية — fire-and-forget من أي خيط (عامل/uvicorn).
+
+    أبداً لا يرفع ولا يحظر: يضبط العلم فقط والخيط الخفي ينفّذ بعد الخنق.
+    مواضع الطلب: إضافة/تعديل/حذف حساب · تعديل إعدادات · تنفيذ صفقة ·
+    إغلاق صفقة · الاستيراد · مع كل نبضة (20ث) — أقصى فقد نظري بين آخر
+    لقطة وحدث مهم = ثوانٍ معدودة على نفس الـvolume.
+    """
+    try:
+        _ensure_backup_flusher()
+        _backup_pending.set()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def force_state_backup() -> Dict[str, Any]:
+    """نسخة فورية متزامنة (POST /state/backup والبطارية) — تتجاوز الخنق."""
+    _ensure_backup_flusher()
+    _backup_pending.clear()
+    with _backup_lock:
+        ok = _write_state_backup_unlocked()
+    return {"ok": ok, **state_backup_info()}
+
+
+def state_backup_info() -> Dict[str, Any]:
+    """حالة الاستمرارية للعرض — بلوك persistence في عقد /status."""
+    files: List[Dict[str, Any]] = []
+    for p, role in ((BACKUP_PATH, "latest"), (BACKUP_PATH_OLD, "previous")):
+        try:
+            if p.exists():
+                files.append({
+                    "path": str(p), "role": role,
+                    "bytes": int(p.stat().st_size),
+                    "modified_at": datetime.fromtimestamp(
+                        p.stat().st_mtime, tz=timezone.utc
+                    ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                })
+        except Exception:  # noqa: BLE001
+            pass
+    corrupt_keep = DB_PATH.with_suffix(DB_PATH.suffix + ".corrupt")
+    return {
+        "enabled": True,
+        "db_path": str(DB_PATH),
+        "volume_note": "LIQ_AUTO_DB_PATH — ثبّتها على volume دائم في docker-compose (deploy/docker-compose.yml)",
+        "backup_files": files,
+        "last_backup_at": _last_backup_at_iso,
+        "restore_at_last_boot": dict(_last_restore_info),
+        "corrupt_kept_for_inspection": str(corrupt_keep) if corrupt_keep.exists() else None,
+        "min_interval_sec": BACKUP_MIN_INTERVAL_SEC,
+    }
+
+
+# ===========================================================================
+# ✅ STATE-PERSIST-V5 — تصدير/استيراد كامل JSON (الطبقة الثالثة)
+# ===========================================================================
+def _row_to_dict(row, table) -> Dict[str, Any]:
+    """تسطيح صف ORM إلى dict خام (datetime ⇐ ISO · JSON يبقى كما هو)."""
+    out: Dict[str, Any] = {}
+    for col in table.__table__.columns:
+        try:
+            v = getattr(row, col.name)
+        except AttributeError:
+            continue
+        if isinstance(v, datetime):
+            v = v.replace(tzinfo=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if v else None
+        out[col.name] = v
+    return out
+
+
+def _col_value_for_orm(v, col):
+    """تطبيع قيمة من JSON المصدر إلى نوع عمود ORM (ISO ⇐ datetime)."""
+    if v is None:
+        return None
+    if isinstance(col.type, DateTime) and isinstance(v, str):
+        try:
+            return datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            return None
+    return v
+
+
+async def export_state() -> Dict[str, Any]:
+    """نسخة كاملة من كل الحالة: الإعدادات + الحسابات (مفاتيح مشفرة كما هي —
+    لا يخرج plaintext أبداً؛ فك التشفير يتطلب LIQ_AUTO_MASTER_KEY نفسه) +
+    كل الصفقات + أرشيف الفيبو — جاهزة للتنزيل أو الاستيراد لاحقاً."""
+    await ensure_db()
+    maker = session_maker()
+    async with maker() as session:
+        cfg = await get_config_row(session)
+        accounts = (
+            await session.execute(select(LiqAutoAccount).order_by(LiqAutoAccount.id))
+        ).scalars().all()
+        trades = (
+            await session.execute(select(LiqAutoTrade).order_by(LiqAutoTrade.id))
+        ).scalars().all()
+        retest = (
+            await session.execute(select(LiqRetestSnapshot).order_by(LiqRetestSnapshot.id))
+        ).scalars().all()
+        try:
+            from app.liquidity_auto import VERSION  # lazy — بلا دائرية عند الاستيراد
+        except Exception:  # noqa: BLE001
+            VERSION = "unknown"
+        return {
+            "meta": {
+                "format": "liq-auto-state-v1",
+                "version": VERSION,
+                "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "db_path": str(DB_PATH),
+                "counts": {
+                    "accounts": len(accounts),
+                    "trades": len(trades),
+                    "retest_snapshots": len(retest),
+                },
+                "note": "المفاتيح مشفرة Fernet — تعمل عند الاستيراد بنفس LIQ_AUTO_MASTER_KEY",
+            },
+            "config": _row_to_dict(cfg, LiqAutoConfig),
+            "accounts": [_row_to_dict(a, LiqAutoAccount) for a in accounts],
+            "trades": [_row_to_dict(t, LiqAutoTrade) for t in trades],
+            "retest": [_row_to_dict(r, LiqRetestSnapshot) for r in retest],
+        }
+
+
+async def import_state(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """استرجاع نسخة مصدّرة داخل القاعدة الحالية — معاملة واحدة.
+
+    القواعد الصارمة:
+      * config: تطبيق كل الأعمدة المعروفة على صف id=1 (حالة المحرك والتشغيل
+        والإعدادات تعود كما كانت لحظة التصدير).
+      * accounts: upsert بالمعرّف — موجودة ⇐ تحديث كامل؛ جديدة ⇐ إدراج بنفس id.
+      * trades: dedup_key موجود مسبقاً ⇐ تخطي (لا تكرار أبداً — UNIQUE)؛
+        غير موجود ⇐ إدراج (id يُعطى تلقائياً إن اختلف).
+      * retest: تعارض (tf,symbol,first_break) ⇐ تخطي.
+    في النهاية: طلب نسخة احتياطية فورية للحالة الجديدة.
+    """
+    await ensure_db()
+    state = payload.get("state") if isinstance(payload.get("state"), dict) else payload
+    for key in ("config", "accounts", "trades", "retest"):
+        if key not in state or not isinstance(state[key], (dict, list)):
+            raise ValueError(f"نسخة الحالة ناقصة المفتاح {key!r} — المتوقع مخرجات GET /state/export")
+
+    counts = {"accounts_imported": 0, "accounts_updated": 0,
+              "trades_imported": 0, "trades_skipped_dedup": 0,
+              "retest_imported": 0, "retest_skipped": 0}
+    maker = session_maker()
+    async with maker() as session:
+        # 1) الإعدادات + حالة المحرك كما كانت لحظة التصدير
+        cfg = await get_config_row(session)
+        for col in LiqAutoConfig.__table__.columns:
+            if col.name in ("id",):
+                continue
+            if col.name in state["config"]:
+                setattr(cfg, col.name, _col_value_for_orm(state["config"][col.name], col))
+        await session.commit()
+
+        # 2) الحسابات — upsert بنفس المعرّف (مرجع account_id في الصفقات يبقى صحيحاً)
+        acc_by_id = {
+            a.id: a for a in (
+                await session.execute(select(LiqAutoAccount))
+            ).scalars().all()
+        }
+        for a_src in state["accounts"]:
+            try:
+                aid = int(a_src.get("id"))
+            except (TypeError, ValueError):
+                continue
+            existing = acc_by_id.get(aid)
+            if existing is not None:
+                target, bucket = existing, "accounts_updated"
+            else:
+                target = LiqAutoAccount(id=aid)
+                session.add(target)
+                bucket = "accounts_imported"
+                acc_by_id[aid] = target
+            for col in LiqAutoAccount.__table__.columns:
+                if col.name == "id":
+                    continue
+                if col.name in a_src:
+                    setattr(target, col.name, _col_value_for_orm(a_src[col.name], col))
+            counts[bucket] += 1
+        await session.commit()
+
+        # 3) الصفقات — dedup_key هو الحارس (تعارض ⇐ تخطي)
+        existing_dedups = {
+            t.dedup_key for t in (
+                await session.execute(select(LiqAutoTrade))
+            ).scalars().all()
+        }
+        for t_src in state["trades"]:
+            dk = t_src.get("dedup_key")
+            if not dk or dk in existing_dedups:
+                counts["trades_skipped_dedup"] += 1
+                continue
+            row = LiqAutoTrade()
+            for col in LiqAutoTrade.__table__.columns:
+                if col.name == "id":
+                    continue  # معرّف جديد تلقائي — dedup هو هوية الصفقة الفعلية
+                if col.name in t_src:
+                    setattr(row, col.name, _col_value_for_orm(t_src[col.name], col))
+            session.add(row)
+            existing_dedups.add(dk)
+            counts["trades_imported"] += 1
+        await session.commit()
+
+        # 4) أرشيف الفيبو — قيد الفريد (timeframe,symbol,first_break_time_ms)
+        existing_uniq = {
+            (s.timeframe, s.symbol, s.first_break_time_ms) for s in (
+                await session.execute(select(LiqRetestSnapshot))
+            ).scalars().all()
+        }
+        for r_src in state["retest"]:
+            key = (r_src.get("timeframe"), r_src.get("symbol"), r_src.get("first_break_time_ms"))
+            if key in existing_uniq:
+                counts["retest_skipped"] += 1
+                continue
+            row = LiqRetestSnapshot()
+            for col in LiqRetestSnapshot.__table__.columns:
+                if col.name == "id":
+                    continue
+                if col.name in r_src:
+                    setattr(row, col.name, _col_value_for_orm(r_src[col.name], col))
+            session.add(row)
+            existing_uniq.add(key)
+            counts["retest_imported"] += 1
+        await session.commit()
+
+    request_state_backup()
+    return {"imported": True, **counts}
+
+
 __all__ = [
     "LABase",
     "LiqAutoAccount",
@@ -496,6 +992,8 @@ __all__ = [
     "LiqAutoTrade",
     "LiqRetestSnapshot",
     "DB_PATH",
+    "BACKUP_PATH",
+    "BACKUP_PATH_OLD",
     "init_db",
     "ensure_initialized",
     "ensure_db",
@@ -504,6 +1002,11 @@ __all__ = [
     "get_active_account",
     "find_trade_by_dedup",
     "count_open_trades",
+    "request_state_backup",
+    "force_state_backup",
+    "state_backup_info",
+    "export_state",
+    "import_state",
     "now_ms",
     "ms_to_iso",
     "dt_to_iso",

@@ -1,0 +1,394 @@
+==============================================================================
+✅ LIQ-FUTURES-24-7-MASTER — حزمة اختبارات القبول الآلية
+==============================================================================
+قاعدة الاختبار المعزولة: /tmp/liq_auto_verify_xub8xola/liquidity_auto.db
+
+[T1] صفر الاستشراق — بتر الشموع عند شمعة الدخول (قبول §2)
+  ✅ نمط مكتمل بدخول مؤكد (launch=1.0) — أنماط بدخول: 1
+  ✅ البتر يعطي نفس الدخول (launch=1.0) — كامل=1.03 · مبتور=1.03
+  ✅ البتر يعطي نفس is_golden (launch=1.0) — كامل=True · مبتور=True
+  ✅ البتر يعطي نفس rebreak_time (launch=1.0)
+  ✅ نمط مكتمل بدخول مؤكد (launch=7e-05) — أنماط بدخول: 1
+  ✅ البتر يعطي نفس الدخول (launch=7e-05) — كامل=7.209999999999999e-05 · مبتور=7.209999999999999e-05
+  ✅ البتر يعطي نفس is_golden (launch=7e-05) — كامل=True · مبتور=True
+  ✅ البتر يعطي نفس rebreak_time (launch=7e-05)
+  ✅ نمط مكتمل بدخول مؤكد (launch=123.45) — أنماط بدخول: 1
+  ✅ البتر يعطي نفس الدخول (launch=123.45) — كامل=127.15350000000001 · مبتور=127.15350000000001
+  ✅ البتر يعطي نفس is_golden (launch=123.45) — كامل=True · مبتور=True
+  ✅ البتر يعطي نفس rebreak_time (launch=123.45)
+
+[T2] حارس الانزلاق ±2% — رفض 2.5% وقبول 1.9% (قبول §3)
+  ✅ انزلاق 2.5% رُفض skipped_slippage — status=skipped_slippage
+  ✅ سبب الرفض عربي بنسبة الانزلاق — ابتعد السعر بنسبة 2.50% (يتجاوز حد ±2.0%) عن سعر الإشارة
+  ✅ لا أمر سوق أُرسل عند الرفض
+  ✅ انزلاق 1.9% اجتاز الحارس ونُفذ — status=open
+  ✅ أمر السوق أُرسل بعد الاجتياز
+
+[T3] دقة Decimal — tickSize/stepSize بلا صيغة علمية أبداً
+  ✅ سعر 7.8923e-05 على tick 0.00000001 ⇐ 0.00007892 — وصل '0.00007892'
+  ✅ سعر 1234.567 على tick 0.01 ⇐ 1234.57 — وصل '1234.57'
+  ✅ سعر 0.85035 على tick 0.001 ⇐ 0.850 — وصل '0.850'
+  ✅ سعر 6.28318 على tick 0.05 ⇐ 6.30 — وصل '6.30'
+  ✅ سعر 1.23e-08 على tick 0.00000001 ⇐ 0.00000001 — وصل '0.00000001'
+  ✅ كمية 1234.5678 على step 0.001 ⇐ 1234.567 — وصل '1234.567'
+  ✅ كمية 0.000987 على step 0.001 ⇐ 0.000 — وصل '0.000'
+  ✅ كمية 999999.9 على step 1 ⇐ 999999 — وصل '999999'
+  ✅ كمية 0.5 على step 0.1 ⇐ 0.5 — وصل '0.5'
+  ✅ fmt_plain لا ينتج علمياً أبداً — 0.00000001
+
+[T4] التنفيذ الجاف — الخطوات الثماني بمعاملات حرفية (قبول §3)
+  ✅ التنفيذ اكتمل بحالة open — status=open
+  ✅ marginType=CROSSED أُرسل
+  ✅ leverage=MAX (50x من الشريحة الأولى) — [{'method': 'leverage', 'symbol': 'ALPHAUSDT', 'leverage': 50}]
+  ✅ أمر MARKET واحد للدخول
+  ✅ كمية الدخول = هامش$1 × 50 رافعة ÷ السعر — qty=0.5 (المتوقع 0.5)
+  ✅ أمر TAKE_PROFIT_MARKET واحد عبر /fapi/v1/algoOrder
+  ✅ أمر STOP_MARKET واحد عبر /fapi/v1/algoOrder
+  ✅ algoType=CONDITIONAL في TP وSL
+  ✅ closePosition=true في TP وSL
+  ✅ workingType=MARK_PRICE في TP وSL
+  ✅ priceProtect=TRUE في TP وSL
+  ✅ TP على حركة السعر +15% بtriggerPrice (وليس بالرافعة) — 115.00
+  ✅ SL على حركة السعر -7% بtriggerPrice (وليس بالرافعة) — 93.00
+  ✅ side=SELL للخروج من LONG
+  ✅ لا stopPrice ولا quantity ولا reduceOnly في مسار Algo (قاعدة -1106)
+  ✅ الصفقة محفوظة open بfill_price وleverage — fill=100.0 lev=50
+  ✅ algoId مخزّن في tp_order_id وsl_order_id (ترحيل ALGO-V1) — tp=1002 sl=1003
+
+[T5] منع التكرار dedup_key — نفس الإشارة لا تُنفذ مرتين
+  ✅ الإشارة المكررة رُفضت skipped_duplicate — status=skipped_duplicate
+  ✅ لا أمر سوق للإشارة المكررة
+
+[T6] طوارئ -2021 — فشل STOP_MARKET ⇐ إغلاق MARKET عكسي فوري
+liquidity_auto: SL فور-التفعيل لـ GAMMAUSDT — إغلاق طوارئ فوري
+  ✅ إغلاق طوارئ MARKET عكسي أُرسل — [{'method': 'order.MARKET.close', 'symbol': 'GAMMAUSDT', 'side': 'SELL', 'quantity': '0.5', 'reduceOnly': 'true'}]
+  ✅ reduceOnly=true في أمر الطوارئ
+  ✅ الصفقة أُغلقت (لا مركز بلا وقف أبداً) — status=closed_manual
+
+[T7] التخزين المستقل + تشفير Fernet + القناع a8f3••••91cd
+LIQ_AUTO_MASTER_KEY غير محدد — اشتُق مفتاح تشفير مفاتيح Binance من SECRET_KEY بنطاق liq-auto (تشغيل ساندبوكس؛ حدد LIQ_AUTO_MASTER_KEY في الإنتاج)
+  ✅ التشفير ينتج نصاً مشفراً غير المفتاح الأصلي
+  ✅ فك التشفير يعيد المفتاحين حرفياً
+  ✅ القناع بصيغة a8f3••••91cd — a8f3••••91cd
+  ✅ صف الإعدادات الافتراضي مطابق للوثيقة
+  ✅ القاعدة المستقلة في ملف مستقل تماماً — /tmp/liq_auto_verify_xub8xola/liquidity_auto.db
+  ✅ قيد UNIQUE على dedup_key يُفرض (إعادة التشغيل لا تكرر صفقة)
+
+[T8] العزل واللاإكسار — راوتر مستقل + بادئة صحيحة + استيراد آمن
+  ✅ كل نقاط الباب الخامس مسجلة تحت /api/v1/liquidity-auto/* — 12 نقطة
+  ✅ لا نقطة واحدة خارج البادئة المعزولة — []
+  ✅ صفر استيراد من كود المحركات القديمة (فيما عدا envelope/config للعقد) — مستورد: []
+
+[T9] منطق 💎 امتياز الانفجار + إلغاء كسر 0.75 + درجة score
+  ✅ has_initial_liquidity True (مضاعف 2.0 ≥ 1.4)
+  ✅ held_fibo_floor True (قاع 1.015 ≥ 0.85)
+  ✅ is_golden_explosion True 💎
+  ✅ score ضمن [65..100] لrebreak — 77
+  ✅ سيولة أولية 0.9 ⇐ is_golden_explosion False
+  ✅ كسر 0.75 ⇐ إلغاء النمط بلا دخول أبداً — ملغاة=1 دخول=0
+
+[T10] معادلات حسم المحاكاة — resolveOutcome/resolveShortOutcome حرفياً
+  ✅ LONG: هدف فقط ⇐ hit_tp
+  ✅ LONG: وقف فقط ⇐ hit_sl
+  ✅ LONG: تلامس مع clean_run للهدف ⇐ hit_tp
+  ✅ LONG: تلامس مع dd قبل القمة ⇐ hit_sl
+  ✅ LONG: بلا هدف ولا وقف ⇐ open
+  ✅ SHORT: هبوط للهدف ⇐ hit_tp
+  ✅ SHORT: صعود ضد الشورت ⇐ hit_sl
+  ✅ SHORT: تلامس مع clean_run ضد الشورت ⇐ hit_sl
+
+[T11] مخطط الطلبات — القوالب الجاهزة + التحقق من المدى
+  ✅ قالب 🏆 sieve_15_7 حرفي
+  ✅ قالب 🎯 sieve_20_10 حرفي
+  ✅ قالب ⚡ sieve_10_5 حرفي (بوابة trend)
+  ✅ gate_filter غير الصالح يُرفض
+  ✅ retest_timeframes غير الصالح يُرفض
+  ✅ retest_timeframes=[15m,1h] مقبول (تشغيل الفريمين معاً)
+
+[T12] فرز الغربال — شروط LONG/SHORT حرفياً من البابين 2.1/2.2
+  ✅ USDCUSDT مستقرة
+  ✅ PAXGUSDT مستقرة (ذهب مرجعي)
+  ✅ BTCUSDT ليست مستقرة
+  ✅ AAPLBUSDT سهم مرمّز
+  ✅ BNBUSDT ليست سهماً (استثناء حرفي)
+  ✅ إشارة كاملة الشروط تجتاز غربال LONG
+  ✅ launch_ext_pct = 10%
+  ✅ candle_usd_vol = 1.1M$
+  ✅ فريم مخالف يُرفض (timeframe_mismatch)
+  ✅ نوع إشارة مخالف يُرفض
+  ✅ سيولة شمعة < 500K$ تُرفض
+  ✅ vol_ratio 3.0 خارج [1.5..2.5] يُرفض
+  ✅ تمدد 80% خارج [4..65] يُرفض
+  ✅ تمدد 2% تحت 4% يُرفض
+  ✅ بوابة struct مع هيكل مكسور تُرفض
+  ✅ بوابة struct مع هيكل سليم تجتاز
+  ✅ إشارة فاسدة (هيكل مكسور + 2.6x + 10%) تجتاز غربال SHORT
+  ✅ TP/SL الشورت على السعر: 10%/6%
+  ✅ هيكل سليم يُرفض من الشورت (require_no_struct)
+  ✅ vol_ratio 2.0 < 2.5 يُرفض من الشورت
+
+[T13] ترحيل ALGO-V1 — Algo Order API (إصلاح -4120) + إصلاح إقلاع العامل
+  ✅ الجيل الجديد: POST /fapi/v1/algoOrder (لا /fapi/v1/order إطلاقاً)
+  ✅ معاملات Algo الحرفية: algoType=CONDITIONAL + triggerPrice + closePosition — [{'method': 'POST', 'path': '/fapi/v1/algoOrder', 'symbol': 'BTCUSDT', 'side': 'SELL', 'type': 'STOP_MARKET', 'algoType': 'CONDITIONAL', 'triggerPrice': '9300.00', 'closePosition': 'true', 'workingType': 'MARK_PRICE', 'priceProtect': 'TRUE'}]
+  ✅ extract_close_order_id يستخرج algoId من رد الجيل الجديد
+  ✅ extract_close_order_id يتعامل مع data.algoId وorderId
+  ✅ close_order_state: عضو openAlgoOrders ⇐ open
+  ✅ close_order_state: غائب عن openAlgoOrders ⇐ gone
+  ✅ كاش الجيل: _algo_api_available=True بعد نجاح Algo
+  ✅ إلغاء ذكي في الجيل الجديد: DELETE /fapi/v1/algoOrder بalgoId
+  ✅ الجيل الأقدم: تراجع تلقائي للمسار القديم POST /fapi/v1/order
+  ✅ المسار القديم بمعاملاته الحرفية (stopPrice + priceProtect=true)
+  ✅ كاش الجيل: _algo_api_available=False بعد 404 (لا إعادة محاولة)
+  ✅ بعد اكتشاف الجيل القديم: صفر محاولات Algo في النداءات التالية
+  ✅ إلغاء ذكي في الجيل الأقدم: DELETE /fapi/v1/order بorderId
+  ✅ close_order_state في الجيل الأقدم: NEW ⇐ open عبر get_order
+  ✅ -4509 (يتطلب مركزاً) يُرفع كما هو — لا تراجع خاطئ — code=-4509
+  ✅ التسوية أ: TP فعّل ⇐ hit_tp — hit_tp
+  ✅ التسوية أ: SL الناجي أُلغي (إلغاء ذكي) — [222]
+  ✅ التسوية ب: SL فعّل ⇐ hit_sl — hit_sl
+  ✅ التسوية ب: TP الناجي أُلغي — [111]
+  ✅ التسوية ج: إغلاق يدوي ⇐ closed_manual — closed_manual
+  ✅ التسوية ج: الأمران اليتيمان أُلطيا معاً — [111, 222]
+  ✅ التسوية د: اختفاء الأمرين + ربح موجب ⇐ hit_tp — hit_tp
+  ✅ التسوية هـ: اختفاء الأمرين + خسارة ⇐ hit_sl — hit_sl
+  ✅ التسوية و: تصفية قسرية ⇐ liquidated (أولوية الحسم) — liquidated
+  ✅ التسوية: realized_pnl_usd (صافي بعد العمولة) محفوظ — pnl=-0.42 comm=0.02
+  ✅ التسوية: exit_time_ms ويُصفَّر uPnL
+  ✅ مرآة النبض: بنية worker{running,started_at,pid} كاملة
+  ✅ مرآة النبض: balance/today/loops موجودة
+  ✅ BOOT-STATUS: عملية غير مالك + نبض طازج ⇐ worker_running=True
+  ✅ BOOT-STATUS: الرصيد من أعمدة الحساب (المطابقة كل ~6ث) — {'wallet_usdt': 5000.0, 'available_usdt': 4998.0, 'at_ms': 1796834154053}
+  ✅ BOOT-STATUS: started_at من مرآة النبض + pid مكشوف
+  ✅ BOOT-STATUS: نبض متقادم ⇐ worker_running=False (لا كذب)
+  ✅ BOOT-STATUS: المالك يرى ذاكرته أولاً
+
+[T13.6] حارس MIN_NOTIONAL بعد التقريب — سيناريو BTCUSDT الحي
+  ✅ BTCUSDT: التنفيذ نجح بعد رفع الكمية (لا رفض -4164) — status=open
+  ✅ BTCUSDT: الكمية رُفعت إلى 0.003 (143.1$ ≥ 100$ بعد floor) — [{'method': 'order.MARKET', 'symbol': 'BTCUSDT', 'side': 'BUY', 'quantity': '0.003', 'positionSide': None}]
+  ✅ رمز غالٍ برافعة منخفضة: رفض شفاف skipped_min_notional (لا كسر سقف الأمان) — status=skipped_min_notional
+  ✅ رمز غالٍ: صفر أوامر سوق أُرسلت
+
+[T13.7] LOCK-WATCH-V1 — تعافٍ ذاتي عند تحرر قفل الإقلاع (سباق إعادة التشغيل)
+  ✅ start مع قفل مشغول: True (دور API فقط) بلا خيط عامل
+  ✅ مراقب الاستحواذ الذاتي مسلّح (خيط حي)
+  ✅ تحرر القفل ⇐ إقلاع تلقائي للمحرك خلال ثوانٍ (لا موت صامت) — running=True
+فك تشفير مفتاح Binance فشل (LIQ_AUTO_MASTER_KEY مغاير؟) — أعيد نصاً فارغاً
+فك تشفير مفتاح Binance فشل (LIQ_AUTO_MASTER_KEY مغاير؟) — أعيد نصاً فارغاً
+  ✅ إيقاف نظيف بعد التعافي الذاتي
+  ✅ الحارس الوهمي تحرر عند الإيقاف
+
+[T13.8] DEADLOCK-FIX-V1 — عدادات اليوم بلا جمود (اختبار ضغط متزامن)
+  ✅ _bump_today المتزامن + قراءة الحالة: صفر جمود (كان يتجمد حياً) — acquired=True hammer_alive=False
+  ✅ العدادات تراكمت فعلاً (300×3 تراكم) — {'date': '2026-12-09', 'sieve_long_evaluated': 300, 'sieve_long_qualified': 0, 'sieve_short_evaluated': 0, 'sieve_short_qualified': 0, 'retest_scans': 0, 'retest_new_rebreaks': 0, 'executed': 300, 'skipped': 300, 'errors': 0}
+
+[T14.1] seconds_until_next_candle_close — التوقيت عند :00:15/:15:15/:30:15/:45:15
+  ✅ 17:59:50 · 15m ⇐ انتظار 25 ثانية (فحص عند 18:00:15) — got=25.0
+  ✅ 18:00:05 · 15m ⇐ يقفز للحد التالي 18:15:15 (المعادلة الصرفة — 910 ثانية) — got=910.0
+  ✅ 18:00:20 · 15m ⇐ الفحص التالي 18:15:15 (بعد 895 ثانية) — got=895.0
+  ✅ 18:10:51 · 15m ⇐ الفحص التالي 18:15:15 (بعد 264 ثانية — بدل 10:51 دقيقة تأخير أعمى) — got=264.0
+  ✅ 18:10:51 · 30m ⇐ الفحص التالي 18:30:15 (بعد 1164 ثانية) — got=1164.0
+  ✅ 17:59:50 · 1h ⇐ فحص رأس الساعة عند 18:00:15 (25 ثانية) — got=25.0
+  ✅ 18:00:20 · 1h ⇐ الفحص التالي 19:00:15 (3595 ثانية) — got=3595.0
+  ✅ الهبوط دائماً على حد الشمعة UTC + 15 ثانية (15m/30m/1h — أي لحظة)
+  ✅ رأس الساعة (minute==0): الفريمات الثلاثة مستحقة معاً عند 18:00:15 — due=['1h', '30m', '15m']
+  ✅ ترتيب الفحص عند رأس الساعة: 1h قبل 30m قبل 15m (الأكبر أولاً) — order=['1h', '30m', '15m']
+  ✅ 18:10:51: الفريم المستحق وحده 15m (يجد الساعة كاملة القادمة) — due=['15m']
+  ✅ الشبكة الفعالة: interval=15 ⇐ 15m→15 · 30m→30 · 1h→60 (جدول المواصفة)
+  ✅ الشبكة الفعالة: interval=30 ⇐ 15m يمدد لـ 30 (احترام إعداد المستخدم)
+  ✅ ضربة الذيل: 18:15:40 ⇐ نبضة عند 18:16:00 (20 ثانية — ذيل الربع الحالي) — got=20.0
+  ✅ ضربة الذيل: 18:00:30 ⇐ نبضة عند 18:01:00 (30 ثانية — قبل الدورية 45) — got=30.0
+  ✅ بعد الذيل: 18:16:10 ⇐ الدورية 45 ثانية (الذيل التالي 18:31:00 أبعد) — got=45.0
+
+[T14.2] حلقة الغربال — التقاط أحداث G-S1 + العدادات + dedup_key
+  ✅ حد الطزاجة لفريم 15m = 35 دقيقة حرفياً (2×15+5 — يغطي دورة R72 ذات الـ120 ثانية)
+  ✅ نافذة الجلب: 60 دقيقة لـ 15m و120 لـ 1h (عقد النقطة على candle_time)
+  ✅ حدث 15m عمره 10 دقائق ⇐ طازج للتقييم
+  ✅ حدث 15m عمره 50 دقيقة ⇐ متقادم (لا تنفيذ متأخر — الحارس ±2% يبقى للأحداث الحية)
+  ✅ النداء على /api/v1/radar/liquidity/live (قراءة فقط)
+  ✅ معاملات الجلب: timeframe=15m · signal_type=S1 · age_minutes=60 · page_size=100 — {'timeframe': '15m', 'signal_type': 'S1', 'age_minutes': 60, 'sort_by': 'newest', 'page': 1, 'page_size': 100}
+  ✅ sieve_long_evaluated ارتفع فور التقييم (2 حدثان طازجان — وليس بعد التنفيذ) — {'date': '2026-12-09', 'sieve_long_evaluated': 2, 'sieve_long_qualified': 1, 'sieve_short_evaluated': 2, 'sieve_short_qualified': 1, 'retest_scans': 0, 'retest_new_rebreaks': 0, 'executed': 2, 'skipped': 0, 'errors': 0}
+  ✅ sieve_short_evaluated ارتفع فور التقييم (2 حدثان طازجان) — {'date': '2026-12-09', 'sieve_long_evaluated': 2, 'sieve_long_qualified': 1, 'sieve_short_evaluated': 2, 'sieve_short_qualified': 1, 'retest_scans': 0, 'retest_new_rebreaks': 0, 'executed': 2, 'skipped': 0, 'errors': 0}
+  ✅ loops.sieve.last_events = 2 (كانت 0 ميدانياً قبل الإصلاح) — {'last_run_ms': 1796834155165, 'last_events': 2, 'last_error': None}
+  ✅ المتقادم (50 دقيقة) لم يُقيّم — العدادات 2 لا 3
+  ✅ sieve_long_qualified = 1 (ZETAUSDT اجتاز الغربال المشدد)
+  ✅ sieve_short_qualified = 1 (THETAUSDT اجتاز شروط الشورت)
+  ✅ نُفذت صفقتان فعلياً (LONG + SHORT) — {'date': '2026-12-09', 'sieve_long_evaluated': 2, 'sieve_long_qualified': 1, 'sieve_short_evaluated': 2, 'sieve_short_qualified': 1, 'retest_scans': 0, 'retest_new_rebreaks': 0, 'executed': 2, 'skipped': 0, 'errors': 0}
+  ✅ دخول MARKET واحد لكل صفقة (لا تكرار) — n=2
+  ✅ النبضة الثانية بنفس الأحداث ⇐ last_events=0 (لا إعادة تقييم) — {'last_run_ms': 1796834155176, 'last_events': 0, 'last_error': None}
+  ✅ العدادات لم تتغير في النبضة الثانية
+  ✅ بعد «إعادة التشغيل»: أعيد التقييم (العدادات من عداد اليوم الجديد)
+  ✅ عدم تكرار التنفيذ عبر dedup_key (UNIQUE): صفر دخول MARKET جديد — [{'method': 'exchangeInfo'}, {'method': 'exchangeInfo'}]
+  ✅ سُجّلت الرفوضات skipped_duplicate نظيفة (لا أخطاء) — {'date': '2026-12-09', 'sieve_long_evaluated': 2, 'sieve_long_qualified': 1, 'sieve_short_evaluated': 2, 'sieve_short_qualified': 1, 'retest_scans': 0, 'retest_new_rebreaks': 0, 'executed': 0, 'skipped': 2, 'errors': 0}
+  ✅ ZETAUSDT: صفقة واحدة فقط في السجل (dedup_key منع التكرار نهائياً) — n=1 status=open
+  ✅ THETAUSDT: صفقة SHORT واحدة فقط في السجل — n=1
+
+[T14.3] حارس المركز المفتوح مسبقاً على البورصة (إصلاح #4 SAGAUSDT)
+  ✅ مركز يدوي مفتوح مسبقاً ⇐ skipped_existing_exchange_position (لا binance-futures[400]) — status=skipped_existing_exchange_position
+  ✅ السبب عربي واضح: «يوجد مركز مفتوح بالفعل على هذه العملة في حساب Binance» — يوجد مركز مفتوح بالفعل على هذه العملة في حساب Binance (4000 SAGA) غير مسجل في النظام — تخطي حمايةً لمركزك اليدوي
+  ✅ حالة نظيفة — ليست error (لا تُحتسب ضمن الأخطاء)
+  ✅ لم يُرسل أي أمر دخول MARKET (لا مضاعفة المركز اليدوي)
+  ✅ السطر محفوظ في liq_auto_trades بالحالة النظيفة
+  ✅ مركز مسجل في liq_auto_trades ⇐ ليس مانعاً (النظام يدير عملاته) — status=open
+
+[T14.4] رفض الانزلاق يحفظ live_price_at_check وslippage_pct رقمياً (إصلاح #2 SAPIENUSDT)
+  ✅ انزلاق 10% > ±2% ⇐ skipped_slippage — status=skipped_slippage
+  ✅ live_price_at_check محفوظ رقمياً في القاعدة (110.0 — لم يعد null) — value=110.0
+  ✅ slippage_pct محفوظة رقمياً في القاعدة (10.0 — لم تعد null) — value=10.0
+  ✅ سبب عربي يذكر النسبة المحسوبة 10.00% — ابتعد السعر بنسبة 10.00% (يتجاوز حد ±2.0%) عن سعر الإشارة
+
+[T15.1] النسخ الاحتياطي الدوّار تولد-2 + الاسترجاع التلقائي عند الإقلاع
+  ✅ force_state_backup ⇐ ok:true مع ملفات النسخ موثقة — files=2
+  ✅ النسخة .bak موجودة وغير فارغة بجوار الملف الحي — bytes=102400
+  ✅ التدوير تولد-2: .bak.1 موجودة (جيل سابق محفوظ)
+  ✅ .bak.1 تحمل قيمة الجيل السابق (long_tp_pct=12.5)
+  ✅ .bak تحمل قيمة الجيل الأحدث (long_tp_pct=21.0)
+  ✅ .bak تحمل حساب V5 المشفر
+  ✅ الملف الحي مفقود فعلاً قبل الاسترجاع
+liquidity_auto STATE-PERSIST: الملف الحي كان (missing) — استُرجعت القاعدة تلقائياً من النسخة .bak (الصفقات/الحساب/الإعدادات/الأرشيف عادت). نسخة تالفة أُبقيت للتحقيق: -
+  ✅ استرجاع تلقائي: الملف الحي عاد من .bak
+  ✅ الإعدادات المسترجعة = آخر جيل (21.0) وليست افتراضية — got=21.0
+  ✅ الحساب المسترجع موجود بمفاتيحه المشفرة
+  ✅ الصفقة المسترجعة موجودة بحالتها open
+  ✅ restore_at_last_boot موثق في بلوك persistence — {'restored': True, 'from': '.bak', 'at': '2026-12-09T16:35:55Z', 'reason': 'missing'}
+liquidity_auto STATE-PERSIST: الملف الحي كان (corrupt) — استُرجعت القاعدة تلقائياً من النسخة .bak (الصفقات/الحساب/الإعدادات/الأرشيف عادت). نسخة تالفة أُبقيت للتحقيق: /tmp/liq_auto_verify_xub8xola/liquidity_auto.db.corrupt
+  ✅ تالف ⇐ استرجاع تلقائي + حفظ .corrupt للتحقيق
+  ✅ القاعدة المسترجعة بعد التلف تعمل (قراءة عادية)
+
+[T15.2] عدادات اليوم تُسترجع عند الإقلاع (لم تعد تصفر مع restart)
+  ✅ الاسترجاع يعيد True لمرآة اليوم
+  ✅ sieve_long_evaluated=7 بعد الإقلاع (كانت تتصفر مع كل restart) — {'date': '2026-12-09', 'sieve_long_evaluated': 7, 'sieve_long_qualified': 3, 'sieve_short_evaluated': 2, 'sieve_short_qualified': 1, 'retest_scans': 4, 'retest_new_rebreaks': 1, 'executed': 2, 'skipped': 1, 'errors': 0}
+  ✅ executed=2 وskipped=1 محفوظتان
+  ✅ التاريخ = يوم UTC الحالي
+  ✅ مرآة قديمة (أمس) لا تُسترجع — عدّاد يوم جديد يبدأ صفراً
+  ✅ لا تسرب لمفاتيح غريبة من المرآة إلى الحالة الحية
+
+[T15.3] تصدير/استيراد JSON كامل — ذهاباً وإياباً بعد مسح كامل
+  ✅ التصدير يحمل العدادات الصحيحة — acc=4 tr=20 rs=1
+  ✅ المفاتيح تُنقل مشفرة Fernet (تبدأ gAAAA) وليس plaintext
+  ✅ بعد المسح: صفر حسابات وصفر صفقات
+  ✅ الاستيراد: الحسابات عادت — {'imported': True, 'accounts_imported': 4, 'accounts_updated': 0, 'trades_imported': 20, 'trades_skipped_dedup': 0, 'retest_imported': 1, 'retest_skipped': 0}
+  ✅ الاستيراد: الصفقات عادت
+  ✅ الاستيراد: أرشيف الفيبو عاد
+  ✅ الإعدادات المستوردة كما كانت لحظة التصدير (21.0 + محرك مفعل)
+  ✅ الحساب المستورد موجود بالاسم
+  ✅ المفتاح المشفر المستورد قابل للفك بنفس plaintext
+  ✅ استيراد مزدوج ⇐ لا صفقات جديدة (تخطي dedup كامل) — {'imported': True, 'accounts_imported': 0, 'accounts_updated': 4, 'trades_imported': 0, 'trades_skipped_dedup': 20, 'retest_imported': 0, 'retest_skipped': 1}
+  ✅ لا توجد صفقات مكررة في القاعدة (العدد كما كان) — count=20
+
+[T15.4] عقد النقاط الجديدة /state/* + بلوك persistence + خطافات العامل
+  ✅ GET /state/export مسجلة تحت البادئة
+  ✅ POST /state/import مسجلة
+  ✅ POST /state/backup مسجلة
+  ✅ بلوك persistence في /status يحوي db_path وbackup_files
+  ✅ persistence يوثق لحظة آخر نسخة
+  ✅ نبضة العامل تطلب نسخة احتياطية كل 20ث (خطاف النبضة)
+  ✅ كل تنفيذ/رفض يستحق نسخة (خطاف التنفيذ)
+  ✅ إغلاق مراكز عبر المطابقة يستحق نسخة (خطاف reconcile)
+
+[T16] QUIET-POLL-V5.1 — هدوء نداءات المطابقة + اللقطة المشتركة
+  [T16.1] العمود + حدود المخطط + الشفافية
+  ✅ عمود reconcile_interval_sec موجود وافتراضه 45 — وصل 45
+  ✅ المخطط يرفض < 5 (ge=5)
+  ✅ المخطط يرفض > 300 (le=300)
+  ✅ المخطط يقبل 90
+  ✅ _config_public يعرض reconcile_interval_sec
+  [T16.2] الفاصل ديناميكي من الإعدادات (حصر [5..300] · فشل ⇐ 45)
+  ✅ قراءة 90
+  ✅ حصر الأعلى: 500 ⇐ 300
+  ✅ حصر الأدنى: 2 ⇐ 5
+  ✅ صفر/فارغ ⇐ الافتراضي 45
+  ✅ تعديل الواجهة يسري فوراً (77 بعد 90)
+  [T16.3] حلقة المطابقة بمعدل الفاصل + عميل دائم واحد
+liquidity_auto: جلب userTrades لـ SAGAUSDT فشل: '_CountingFakeClient' object has no attribute 'user_trades'
+liquidity_auto: جلب userTrades لـ V5USDT فشل: '_CountingFakeClient' object has no attribute 'user_trades'
+  ✅ الحلقة تتبع الفاصل الديناميكي (~6 دورات في ~1.05ث عند 0.15ث) — دورات=7
+  ✅ عميل دائم واحد لكل الحلقة (كان جديداً كل دورة) — إنشاءات=1
+  ✅ اللقطة كُتبت في حالة العامل
+  ✅ تغيّر المفاتيح ⇐ عميل جديد (وإلا يُعاد استخدام الدائم) — قبل=1 بعد=2
+  ✅ الإسقاط يمهد لإعادة البناء
+  ✅ الحلقة تنام على الفاصل من الإعدادات (لا ثابت 6ث)
+  ✅ _reconcile_once يستخدم العميل الدائم (لا close لكل دورة)
+  ✅ التوقف يغلق العميل الدائم
+  [T16.4] /positions/live من اللقطة — صفر نداءات إضافية
+  ✅ يُخدم من لقطة المطابقة (served_from) — served_from='reconcile_snapshot'
+  ✅ صفر نداءات بايننس لهذا الطلب
+  ✅ سعر العلامة من اللقطة (101.0) — positions=[{'trade_id': 2, 'symbol': 'TESTUSDT', 'source': 'sieve_long', 'source_ar': 'LONG غربال', 'side': 'LONG', 'is_golden_explosion': None, 'margin_type': 'CROSSED', 'margin_usd': 0.99862, 'leverage_used': 50, 'notional_usd': 49.931, 'quantity': 0.49, 'signal_price': 100.0, 'fill_price': 101.9, 'slippage_pct': 1.9, 'live_mark_price': 101.0, 'tp_price': 117.19, 'sl_price': 94.77, 'liquidation_price': 50.0, 'pnl_pct_on_price': -0.8832, 'roe_pct_on_margin': -44.1609, 'unrealized_pnl_usd': 0.25, 'mfe_pct': -0.8832, 'mae_pct': -0.8832, 'entry_time_iso': '2026-12-09T16:35:53Z', 'exchange_position_amt': 0.25}, {'trade_id': 3, 'symbol': 'ALPHAUSDT', 'source': 'sieve_long', 'source_ar': 'LONG غربال', 'side': 'LONG', 'is_golden_explosion': None, 'margin_type': 'CROSSED', 'margin_usd': 1.0, 'leverage_used': 50, 'notional_usd': 50.0, 'quantity': 0.5, 'signal_price': 100.0, 'fill_price': 100.0, 'slippage_pct': 0.0, 'live_mark_price': None, 'tp_price': 115.0, 'sl_price': 93.0, 'liquidation_price': None, 'pnl_pct_on_price': None, 'roe_pct_on_margin': None, 'unrealized_pnl_usd': 0.0, 'mfe_pct': None, 'mae_pct': None, 'entry_time_iso': '2026-12-09T16:35:53Z', 'exchange_position_amt': 0.0}, {'trade_id': 5, 'symbol': 'TESTUSDT', 'source': 'sieve_long', 'source_ar': 'LONG غربال', 'side': 'LONG', 'is_golden_explosion': None, 'margin_type': 'CROSSED', 'margin_usd': None, 'leverage_used': None, 'notional_usd': None, 'quantity': None, 'signal_price': None, 'fill_price': None, 'slippage_pct': None, 'live_mark_price': 101.0, 'tp_price': None, 'sl_price': None, 'liquidation_price': 50.0, 'pnl_pct_on_price': 1.0, 'roe_pct_on_margin': 1.0, 'unrealized_pnl_usd': 0.25, 'mfe_pct': 1.0, 'mae_pct': 1.0, 'entry_time_iso': None, 'exchange_position_amt': 0.25}, {'trade_id': 11, 'symbol': 'TESTUSDT', 'source': 'sieve_long', 'source_ar': 'LONG غربال', 'side': 'LONG', 'is_golden_explosion': None, 'margin_type': 'CROSSED', 'margin_usd': None, 'leverage_used': 50, 'notional_usd': None, 'quantity': 0.5, 'signal_price': None, 'fill_price': 100.0, 'slippage_pct': None, 'live_mark_price': 101.0, 'tp_price': None, 'sl_price': None, 'liquidation_price': 50.0, 'pnl_pct_on_price': 1.0, 'roe_pct_on_margin': 50.0, 'unrealized_pnl_usd': 0.25, 'mfe_pct': 1.0, 'mae_pct': 1.0, 'entry_time_iso': '2026-12-09T16:34:54Z', 'exchange_position_amt': 0.25}, {'trade_id': 12, 'symbol': 'BTCUSDT', 'source': 'sieve_long', 'source_ar': 'LONG غربال', 'side': 'LONG', 'is_golden_explosion': None, 'margin_type': 'CROSSED', 'margin_usd': 1.1448, 'leverage_used': 125, 'notional_usd': 143.1, 'quantity': 0.003, 'signal_price': 47700.0, 'fill_price': 47700.0, 'slippage_pct': 0.0, 'live_mark_price': None, 'tp_price': 54855.0, 'sl_price': 44361.0, 'liquidation_price': None, 'pnl_pct_on_price': None, 'roe_pct_on_margin': None, 'unrealized_pnl_usd': 0.0, 'mfe_pct': None, 'mae_pct': None, 'entry_time_iso': '2026-12-09T16:35:54Z', 'exchange_position_amt': 0.0}, {'trade_id': 14, 'symbol': 'ZETAUSDT', 'source': 'sieve_long', 'source_ar': 'LONG غربال', 'side': 'LONG', 'is_golden_explosion': None, 'margin_type': 'CROSSED', 'margin_usd': 1.0, 'leverage_used': 50, 'notional_usd': 50.0, 'quantity': 0.5, 'signal_price': 100.0, 'fill_price': 100.0, 'slippage_pct': 0.0, 'live_mark_price': None, 'tp_price': 115.0, 'sl_price': 93.0, 'liquidation_price': None, 'pnl_pct_on_price': None, 'roe_pct_on_margin': None, 'unrealized_pnl_usd': 0.0, 'mfe_pct': None, 'mae_pct': None, 'entry_time_iso': '2026-12-09T16:35:55Z', 'exchange_position_amt': 0.0}, {'trade_id': 15, 'symbol': 'THETAUSDT', 'source': 'sieve_short', 'source_ar': 'SHORT تصريف', 'side': 'SHORT', 'is_golden_explosion': None, 'margin_type': 'CROSSED', 'margin_usd': 1.0, 'leverage_used': 50, 'notional_usd': 50.0, 'quantity': 0.5, 'signal_price': 100.0, 'fill_price': 100.0, 'slippage_pct': 0.0, 'live_mark_price': None, 'tp_price': 90.0, 'sl_price': 106.0, 'liquidation_price': None, 'pnl_pct_on_price': None, 'roe_pct_on_margin': None, 'unrealized_pnl_usd': 0.0, 'mfe_pct': None, 'mae_pct': None, 'entry_time_iso': '2026-12-09T16:35:55Z', 'exchange_position_amt': 0.0}, {'trade_id': 18, 'symbol': 'SAGAUSDT', 'source': 'fibo_retest', 'source_ar': '💎 اختبار الفيبو', 'side': 'SHORT', 'is_golden_explosion': None, 'margin_type': 'CROSSED', 'margin_usd': 1.0, 'leverage_used': 50, 'notional_usd': 50.0, 'quantity': 0.5, 'signal_price': 100.0, 'fill_price': 100.0, 'slippage_pct': 0.0, 'live_mark_price': None, 'tp_price': 90.0, 'sl_price': 106.0, 'liquidation_price': None, 'pnl_pct_on_price': None, 'roe_pct_on_margin': None, 'unrealized_pnl_usd': 0.0, 'mfe_pct': None, 'mae_pct': None, 'entry_time_iso': '2026-12-09T16:35:55Z', 'exchange_position_amt': 0.0}, {'trade_id': 21, 'symbol': 'TESTUSDT', 'source': 'fibo_retest', 'source_ar': '💎 اختبار الفيبو', 'side': 'LONG', 'is_golden_explosion': True, 'margin_type': 'CROSSED', 'margin_usd': 1.0, 'leverage_used': 25, 'notional_usd': 25.0, 'quantity': 0.25, 'signal_price': 100.0, 'fill_price': 100.0, 'slippage_pct': None, 'live_mark_price': 101.0, 'tp_price': 115.0, 'sl_price': 93.0, 'liquidation_price': 50.0, 'pnl_pct_on_price': 1.0, 'roe_pct_on_margin': 25.0, 'unrealized_pnl_usd': 0.25, 'mfe_pct': 1.0, 'mae_pct': 1.0, 'entry_time_iso': '2023-11-14T22:13:20Z', 'exchange_position_amt': 0.25}]
+  ✅ الرصيد من اللقطة (5000)
+  ✅ عمر اللقطة معروض
+  ✅ المرآة في stats_today تخدم العمليات الأخرى — served_from='reconcile_snapshot'
+  ✅ لقطة >120ث ⇐ المسار البارد المباشر — served_from='exchange_direct' · clients=1
+  ✅ المسار البارد جلب الرصيد من بايننس
+  [T16.5] ترحيل V5→V5.1 (ALTER على قاعدة قائمة بلا العمود)
+  ✅ ALTER أضاف reconcile_interval_sec لقاعدة V5 قائمة
+  ✅ الصف القائم ورث الافتراضي 45 — وصل 45
+  ✅ بيانات الصف القائمة نجت (engine_enabled ظل True)
+  ✅ إعداد فيبو قديم نجت (15 دقيقة)
+  [T16.6] تصدير/استيراد بالعمود الجديد
+  ✅ التصدير يتضمن reconcile_interval_sec=77 — وصل 77
+  ✅ V5-export (بلا العمود) لا يمس القيمة الحالية (ظلت 33) — وصل 33
+  ✅ V5.1-export كامل يعيد 77 (ذهاباً وإياباً) — وصل 77
+  [T16.7] حساب الضغط قبل/بعد + عقد الشفافية
+  ✅ خفض النداءات ≥ 90% (1800/ساعة ⇐ 160/ساعة) — الخفض=91.1% (1800⇐160/ساعة)
+  ✅ بلوك reconcile في /status (فاصل + عمر اللقطة + ملاحظة الأمان)
+  ✅ عداد اللقطة يعرض مركزاً واحداً (TESTUSDT)
+
+[T17] MANUAL-EXEC-V5.2 — تنفيذ يدوي فوري لأقرب إشارة مع TP/SL
+  [T17.1] مخطط الطلب — side/افتراضات/حدود
+  ✅ الافتراضات: short + respect_sieve=True + ignore_slippage=False — side=short respect=True ignore=False
+  ✅ side يُطبَّع (LONG بمسافات ⇐ long)
+  ✅ side غير الصالح مرفوض (buy)
+  ✅ tp_pct=0 مرفوض (gt=0)
+  ✅ sl_pct=101 مرفوض (le=100)
+  [T17.2] _AccountSlippageView — تجاوز الحارس بلا لمس الحساب
+  ✅ max_slippage_pct مرفوع للصفقة وحدها (100)
+  ✅ بقية الخصائص مفوَّضة كما هي
+  ✅ id مفوَّض (7)
+  ✅ الحساب الأصلي لم يُلمس (2.0 كما كان)
+  ✅ مفتاح المسار الآلي لم يتغير (بلا لاحقة) — sieve_short:XUSDT:SHORT:1700000000000
+  ✅ مفتاح يدوي فريد لكل محاولة (باللاحقة) — manual_short:XUSDT:SHORT:1700000000000:1700000000999
+  [T17.3] تنفيذ يدوي كامل — يختار المؤهل (ALPHA) لا الأحدث (GAMMA)
+  ✅ الحالة open — status=open reason=None
+  ✅ الصفقة manual_short على ALPHAUSDT — source=manual_short symbol=ALPHAUSDT
+  ✅ الإشارة المختارة اجتازت غربال الشورت
+  ✅ TP/SL من إعدادات الشورت (10%/6%) — tp=10.0 sl=6.0
+  ✅ سعرا TP/SL محسوبان للشورت (أقل/أعلى من الدخول) — tp=90.0 sl=106.0
+  [T17.4] dedup مستقل — auto-skip لا يمنع اليدوي واليدوي لا يتكرر
+  ✅ إشارة قُفزت تلقائياً تُنفَّذ يدوياً (open) — status=open
+  ✅ اليدوي نفسه لا يتكرر (skipped_duplicate) — status=skipped_duplicate
+  [T17.5] لا مؤهل ⇐ رفض صريح · respect_sieve=false ⇐ الأحدث كما هو
+  ✅ لا مؤهل ⇐ NO_QUALIFIED_SIGNAL صريح — code=NO_QUALIFIED_SIGNAL
+  ✅ respect_sieve=false ينفّذ أحدث حدث (TESTUSDT open) — status=open sym=TESTUSDT
+  [T17.6] حارس الانزلاق — يعمل ويُتجاوز بقرار صريح فقط
+  ✅ انزلاق 15% ⇐ skipped_slippage (الحارس يعمل) — status=skipped_slippage slip=15.0
+  ✅ ignore_slippage=true ⇐ open رغم الانزلاق (قرار صريح) — status=open
+  ✅ إعداد الحارس في الحساب لم يتغير (2.0) — max_slippage_pct=2.0
+  [T17.7] عقود الأخطاء — رمز مجهول/لا أحداث/لا حساب
+  ✅ رمز بلا أحداث ⇐ SIGNAL_NOT_FOUND — code=SIGNAL_NOT_FOUND
+  ✅ لا أحداث حية ⇐ NO_LIVE_SIGNALS — code=NO_LIVE_SIGNALS
+  ✅ لا حساب مفعّل ⇐ NO_ACTIVE_ACCOUNT — code=NO_ACTIVE_ACCOUNT
+  [T17.8] السجل — كل المحاولات اليدوية مسجلة بلا ناجٍ
+  ✅ كل صفقات manual_* مسجلة (open + skipped_*) — count=6 statuses=['open', 'skipped_duplicate', 'skipped_slippage']
+  ✅ dedup_key يدوي مستقل عن الآلي (manual_short:...) — prefix ok
+
+[T18] HEDGE-SIDE-V5.4 — تسمية منع التكرار + مطابقة Hedge Mode
+  [T18.1] تسمية منع التكرار — «يوجد مركز LONG مفتوح» لتكرار LONG
+  ✅ تكرار LONG فوق LONG مفتوح ⇐ skipped_duplicate — status=skipped_duplicate
+  ✅ السبب يذكر «يوجد مركز LONG مفتوح» (الاتجاه الفعلي) — يوجد مركز LONG مفتوح على HEDGEUSDT بنفس الاتجاه — منع التكرار
+  ✅ السبب لا يحتوي SHORT إطلاقاً (لا تسمية معكوسة) — يوجد مركز LONG مفتوح على HEDGEUSDT بنفس الاتجاه — منع التكرار
+  ✅ الصف المحفوظ بالقاعدة يحمل الرسالة المصححة نفسها — db_reason='يوجد مركز LONG مفتوح على HEDGEUSDT بنفس الاتجاه — منع التكرار'
+  [T18.2] مطابقة Hedge Mode — صفوف LONG/SHORT منفصلة لنفس الرمز
+  ✅ LONG على HEDGEUSDT سُوّي closed_manual (مركزه غاب من البورصة) — status=closed_manual
+  ✅ SHORT على نفس الرمز ظل مفتوحاً بسعر علامته هو (222.0) — status=open mark=222.0
+  ✅ TWOUSDT LONG يرى 111.0 (لم يُطمس بسعر صف الشورت الأخير) — status=open mark=111.0
+  ✅ TWOUSDT SHORT يرى سعر علامته 222.0 — status=open mark=222.0
+  ✅ صف BOTH (amt>0، One-Way) يطابق صفقة ONEWUSDT LONG بسعر 150.0 — status=open mark=150.0
+  ✅ اللقطة المصدَّرة symbol-keyed وآخر صف يفوز (TWOUSDT ⇐ SHORT) — keys=['HEDGEUSDT', 'ONEWUSDT', 'TWOUSDT']
+  ✅ اللقطة قابلة للتسلسل JSON (أمان stats_today و/positions/live)
+  ✅ عدادات دورة نظيفة: updated≥3 · closed≥1 · errors=0 — updated=4 closed=15 errors=[]
+
+[LIVE] اختبار اتصال Binance Futures Testnet (اختياري — يتطلب مفاتيح البيئة)
+  ⏭ متخطى — عرّف LIQ_AUTO_TESTNET_KEY/LIQ_AUTO_TESTNET_SECRET لتشغيله
+
+==============================================================================
+النتيجة: ✅ 304 نجح · ❌ 0 فشل
+==============================================================================

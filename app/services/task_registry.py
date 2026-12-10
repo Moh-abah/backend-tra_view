@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time as _time_mod
@@ -31,7 +32,11 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func, select, text, update
 
 from app.config import settings
-from app.database.session import AsyncSessionLocal, with_lock_retry
+from app.database.session import (
+    AsyncSessionLocal,
+    build_isolated_session_maker,
+    with_lock_retry,
+)
 
 logger = logging.getLogger("app.services.task_registry")
 
@@ -665,3 +670,171 @@ async def get_registry_status(task_id: str) -> Optional[Dict[str, Any]]:
             pass
 
     return status_payload(row)
+
+
+# ==========================================================================
+# ✅ HEARTBEAT-WATCHDOG1 — نبض مستقل عن حلقة الأحداث لمهام الباك-تست الطويلة
+# ==========================================================================
+# المشكلة المُثبتة (بلاغات #10002394→#10002406 — BNBUSDT 1m من 2021-07-01):
+# _execute_backtest يحدّث صف السجل فقط عند حدود المراحل (8% fetch → 25%
+# simulate → 80% compute → 92% save). داخل المرحلة الواحدة يسكن «صمت
+# تام»: جلب مئات آلاف الشموع من Binance + محاكاة شمعة-بشمعة (ساعات)
+# + حفظ نتيجة ضخمة — كل ذلك بلا أي كتابة على الصف. reap_stale() يحصد
+# أي صف PROGRESS لم يُحدَّث منذ REAP_SECONDS (1800s) فتُعلَن مهمة حيّة
+# تعمل فعلاً «فاشلة: stale» بينما العامل يستمر بالحساب ساعات بلا فائدة.
+#
+# لماذا خيط POSIX وليس coroutine؟ المحاكاة داخل المحرك async لكنها
+# CPU-bound (حلقة شمعة-بشمعة بلا awaits تُجوّع حلقة الأحداث) — أي
+# coroutine نبض على نفس الحلقة يُجوَّع معها. الخيط يُجدول عبر مفتاح GIL
+# الدوري (5ms) فيعمل حتى أثناء أثقل محاكاة، ويكتب عبر مصنع جلسات معزول
+# (نمط R14.1 — NullPool خاص بالخيط) فلا يتقاطع مع حلقة المهمة إطلاقاً.
+#
+# الضمانات:
+#   * يحدّث updated_at فقط (والتقدم/الرسالة إن وُجدت في holder) — لا يمس
+#     phase/الحالة النهائية؛ شرط WHERE state='PROGRESS' يمنع أي كتابة
+#     فوق صف أنهى (شفاء/فشل) — لا «إحياء» أبداً.
+#   * فشل أي نبضة يُسجَّل فقط — النبض لا يوقف المهمة أبداً (نفس فلسفة
+#     register/update: «تحديثات التقدم لا تقتل التشغيل»).
+#   * stop() في finally للمسار الرئيسي — بموت العملية يموت الخيط معها
+#     فيتحوّل الصف لبيانات قديمة ويحصده الـreaper كما يجب (الإشارة
+#     تبقى صادقة: حيّ = يعمل فعلاً).
+#   * سقف الفترة دائماً ≤ REAP_SECONDS/4 (وإن عُطّل الحصاد REAP=0 فالفترة
+#     الافتراضية 60s تبقى لتحديث عمر النبض في الواجهة).
+# ==========================================================================
+def heartbeat_interval_seconds() -> float:
+    """فترة النبض — BT_HEARTBEAT_SECONDS (افتراضي 60s) مع تقييد أمان."""
+    import os
+
+    try:
+        env_s = float(os.environ.get("BT_HEARTBEAT_SECONDS", 60) or 60)
+    except (TypeError, ValueError):
+        env_s = 60.0
+    interval = max(10.0, min(env_s, 3600.0))
+    if REAP_SECONDS > 0:
+        interval = min(interval, max(5.0, REAP_SECONDS / 4.0))
+    return interval
+
+
+class HeartbeatWatchdog:
+    """نبض مستقل للمهمة رقم task_id — خيط خفي يكتب updated_at دورياً.
+
+    holder: قاموس اختياري يملؤه المسار الرئيسي بتقدم حي، مثال:
+        holder["progress"] = 42.7        # نسبة مئوية 0..100
+        holder["message"]  = "المحاكاة: 120k/500k شمعة (24%)"
+    يُنشر في أول نبضة متوفرة (لا يُنشر شيء إن كان فارغاً — تكفي updated_at
+    لإبقاء الصف «حياً»، وهو أقل تدخل ممكن في واجهة المستخدم).
+    """
+
+    def __init__(self, task_id, holder=None):
+        self._task_id = int(task_id)
+        self._holder = holder if holder is not None else {}
+        self._interval = heartbeat_interval_seconds()
+        self._stop_evt = threading.Event()
+        self._thread = None
+        self._ticks = 0
+        self._errors = 0
+
+    # -- دورة الحياة -----------------------------------------------------
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return self
+        self._stop_evt.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"hb-watchdog-{self._task_id}",
+            daemon=True,
+        )
+        self._thread.start()
+        return self
+
+    def stop(self, timeout: float = 8.0):
+        self._stop_evt.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._thread = None
+
+    @property
+    def ticks(self) -> int:
+        return self._ticks
+
+    # -- الحلقة -----------------------------------------------------------
+    def _run(self):
+        self._tick()  # نبضة فورية عند البدء
+        while not self._stop_evt.wait(self._interval):
+            if self._stopped_row():
+                break
+            self._tick()
+
+    def _stopped_row(self) -> bool:
+        """توقف مبكر إذا ترك الصف حالة PROGRESS (أنهى/حُصد)."""
+        try:
+            row = asyncio.run(self._fetch_state())
+            return row != "PROGRESS"
+        except Exception:  # noqa: BLE001 — استطلاع أفضل-جهد
+            return False
+
+    async def _fetch_state(self):
+        from app.models.backtest_task import BacktestTask
+
+        session_maker, iso_engine = build_isolated_session_maker()
+        try:
+            async with session_maker() as db:
+                res = await db.execute(
+                    select(BacktestTask.state).where(
+                        BacktestTask.id == self._task_id
+                    )
+                )
+                return res.scalar_one_or_none()
+        finally:
+            try:
+                await iso_engine.dispose()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _tick(self):
+        """نبضة واحدة — محرك/جلسة معزولان على حلقة خاصة بالخيط."""
+        import asyncio as _aio
+
+        async def _touch() -> None:
+            from app.models.backtest_task import BacktestTask
+
+            values: Dict[str, Any] = {"updated_at": _now()}
+            try:
+                prog = self._holder.get("progress")
+                msg = self._holder.get("message")
+                if prog is not None:
+                    values["progress"] = max(0.0, min(100.0, float(prog)))
+                if msg:
+                    values["message"] = str(msg)[:500]
+            except Exception:  # noqa: BLE001 — holder مشترك؛ قراءة متسامحة
+                pass
+            session_maker, iso_engine = build_isolated_session_maker()
+            try:
+                async with session_maker() as db:
+                    await db.execute(
+                        update(BacktestTask)
+                        .where(
+                            BacktestTask.id == self._task_id,
+                            BacktestTask.state == "PROGRESS",
+                        )
+                        .values(values)
+                    )
+                    await db.commit()
+            finally:
+                try:
+                    await iso_engine.dispose()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        try:
+            _aio.run(_touch())
+            self._ticks += 1
+            logger.debug(
+                "[HB1] task %s alive (tick #%d)", self._task_id, self._ticks
+            )
+        except Exception:  # noqa: BLE001 — النبض لا يوقف المهمة أبداً
+            self._errors += 1
+            logger.warning(
+                "[HB1] task %s heartbeat tick failed (non-fatal, #%d)",
+                self._task_id, self._errors,
+            )

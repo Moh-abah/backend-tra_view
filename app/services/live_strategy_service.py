@@ -88,15 +88,20 @@
 """
 import asyncio
 import copy
+import functools
 import hashlib
 import json
 import logging
 import math
+import multiprocessing
 import os
+import pickle
 import random
 import re
 import threading
 import time as _time
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -1551,9 +1556,139 @@ async def _evaluate_full(
                 logger.warning(
                     "LIVE-SYNC1: فشل جلب فريم القاطع الأدق %s (%s) — "
                     "التقييد التاريخي يسود", tf, symbol)
+    # ✅ FREEZE-FIX1 — الحساب الثقيل في عملية منفصلة (نهاية تجمّد الحلقة):
+    # خيط asyncio.to_thread يتشارك الـGIL مع حلقة HTTP في العملية نفسها —
+    # حساب المحرك (2001 شمعة × 47 عمود مؤشرات) CPU خالص يخنق الـGIL فتتجوّع
+    # حلقة uvicorn التي تخدم الطلبات في نفس العملية (وبها محركات R70/R72)
+    # ⇒ الاتصالات المعلقة تستنزف حد المتصفح (6 اتصالات/origin) ⇒ «النظام
+    # كله متجمد». العزل في ProcessPoolExecutor (عملية ابن fork) يلغي اشتراك
+    # الـGIL نهائياً: حلقة HTTP تظل مستجيبة 100% أثناء التقييم.
+    return await _run_heavy_compute(
+        df_raw, symbol, market, timeframe, strategy_key, now,
+        param_overrides, strategy_config_full, ltf_frames or None, window_candles,
+    )
+
+
+# ------------------------------------------------------------------
+# ✅ FREEZE-FIX1 — منفّذ الحساب الثقيل المعزول (عملية مستقلة بلا GIL)
+# ------------------------------------------------------------------
+_compute_pool: Optional["ProcessPoolExecutor"] = None
+_compute_pool_lock = threading.Lock()
+_compute_pool_failed = 0          # عدّاد فشل (لتراجع تلقائي للخيط بعد عطلات متتالية)
+
+
+def _compute_mode() -> str:
+    """process (افتراضي) | thread (تراجع بلا كود عبر LIVE_SIG_COMPUTE=thread)."""
+    mode = (os.getenv("LIVE_SIG_COMPUTE") or "").strip().lower()
+    return mode if mode in ("process", "thread") else "process"
+
+
+def _pool_ping() -> str:
+    """علامة حياة لعملية الحساب — تُستخدم لتسخين المسبح عند الإنشاء
+    (يدفع كلفة استيراد الوحدات في الأبناء مسبقاً قبل أول تقييم حقيقي)."""
+    return "FREEZE-FIX1:compute-pool-ready"
+
+
+def _pool_env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name) or default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _get_compute_pool():
+    """مسبح عمليات معزول كسول ومحمي — ينشأ مرة واحدة عند أول تقييم.
+
+    forkserver (الافتراضي): خادم نظيف يُفرخ منه الأبناء — الأبناء بلا
+    أقفال/خيوط موروثة من الأب (لا خطر deadlock تخليلي) وتدفع كلفة
+    الاستيراد مرة واحدة عند أول مهمة. قابل للتبديل عبر LIVE_SIG_POOL_CTX
+    (forkserver | spawn | fork) حسب بيئة التشغيل.
+    """
+    global _compute_pool
+    if _compute_pool is not None:
+        return _compute_pool
+    with _compute_pool_lock:
+        if _compute_pool is not None:
+            return _compute_pool
+        size = _pool_env_int("LIVE_SIG_POOL_SIZE", 1)
+        ctx_name = (os.getenv("LIVE_SIG_POOL_CTX") or "").strip().lower() or "forkserver"
+        try:
+            mp_ctx = multiprocessing.get_context(ctx_name)
+        except ValueError:  # اسم سياق غير معروف — ارجع للأمين
+            mp_ctx = multiprocessing.get_context("forkserver")
+        pool = ProcessPoolExecutor(max_workers=size, mp_context=mp_ctx)
+        _compute_pool = pool
+        logger.info(
+            "FREEZE-FIX1: عُزل حساب الإشارة الحية في مسبح عمليات "
+            "(size=%d, ctx=%s, mode=%s) — حلقة HTTP لا تتقاسم الـGIL مع التقييم بعد الآن",
+            size, ctx_name, _compute_mode())
+        # تسخين: يدفع استيراد الوحدات في الابن الآن لا عند أول إشارة حقيقية
+        try:
+            pool.submit(_pool_ping)
+        except Exception:  # noqa: BLE001 — تسخين على أفضل جهود
+            pass
+        return _compute_pool
+
+
+def _drop_compute_pool() -> None:
+    """إسقاط مسبح معطوب — يُعاد إنشاؤه عند الطلب التالي (شفاء ذاتي)."""
+    global _compute_pool
+    with _compute_pool_lock:
+        pool, _compute_pool = _compute_pool, None
+    try:
+        if pool is not None:
+            pool.shutdown(wait=False)
+    except Exception:  # noqa: BLE001 — إغلاق مسبح معطوب لا يرفع أبداً
+        pass
+
+
+async def _run_heavy_compute(
+    df_raw: Optional[pd.DataFrame],
+    symbol: str, market: str, timeframe: str, strategy_key: str,
+    now: datetime,
+    param_overrides: Optional[Dict[str, Any]] = None,
+    strategy_config_full: Optional[Dict[str, Any]] = None,
+    ltf_frames: Optional[Dict[str, pd.DataFrame]] = None,
+    window_candles: int = WINDOW_CANDLES,
+) -> Dict[str, Any]:
+    """توزيع المرحلة ٢ (CPU الخالص): عملية معزولة افتراضياً · خيط عند التراجع.
+
+    المدخلات/المخرجات كلها picklable (DataFrames + قواميس JSON-like) ولا
+    يلمس المسار DB/Redis إطلاقاً (فحص: zero session/redis في engine1) —
+    العملية الابن تعمل على نسخة بيانات صرفة. أي فشل بنية تحتية
+    (BrokenProcessPool / فشل تخليل) = تحذير واحد + سقوط رشيق إلى مسار
+    الخيط الحالي (تُقيّم الطلب بلا انقطاع) — الفشل النطاقي (LiveStrategy*)
+    يمرّ حراً كما هو.
+    """
+    global _compute_pool_failed
+    if _compute_mode() == "thread" or _compute_pool_failed >= 3:
+        return await asyncio.to_thread(
+            _evaluate_compute, df_raw, symbol, market, timeframe, strategy_key, now,
+            param_overrides, strategy_config_full, ltf_frames, window_candles,
+        )
+    try:
+        pool = _get_compute_pool()
+        work = functools.partial(
+            _evaluate_compute,
+            df_raw=df_raw, symbol=symbol, market=market, timeframe=timeframe,
+            strategy_key=strategy_key, now=now,
+            param_overrides=param_overrides,
+            strategy_config_full=strategy_config_full,
+            ltf_frames=ltf_frames, window_candles=window_candles,
+        )
+        return await asyncio.get_running_loop().run_in_executor(pool, work)
+    except (BrokenProcessPool, pickle.PicklingError, TypeError, AttributeError) as exc:
+        # بنية تحتية فقط: مسبح مكسور/حمولة غير قابلة للتخليل — تراجع رشيق
+        _compute_pool_failed += 1
+        _drop_compute_pool()
+        logger.warning(
+            "FREEZE-FIX1: انكسر مسبح الحساب (%s: %s) — تراجع لمسار الخيط "
+            "لهذا الطلب (non-fatal)", type(exc).__name__, exc)
+    except asyncio.CancelledError:
+        raise  # إلغاء المتصل ليس فشل بنية تحتية
     return await asyncio.to_thread(
         _evaluate_compute, df_raw, symbol, market, timeframe, strategy_key, now,
-        param_overrides, strategy_config_full, ltf_frames or None, window_candles,
+        param_overrides, strategy_config_full, ltf_frames, window_candles,
     )
 
 

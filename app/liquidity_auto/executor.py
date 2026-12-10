@@ -87,8 +87,15 @@ async def record_skipped(
     status: str,
     reason_ar: str,
     raw_error: Optional[str] = None,
+    live_price: Optional[float] = None,
+    slippage_pct: Optional[float] = None,
 ) -> storage.LiqAutoTrade:
-    """تسجيل صفقة مرفوضة (شفافية كاملة — لا حذف أبداً)."""
+    """تسجيل صفقة مرفوضة (شفافية كاملة — لا حذف أبداً).
+
+    ✅ ZERO-MISS-CLOCK-SYNC-V4: live_price_at_check وslippage_pct يُحفظان
+    رقمياً في السجل عند رفض الانزلاق (كانا null في #2 SAPIENUSDT رغم
+    حسابهما داخل reason_ar — لتعرضهما الواجهة بدقة في جدول المرفوضات).
+    """
     trade = storage.LiqAutoTrade(
         account_id=account_id,
         source=candidate.source,
@@ -99,6 +106,8 @@ async def record_skipped(
         signal_label=candidate.signal_label,
         is_golden_explosion=candidate.is_golden_explosion,
         signal_price=candidate.signal_price,
+        live_price_at_check=(float(live_price) if live_price is not None else None),
+        slippage_pct=(round(float(slippage_pct), 4) if slippage_pct is not None else None),
         status=status,
         tp_pct=candidate.tp_pct,
         sl_pct=candidate.sl_pct,
@@ -173,11 +182,58 @@ async def execute_signal(
     if open_same is not None:
         trade = await record_skipped(
             session, candidate, account_id, "skipped_duplicate",
-            f"يوجد مركز {('SHORT' if side == 'LONG' else 'LONG')} مفتوح على {symbol} "
+            # ✅ HEDGE-LABEL-V5.4: صف قاعدة الحاجب بنفس (symbol, side) بحكم
+            # الاستعلام نفسه — التسمية القديمة كانت تعكس الاتجاه بالخطأ
+            # («يوجد مركز SHORT» عند تكرار LONG) فضلّلت المستخدم.
+            f"يوجد مركز {side} مفتوح على {symbol} "
             f"بنفس الاتجاه — منع التكرار",
         )
         return ExecutionResult(status="skipped_duplicate", trade_id=trade.id,
                                reason_ar=trade.reason_ar)
+
+    # --- خطوة 3.5: حارس المركز المفتوح مسبقاً على البورصة -----------------
+    # ✅ ZERO-MISS-CLOCK-SYNC-V4 (إصلاح #4 SAGAUSDT الحي): عملة عليها مركز
+    # يدوي مفتوح سابقاً في حساب Binance غير مسجل في liq_auto_trades كان
+    # يسبب binance-futures[400] أو يضاعف مركز المستخدم اليدوي. الفحص عبر
+    # positionRisk قبل أي أمر دخول — تسجيل نظيف لا يُحتسب ضمن errors.
+    try:
+        exchange_positions = await client.position_risk()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "liquidity_auto: جلب positionRisk فشل لـ %s (%s) — متابعة بحذر", symbol, exc,
+        )
+        exchange_positions = []
+    existing_position_amt = 0.0
+    for pos in exchange_positions or []:
+        if str((pos or {}).get("symbol") or "").upper() == symbol.upper():
+            try:
+                existing_position_amt = abs(float(pos.get("positionAmt") or 0.0))
+            except (TypeError, ValueError):
+                existing_position_amt = 0.0
+            break
+    if existing_position_amt > 0:
+        registered_open = (
+            await session.execute(
+                select(storage.LiqAutoTrade.id).where(
+                    storage.LiqAutoTrade.symbol == symbol,
+                    storage.LiqAutoTrade.status == "open",
+                )
+            )
+        ).first()
+        if registered_open is None:
+            reason_existing = (
+                f"يوجد مركز مفتوح بالفعل على هذه العملة في حساب Binance "
+                f"({existing_position_amt:g} {symbol.replace('USDT', '')}) "
+                f"غير مسجل في النظام — تخطي حمايةً لمركزك اليدوي"
+            )
+            trade = await record_skipped(
+                session, candidate, account_id, "skipped_existing_exchange_position",
+                reason_existing,
+            )
+            return ExecutionResult(
+                status="skipped_existing_exchange_position", trade_id=trade.id,
+                reason_ar=trade.reason_ar,
+            )
 
     open_count = await storage.count_open_trades(session)
     max_positions = int(account.max_open_positions or 15)
@@ -224,8 +280,10 @@ async def execute_signal(
             f"ابتعد السعر بنسبة {slippage_pct:.2f}% (يتجاوز حد ±{max_slip:.1f}%) "
             f"عن سعر الإشارة"
         )
-        trade = await record_skipped(session, candidate, account_id, "skipped_slippage",
-                                     reason)
+        trade = await record_skipped(
+            session, candidate, account_id, "skipped_slippage", reason,
+            live_price=live_price, slippage_pct=slippage_pct,
+        )
         return ExecutionResult(status="skipped_slippage", trade_id=trade.id,
                                reason_ar=reason, slippage_pct=round(slippage_pct, 4),
                                live_price=live_price)

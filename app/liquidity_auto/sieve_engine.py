@@ -84,6 +84,12 @@ class SignalCandidate:
     timeframe: Optional[str] = None
     signal_label: Optional[str] = None
     is_golden_explosion: Optional[bool] = None
+    # ✅ MANUAL-EXEC-V5.2: لاحقة اختيارية لمفتاح منع التكرار — التنفيذ اليدوي
+    # يجعل المفتاح فريداً لكل محاولة (timestamp) فيجوز إعادة المحاولة بعد
+    # قفزة انزلاق مثلاً، بينما تبقى حماية التكرار الحقيقية عبر فحص المركز
+    # المفتوح (open_same) وحارس مركز البورصة. المسارات الآلية لا تضبطه
+    # أبداً ⇐ مفاتيحها حرفياً كما كانت (توافق كامل مع القواعد القائمة).
+    dedup_suffix: Optional[str] = None
     # شفافية تشخيصية (تُسجل في الصفقة والسجلات)
     vol_ratio: Optional[float] = None
     candle_usd_vol: Optional[float] = None
@@ -94,8 +100,12 @@ class SignalCandidate:
     @property
     def dedup_key(self) -> str:
         """مفتاح منع التكرار الحرفي (الباب 9.6):
-        {source}:{symbol}:{side}:{signal_time_ms} — UNIQUE في القاعدة."""
-        return f"{self.source}:{self.symbol}:{self.side}:{int(self.signal_time_ms)}"
+        {source}:{symbol}:{side}:{signal_time_ms}[:{dedup_suffix}]
+        — UNIQUE في القاعدة."""
+        key = f"{self.source}:{self.symbol}:{self.side}:{int(self.signal_time_ms)}"
+        if self.dedup_suffix:
+            key = f"{key}:{self.dedup_suffix}"
+        return key
 
 
 def _f(v: Any) -> Optional[float]:
@@ -105,6 +115,57 @@ def _f(v: Any) -> Optional[float]:
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+# ===========================================================================
+# ✅ ZERO-MISS-CLOCK-SYNC-V4 — نوافذ طزاجة أحداث G-S1 (إصلاح evaluated=0)
+# ===========================================================================
+#: السبب الجذري الميداني (2026-12-08): نقطة /radar/liquidity/live ترشّح على
+#: candle_time = **وقت فتح** شمعة الإشارة، والإحداث لا تُدرج إلا عند **إغلاق**
+#: الشمعة — أي أن عمر candle_time لحظة اكتشاف حدث 15m هو ≥ 15 دقيقة أصلاً،
+#: وللـ 1h هو ≥ 60 دقيقة. نافذة الجلب القديمة (8 دقائق) كانت تُسقط كل
+#: أحداث 15m/1h نهائياً ⇐ sieve_long_evaluated=0 وsieve_short_evaluated=0
+#: وloops.sieve.last_events=0 رغم وجود أحداث G-S1 حية فعلاً.
+#: دقائق كل فريم مدعوم في الغربال
+SIEVE_TF_MINUTES: Dict[str, int] = {"5m": 5, "15m": 15, "1h": 60}
+
+#: نافذة جلب الأحداث من النقطة (دقيقة) — 60 حرفياً من المواصفة للفريمات
+#: ≤ 15m و120 للفريم 1h (تغطي دورة ماسح R72 ذات الـ 120 ثانية بالكامل)
+def sieve_fetch_age_minutes(timeframe: str = "15m") -> int:
+    tf = str(timeframe or "15m")
+    if tf in ("1h", "all"):
+        return 120
+    return 60
+
+
+def sieve_freshness_limit_minutes(timeframe: str = "15m") -> int:
+    """حد الطزاجة للتقييم (دقيقة): 2×مدة الفريم + 5.
+
+    15m ⇐ 35 دقيقة حرفياً من المواصفة (تغطي دورة ماسح R72 ذات الـ 120
+    ثانية بالكامل مهما تأخرت الدورة) — والقاعدة نفسها تتمدد بإنصاف للفريمات
+    الأخرى (5m ⇐ 15 · 1h ⇐ 125) فلا يتكرر صنف الخطأ نفسه على الساعة.
+    """
+    tf = str(timeframe or "15m")
+    base = SIEVE_TF_MINUTES.get(tf, 15)
+    return 2 * base + 5
+
+
+def is_fresh_event(row: Dict[str, Any], now_ms: int) -> bool:
+    """هل الحدث طازج للتقييم؟ (عمره من **فتح** شمعة الإشارة ≤ حد الفريم).
+
+    قاعدة عدم التفويت (ZERO-MISS): لا نافذة ضيقة تُسقط الإشارة — الحد
+    يُقاس على فريم الحدث نفسه، وأي تكرار لاحق يمنعه dedup_key (UNIQUE)
+    ويمنع الدخول على سعر ابتعد حارس الانزلاق ±2%.
+    """
+    try:
+        candle_time = int(row.get("candle_time") or 0)
+    except (TypeError, ValueError):
+        candle_time = 0
+    if candle_time <= 0:
+        return True  # لا طابع ⇐ لا نُسقط الحدث (dedup_key يتكفل بالتكرار)
+    tf = str(row.get("timeframe") or "15m")
+    limit_ms = sieve_freshness_limit_minutes(tf) * 60_000
+    return (int(now_ms) - candle_time) <= limit_ms
 
 
 def launch_ext_pct(row: Dict[str, Any]) -> Optional[float]:
@@ -379,4 +440,9 @@ __all__ = [
     "evaluate_sieve_short",
     "resolve_long_outcome",
     "resolve_short_outcome",
+    # ✅ ZERO-MISS-CLOCK-SYNC-V4
+    "SIEVE_TF_MINUTES",
+    "sieve_fetch_age_minutes",
+    "sieve_freshness_limit_minutes",
+    "is_fresh_event",
 ]

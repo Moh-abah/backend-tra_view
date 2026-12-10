@@ -1,0 +1,93 @@
+═══════════════════════════════════════════════════════════════════════════════
+ LIQ-AUTO-MASTER1-V5.1 — QUIET-POLL · ملف الأدلة الكاملة
+ liq-futures-24-7-master-1.5.1 · 2026-12-09
+═══════════════════════════════════════════════════════════════════════════════
+
+(1) بطارية القبول الآلية
+─────────────────────────
+النتيجة النهائية: 264/264 ✅ · صفر فشل · خروج 0
+  · T16 QUIET-POLL-V5.1 (جديدة — 7 مجموعات):
+      T16.1 العمود reconcile_interval_sec (افتراضي 45) + حدود المخطط ge=5/le=300
+           + الظهور في _config_public                              — 5/5
+      T16.2 الفاصل الديناميكي: قراءة 90 · حصر [5..300] · صفر/فارغ ⇐ 45
+           · تعديل الواجهة يسري فوراً (90 ثم 77)                   — 5/5
+      T16.3 الحلقة بمعدل الفاصل + عميل دائم واحد (إنشاءات=1 لدورات=7)
+           · تغيّر المفاتيح ⇐ عميل جديد (قبل=1 بعد=2)
+           · الإسقاط يمهد لإعادة البناء · التوقف يغلق العميل        — 8/8
+      T16.4 /positions/live من اللقطة عبر العمليات (ذاكرة + مرآة
+           stats_today) · المسار البارد >120ث (exchange_direct)   — 6/6
+      T16.5 ترحيل V5→V5.1 حقيقي: ALTER على liq_auto_configs ببيانات
+           قائمة نجت (engine_enabled=True ظل True · فيبو 15 نجت)
+           [هذا الفحص هو الذي كشف خطأ اسم الجدول المفرد في مسودة
+            الترحيل — وثّق الإصلاق FIX-T16.5]                      — 4/4
+      T16.6 تصدير/استيراد بالعمود الجديد (77 ⇐ ذهاباً وإياباً ·
+           V5-export لا يمس القيمة الحية 33)                       — 3/3
+      T16.7 حساب الضغط: 1,800 نداء/ساعة ⇐ 160/ساعة (خفض 91.1%)
+           + عقد الشفافية في /status                              — 3/3
+  · T1..T15 (كل جولات V1..V5) أعيد تشغيلها كاملة فوق الكود النهائي —
+    لم ينكسر أي فحص قائم (توافق خلفي 100%).
+
+(2) خريطة التغييرات الحرفية (ضد V5 المنشورة)
+─────────────────────────────────────────────
+app/liquidity_auto/__init__.py    1.5.0 → 1.5.1 + سطر سجل التغيير
+app/liquidity_auto/reconciler.py  +exchange_positions خام (تغذي اللقطة)
+app/liquidity_auto/router.py      +_reconcile_transparency في /status
+                                  +reconcile_interval_sec في /config
+                                  /positions/live: لقطة أولاً (صفر نداءات)
+                                  والمباشر مسار بارد >120ث فقط
+app/liquidity_auto/schemas.py     +reconcile_interval_sec (ge=5 · le=300)
+app/liquidity_auto/storage.py     +عمود reconcile_interval_sec (DEFAULT 45)
+                                  +_migrate_v51_reconcile_interval
+                                  [FIX-T16.5: الاسم من الموديل liq_auto_configs]
+app/liquidity_auto/worker.py      الحلقة: sleep(6ثابت) → sleep(من الإعدادات)
+                                  +عميل دائم (_shared_reconcile_client)
+                                  +exchange_snapshot في الحالة ومرآة stats_today
+app/liquidity_auto/verify_liquidity_auto.py  +T16 (39 فحصاً) + إصلاحا فحص
+deploy/docker-compose.yml         +logging: json-file · max-size 50m ·
+                                  max-file 3 (backend + backtest-worker)
+بقية الملفات: بت-بت مطابقة لـV5 (binance_futures_client · crypto · executor
+· retest_engine · sieve_engine · main.py)
+
+(3) عقد الـAPI (إضافات فقط — الواجهة القائمة تتجاهلها بأمان)
+──────────────────────────────────────────────────────────────────
+GET  /api/v1/liquidity-auto/status        → data.reconcile {interval_sec,
+  interval_range, api_calls_per_hour, snapshot_age_seconds,
+  snapshot_positions, safety}             + loops.reconcile.interval_sec
+GET  /api/v1/liquidity-auto/config        → config.reconcile_interval_sec
+PUT  /api/v1/liquidity-auto/config        يقبل reconcile_interval_sec [5..300]
+GET  /api/v1/liquidity-auto/positions/live → data.served_from
+  ("reconcile_snapshot" | "exchange_direct") + snapshot_age_seconds
+  + snapshot_note — الاستطلاع الآن صفر نداءات بايننس
+
+(4) صفر استشراق · صفر ترحيل يدوي
+────────────────────────────────
+  · الترحيل ALTER تلقائي عند أول إقلاع (idempotent) — لا أمر يدوي.
+  · V5 يقرأ قاعدة V5.1 بلا مشاكل (العمود الجديد يُتجاهل) — Rollback دقيقة.
+  · حجم liq_auto_state لا يُحذف مع أي rollback.
+
+(5) تشخيص «لماذا إشارات الشورت لا تُنفَّذ» (من السيرفر الحي نفسه)
+────────────────────────────────────────────────────────────────────
+GET /config على 161.97.73.254:8000 أظهر:
+  sim_side_mode = 'long'          ← العامل يتطلب short/both لفتح الفرع
+                                    (worker.py:653) — الدليل: sieve_short_evaluated=0
+  short.auto_execute = False      ← حتى المؤهلة تُؤرشف فقط
+  long.auto_execute  = False      ← لا شيء يُنفَّذ من أي اتجاه (أمان V1)
+  retest.auto_execute = False     ← اختبار الفيبو أرشفة فقط
+  والمنفّذ يدعم الشورت بالكامل (SELL دخولاً/BUY خروجاً/hedge) — عائق
+  الإعدادات فقط. إشارات الشورت في الواجهة = محاكاة المختبرات الأمامية
+  فوق 837 إشارة G-S1 مخزنة («محاكاة افتراضية بحتة… لا تُنفَّذ») — أداة
+  قياس لا منفّذ.
+  التفعيل من الواجهة → الإعدادات: sim_side_mode→both +
+  short.auto_execute→true (وللشراء long/retest auto_execute→true).
+
+(6) تحليل مرفق السجلات (409 أسطراً · نافذة ~90ث)
+────────────────────────────────────────────────
+  237 (58%) api.binance.com klines 15m — ماسح SPOT للمنصة (fetch_engines/
+           BinanceEngine rpm=90 يغذي كاشف G-S1 «508 عملة») — ليس وحدتنا:
+           وحدتنا صفر نداء api.binance.com (grep مثبت: testnet + 127.0.0.1 فقط)
+   79 (19%) testnet.binancefuture — وحدتنا: مطابقة 6ث ثابتة (43,200/يوم)
+            + /positions/live عميل لكل استطلاع — ← المُصلَح في V5.1
+   ~51 (12%) سطور وصول uvicorn من المتصفحات (لوحة 22 + شارت 25 + باك-تست)
+   ~31 (8%)  أسطر مزود المنصة (disk cache 23 + backtest cache 8) + داخلي
+  الخلاصة: الجزء الأكبر من ماسح المنصة نفسه؛ حصتنا كانت 19% وأصبحت ~2%
+  (45ث افتراضياً) — والسقف المادي للتخزين سقف 200MB/خدمة بتدوير السجلات.

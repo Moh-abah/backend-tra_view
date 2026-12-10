@@ -1,0 +1,83 @@
+==============================================================================
+✅ VERIFY — LIQ-AUTO-MASTER1-V5 · STATE-PERSIST · أدلة التحقق الكاملة
+==============================================================================
+التاريخ: 2026-12-09 · الإصدار: liq-futures-24-7-master-1.5.0
+
+── 1) بطارية القبول: 228/228 PASS · 0 FAIL ──
+التشغيل: python -m app.liquidity_auto.verify_liquidity_auto
+السجل الحرفي الكامل: evidence/BATTERY-FULL-OUTPUT.txt
+  · T1–T13 (143 فحصاً — كما في V3 بالضبط): صفر انكسار.
+  · T14 (46 فحصاً — V4): كما هي بالضبط.
+  · T15 الجديدة (39 فحصاً — V5):
+      T15.1 النسخ الدوّار: force_state_backup ok · .bak غير فارغة · التدوير
+           (.bak⇐.bak.1) بقيم الجيلين (12.5 ثم 21.0) · فقد الملف الحي ⇐
+           استرجاع تلقائي (الإعدادات/الحساب المشفر/الصفقة بحالتها عادت) ·
+           تلف الملف (bytes قمامة) ⇐ استرجاع + حفظ .corrupt للتحقيق.
+      T15.2 عدادات اليوم: مرآة اليوم تُسترجع (evaluated=7 بعد الإقلاع) ·
+           مرآة قديمة تُرفض (يوم جديد يبدأ صفراً) · لا تسرب لمفاتيح غريبة.
+      T15.3 تصدير/استيراد: عدادات التصدير صحيحة · المفاتيح gAAAA (Fernet) ·
+           مسح كامل ⇐ صفر ⇐ استيراد ⇐ الحساب(بمفتاح قابل للفك نفسه)+
+           الإعدادات(21.0+محرك مفعل)+الصفقات+الأرشيف عادت · استيراد مزدوج ⇐
+           dedup تخطى الكل (لا تكرار — قيد UNIQUE حرفياً).
+      T15.4 العقد: /state/export|import|backup مسجلة · بلوك persistence
+           (db_path+files+last_backup_at) · خطافات العامل الثلاثة
+           (نبضة 20ث / تنفيذ / مطابقة).
+
+── 2) الإثبات الحي: 5 سيناريوهات على سيرفر uvicorn حقيقي ──
+السجل الحرفي الكامل: evidence/LIVE-RUN-PROOF.txt
+  أ) بناء الحالة عبر الـAPI: engine/start + config(13.5) + ربط حساب + backup
+  ب) إعادة تشغيل كاملة (= rebuild الحاوية): كل شيء بقي (حساب/إعدادات/تفعيل)
+  ج) فقد الملف الحي: استرجاع تلقائي موثق {restored:true, from:'.bak'}
+  د) مسح كامل + استيراد: كل شيء عاد
+  هـ) عدادات اليوم: نجت إعادة التشغيل كاملة (كانت تتصفر قبل V5)
+
+── 3) العزل الجراحي (diff بت-بت ضد قاعدة V4 البكر) ──
+  MODIFIED (5): __init__.py · router.py · storage.py · verify_liquidity_auto.py · worker.py
+  IDENTICAL (7): binance_futures_client · crypto · executor · reconciler ·
+                  retest_engine · schemas · sieve_engine
+  app/main.py: بت-بت (md5 c221f2eae250766a053e6612e5009525)
+  deploy/docker-compose.yml: ملف نشر فقط — خارج شجرة app/ (لا يمس كوداً قائماً)
+
+── 4) صفر ترحيل ──
+نفس الجداول الأربعة (liq_auto_accounts/configs/trades + liq_retest_snapshots)
+ونفس الأعمدة منذ V1. عمودا stats_today وlast_retest_scan_at موجودان أصلاً —
+V5 يقرؤهما استرجاعاً عند الإقلاع. لا مسار ترحيل إطلاقاً.
+
+── 5) خريطة التعديلات الحرفية ──
+storage.py:
+  + BACKUP_PATH/.bak و BACKUP_PATH_OLD/.bak.1 + BACKUP_MIN_INTERVAL_SEC=5
+  + _candidate_ok/_main_db_valid/_drop_sidecars/_maybe_restore_db_at_boot
+    (استرجاع تلقائي عند الإقلاع — missing/corrupt + حفظ .corrupt)
+  + _write_state_backup_unlocked (sqlite3 backup API + تدوير ذري os.replace)
+  + _backup_flush_loop (خيط خفي) + _ensure_backup_flusher + request_state_backup
+    (fire-and-forget) + force_state_backup + state_backup_info
+  + _row_to_dict/_col_value_for_orm + export_state + import_state
+    (config كامل الأعمدة · accounts upsert بالمعرّف · trades بdedup ·
+     retest بقيد الفريد) + طلب نسخة بعد الاستيراد
+  * init_db: استدعاء _maybe_restore_db_at_boot قبل فتح المحرك
+  * __all__ موسّع بالدوال الجديدة
+worker.py:
+  + _supervise: استرجاع عدادات اليوم (_restore_today_from_db) بعد ensure_db
+  + _restore_today_from_db: مرآة اليوم فقط (لا قديمة · لا تسرب مفاتيح)
+  + _execute_candidate: request_state_backup بعد كل نتيجة
+  + _reconcile_once: request_state_backup عند إغلاق مراكز
+  + _beat_loop: request_state_backup مع كل نبضة (20ث)
+router.py:
+  + GET /state/export (و?download=true بمرفق) · POST /state/import
+    (يقبل {ok,data} المظروف أو {state} أو مباشرة) · POST /state/backup
+  + /status: بلوك persistence الجديد
+  + خطاطيف نسخ: accounts create/update/delete · config_put ·
+    trades_close · trades_close_all
+  * التوثيق: 15 مجموعة نقاط
+__init__.py: VERSION=liq-futures-24-7-master-1.5.0 + بند V5
+verify: + t15_state_persist (39 فحصاً) + توثيق T15 في الرأس
+deploy/docker-compose.yml: + LIQ_AUTO_DB_PATH + liq_auto_state volume (3 أسطر)
+
+── 6) عقد الـAPI (لم يتغير شيء — إضافات فقط) ──
+كل نقاط V1–V4 كما هي حرفياً. الجديد فقط:
+  GET  /api/v1/liquidity-auto/state/export[?download=true]
+  POST /api/v1/liquidity-auto/state/import
+  POST /api/v1/liquidity-auto/state/backup
+  GET  /status ⇐ + persistence{db_path, backup_files, last_backup_at,
+                              restore_at_last_boot, corrupt_kept_for_inspection}
+الواجهة الحالية لا تعرف هذه المفاتيح ⇒ تتجاهلها بأمان (إضافي فقط).

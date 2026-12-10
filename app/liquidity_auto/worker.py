@@ -20,7 +20,7 @@
      وتنفيذ LONG للعملات التي انتقلت لتوّها إلى rebreak_now
      (💎 golden_only افتراضياً · dedup على rebreak_time_ms).
 
-  🔄 حلقة المطابقة (كل ~6 ثوانٍ):
+  🔄 حلقة المطابقة (فاصل ديناميكي — 45ث افتراضياً، QUIET-POLL-V5.1):
      reconciler.py — تحديث uPnL/ROE/MFE/MAE لكل مفتوحة، كشف الإغلاقات
      (hit_tp/hit_sl/closed_manual/liquidated)، إلغاء الأوامر اليتيمة، وجلب
      realizedPnl/commission الحقيقية. تعمل حتى لو أُوقف محرك التنفيذ
@@ -49,6 +49,31 @@
   الحل: مراقب استحواذ ذاتي (خيط خفيف كل 30 ثانية) — عند تحرر القفل
   (موت المالك) يقلع خيط العامل في هذه العملية تلقائياً — تعافٍ ذاتي
   عابر للعمليات بلا أي تدخل يدوي.
+
+✅ ZERO-MISS-CLOCK-SYNC-V4 (اصطياد الإشارات فور إغلاق الشمعة):
+  1) مزامنة ساعة إغلاق الشموع لحلقة retest (Clock-Aligned Scheduling):
+     استبدال النوم الأعمى sleep(scan_interval×60) — الذي كان يجعل توقيت
+     الفحص يعتمد على لحظة إقلاع السيرفر (:10 · :25 · :40 · :55) فتصل
+     الدورة بعد 10–14 دقيقة من إغلاق الشمعة والسعر انطلق — بحساب موعد
+     إغلاق الشمعة القادم بدقة UTC + هامش استقرار +15 ثانية
+     (seconds_until_next_candle_close):
+       15m ⇐ :00:15 · :15:15 · :30:15 · :45:15  (تأخير 15–45 ثانية)
+       30m ⇐ :00:15 · :30:15
+       1h  ⇐ :00:15 من كل ساعة — ويُفحص قبل 15m عند رأس الساعة
+     (الترتيب [1h · 30m · 15m] — إشارة الساعة أولوية خلال أول ~20 ثانية).
+     عدد الدورات في الساعة كما هو (صفر حمل إضافي) وزمن الالتقاط ينخفض
+     من ~11 دقيقة إلى ~15–45 ثانية.
+  2) إصلاح التقاط إشارات الغربال (sieve_long + sieve_short): النقطة
+     /radar/liquidity/live ترشّح على candle_time (وقت **فتح** الشمعة)
+     والإحداث لا تُدرج إلا عند الإغلاق — فنافذة 8 دقائق القديمة كانت
+     تُسقط كل أحداث 15m/1h نهائياً (سبب evaluated=0 الميداني). الآن:
+     جلب واسع (60 دقيقة · 120 للساعة) + طزاجة تقييم 2×مدة الفريم+5
+     (35 دقيقة لـ 15m — تغطي دورة R72 ذات الـ 120 ثانية) + منع التكرار
+     عبر dedup_key (UNIQUE) + ضربة ذيل عند :01/:16/:31/:46 فوق الدورة
+     الدورية كل 45 ثانية.
+  3) Pacing/Zero-Lag ضد تشبع uvicorn: تزامن Semaphore(3) + تنفس 0.15
+     ثانية بين كل عملة والتي تليها + العملات الساخنة (الأحدث في G-S1)
+     أولاً — تُنفّذ في أول 5–10 ثوانٍ من الدورة.
 """
 from __future__ import annotations
 
@@ -74,8 +99,10 @@ from app.liquidity_auto.sieve_engine import (
     SignalCandidate,
     evaluate_sieve_long,
     evaluate_sieve_short,
+    is_fresh_event,
     is_stable,
     is_tokenized_stock,
+    sieve_fetch_age_minutes,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,15 +118,40 @@ INTERNAL_API_BASE = os.environ.get("LIQ_AUTO_API_BASE", "http://127.0.0.1:8000")
 #: دورة حلقة الغربال (ثانية) — تلتقط أحداث G-S1 خلال دقيقة من إغلاق الشمعة
 SIEVE_POLL_SECONDS = 45.0
 
-#: دورة حلقة المطابقة (ثانية) — كل 5–10 ثوانٍ (الباب 3.2)
-RECONCILE_SECONDS = 6.0
+#: ✅ ZERO-MISS-CLOCK-SYNC-V4 — ضربة الذيل بعد إغلاق كل شمعة 15m:
+#: فحص إضافي عند :01:00 · :16:00 · :31:00 · :46:00 (مباشرة بعد إتمام ماسح
+#: R72 أول مسح عقب إغلاق شمعة 15m) — فوق النبضة الدورية كل 45 ثانية
+SIEVE_TAIL_PULSE_OFFSET_SEC = 60
+
+#: طول شبكة شموع الغربال (دقيقة) — ضربات الذيل على حدود 15m
+SIEVE_TAIL_GRID_MIN = 15
+
+#: ✅ QUIET-POLL-V5.1 — فاصل نداءات المطابقة على بايننس: صار ديناميكياً من
+#: الإعدادات reconcile_interval_sec (افتراضي 45ث · نطاق [5..300] من الواجهة).
+#: كان ثابتاً 6ث = 30 نداء/دقيقة موقعة إلى التستنت (43,200 نداء/يوم = لوح
+#: سجلات كامل يومياً من httpx وحده). TP/SL أوامر مرتاحة على المنصة تُنفّذها
+#: بايننس نفسها — هذه الدورة للكشف والتحديث فقط، و45ث أسرع 20× من أبطأ
+#: مسح فيبو (15 دقيقة). هذه القيم حدود الحصر فقط.
+RECONCILE_SECONDS = 5.0            # الحد الأدنى المسموح (clamp — مطابق ge=5 بالمخطط)
+RECONCILE_DEFAULT_SECONDS = 45.0   # الافتراضي عند غياب/فساد الإعداد
+RECONCILE_MAX_SECONDS = 300.0      # الحد الأعلى المسموح (مطابق le=300)
 
 #: ✅ LOCK-WATCH-V1: دورة مراقب الاستحواذ الذاتي (ثانية) — قابل للتسريع
 #: في الاختبارات (يُقرأ لحظة كل نبضة — بلا إعادة استيراد)
 LOCK_WATCH_POLL_SECONDS = float(os.environ.get("LIQ_AUTO_LOCK_WATCH_SECONDS", "30"))
 
-#: نافذة أحداث الغربال الطازجة (دقيقة) — ضعف دورة الماسح القائم
-SIEVE_EVENT_AGE_MIN = 8
+#: ✅ ZERO-MISS-CLOCK-SYNC-V4 — نافذة أحداث الغربال (دقيقة):
+#: كانت 8 دقائق على candle_time (وقت **فتح** الشمعة) — والإحداث لا تُدرج
+#: إلا عند الإغلاق ⇐ عمر الحدث لحظة اكتشافه ≥ 15 دقيقة لفريم 15m و≥ 60
+#: للساعة ⇐ النافذة القديمة أسقطت كل أحداث 15m/1h نهائياً (سبب
+#: sieve_*_evaluated=0 وlast_events=0 الميداني رغم وجود أحداث G-S1).
+#: الاستبدال: جلب واسع (60 دقيقة · 120 للساعة — sieve_fetch_age_minutes)
+#: + طزاجة للتقييم 2×مدة الفريم+5 دقيقة (is_fresh_event: 35 دقيقة لـ 15m)
+#: + منع التكرار عبر dedup_key (UNIQUE) + حارس الانزلاق ±2%.
+SIEVE_EVENT_AGE_MIN = 60  # مهمل للتوافق — الفعلي من sieve_fetch_age_minutes()
+
+#: حجم صفحة جلب أحداث الغربال من النقطة (عقد النقطة: page_size ≤ 500)
+SIEVE_FETCH_PAGE_SIZE = 100
 
 #: نافذة أحداث اختبار الفيبو (7 أيام حرفياً من الوثيقة)
 RETEST_EVENT_AGE_MIN = 7 * 24 * 60
@@ -116,12 +168,91 @@ RETEST_CANDLE_WINDOW = 120
 #: هامش جلب الشموع (يغطي الشمعة الحية التي تُسقط دفاعياً)
 RETEST_CANDLE_FETCH_LIMIT = 130
 
-#: تقارب طلبات الشموع المتوازية
-RETEST_FETCH_CONCURRENCY = 10
+#: ✅ ZERO-MISS-CLOCK-SYNC-V4 — Pacing ضد تشبع uvicorn:
+#: تزامن محدود إلى 3 عملات كحد أقصى + مهلة تنفس 0.15 ثانية بين كل
+#: عملة والتي تليها (كانت 10 متوازية بلا تنفس — ترفع زمن الاستجابة
+#: مؤقتاً أثناء دورات 60–120 عملة)
+RETEST_FETCH_CONCURRENCY = 3
+RETEST_FETCH_BREATH_SEC = 0.15
+
+#: ✅ ZERO-MISS-CLOCK-SYNC-V4 — هامش استقرار إغلاق الشمعة (ثانية):
+#: الشمعة تُفحص بعد إغلاقها بـ +15 ثانية لضمان استقرارها على بايننس
+CANDLE_CLOSE_OFFSET_SEC = 15
+
+#: دقائق كل فريم مدعوم في حلقة الفيبو
+RETEST_TF_MINUTES: Dict[str, int] = {"15m": 15, "30m": 30, "1h": 60}
+
+#: ترتيب الفحص عند رأس الساعة (الأكبر أولاً — إشارة الساعة أولوية:
+#: تُلتقط خلال أول ~20 ثانية قبل أن يتحرك السعر)
+RETEST_TF_PRIORITY: List[str] = ["1h", "30m", "15m"]
+
+#: أقصى خطوة نوم مجزأ (ثانية) — استجابة فورية للإيقاف/تغيير الإعدادات
+_LOOP_SLEEP_CHUNK_SEC = 20.0
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# ---------------------------------------------------------------------------
+# ✅ ZERO-MISS-CLOCK-SYNC-V4 — معادلة الانتظار الصرفة (قابلة للاختبار الأحادي)
+# ---------------------------------------------------------------------------
+def seconds_until_next_candle_close(
+    now_sec: float, interval_min: int = 15, offset_sec: int = 15,
+) -> float:
+    """ثواني الانتظار حتى موعد الفحص الدقيق بعد إغلاق الشمعة القادمة.
+
+    موعد الفحص = حد الشمعة القادم (UTC خالص) + هامش استقرار +15 ثانية:
+      15m ⇐ :00:15 · :15:15 · :30:15 · :45:15
+      30m ⇐ :00:15 · :30:15
+      1h  ⇐ :00:15 من كل ساعة (يُفحص قبل 15m عند رأس الساعة)
+    معادلة حرفية من المواصفة — بلا أي اعتماد على لحظة إقلاع السيرفر
+    (النوم الأعمى القديم كان يجعل التوقيت :10 · :25 · :40 · :55 حسب
+    الإقلاع فتصل الدورة بعد 10–14 دقيقة من الإغلاق والسعر انطلق).
+    """
+    period = max(1, interval_min) * 60
+    next_boundary = (int(now_sec // period) + 1) * period + offset_sec
+    wait = next_boundary - now_sec
+    return max(1.0, wait)
+
+
+def retest_effective_period_min(tf: str, scan_interval_min: int = 15) -> int:
+    """ال_period الفعلي لفريم الفيبو على شبكة حدود الشموع (دقيقة).
+
+    فاصل المسح المضبوط أوسع من مدة الفريم يُمدد الشبكة لمضاعفات الفريم
+    (احترام إعداد المستخدم) — وبغير ذلك تبقى الشبكة الأصلية للفريم حرفياً:
+      interval=15 (الافتراضي) ⇐ 15m→15 · 30m→30 · 1h→60 (جدول المواصفة)
+    """
+    period = RETEST_TF_MINUTES.get(str(tf), 15)
+    interval = max(1, int(scan_interval_min or 15))
+    if interval <= period:
+        return period
+    multiples = (interval + period - 1) // period
+    return int(multiples * period)
+
+
+def order_retest_tfs(due: List[str]) -> List[str]:
+    """ترتيب الفريمات المستحقة: الأكبر أولاً (1h · 30m · 15m) — أولوية
+    إشارات الساعة عند رأس الساعة (تُفحص خلال أول ~20 ثانية من الإغلاق)."""
+    priority = {tf: i for i, tf in enumerate(RETEST_TF_PRIORITY)}
+    return sorted([tf for tf in due if tf in RETEST_TF_MINUTES],
+                  key=lambda tf: priority.get(tf, 99))
+
+
+def seconds_until_next_sieve_pulse(now_sec: float) -> float:
+    """أقرب نبضة غربال: الدورة الدورية (كل 45 ثانية) أو ضربة الذيل على
+    حدود 15m + 60 ثانية (:01:00 · :16:00 · :31:00 · :46:00).
+
+    ذيل الربع الحالي يُلتقط إن لم يمر بعد (18:15:40 ⇐ نبضة عند 18:16:00
+    بعد 20 ثانية) — وإلا ذيل الربع التالي.
+    """
+    periodic = now_sec + SIEVE_POLL_SECONDS
+    grid = SIEVE_TAIL_GRID_MIN * 60
+    bucket = int(now_sec // grid)
+    tail = bucket * grid + SIEVE_TAIL_PULSE_OFFSET_SEC
+    if tail <= now_sec:
+        tail = (bucket + 1) * grid + SIEVE_TAIL_PULSE_OFFSET_SEC
+    return max(1.0, min(periodic, tail) - now_sec)
 
 
 class LiquidityAutoWorker:
@@ -152,12 +283,21 @@ class LiquidityAutoWorker:
                 "sieve": {"last_run_ms": None, "last_events": 0, "last_error": None},
                 "retest": {"last_run_ms": None, "last_symbols": 0, "last_snapshots": 0,
                            "last_new_rebreaks": 0, "last_error": None},
-                "reconcile": {"last_run_ms": None, "last_closed": 0, "last_error": None},
+                "reconcile": {"last_run_ms": None, "last_closed": 0, "last_error": None,
+                              "interval_sec": RECONCILE_DEFAULT_SECONDS},
             },
             "balance": {"wallet_usdt": None, "available_usdt": None, "at_ms": None},
             "positions_live": [],  # آخر لقطة positionRisk للمفتوحة
+            # ✅ QUIET-POLL-V5.1: لقطة المراكز/الرصيد الخام من آخر دورة مطابقة
+            # — تخدم /positions/live من أي عملية وبأي عدد طلبات دون نداء بايننس.
+            "exchange_snapshot": {},
             "today": self._fresh_today(),
         }
+
+        # ✅ QUIET-POLL-V5.1: عميل المطابقة الدائم — يُعاد بناؤه فقط عند تغيّر
+        # الحساب أو الفشل (يوفر نداء /fapi/v1/time مع كل دورة).
+        self._reconcile_client = None
+        self._reconcile_client_key = None
 
         # مفاتيح معالجة الغربال (منع إعادة التقييم اللانهائية للحدث نفسه)
         self._processed_keys: set = set()
@@ -259,6 +399,15 @@ class LiquidityAutoWorker:
         if self._thread is not None:
             self._thread.join(timeout=10.0)
         self._thread = None
+        # ✅ QUIET-POLL-V5.1: إغلاق العميل الدائم للمطابقة عند التوقف.
+        cli, self._reconcile_client, self._reconcile_client_key = (
+            self._reconcile_client, None, None)
+        if cli is not None:
+            try:
+                self._loop.call_soon_threadsafe(
+                    lambda: asyncio.ensure_future(cli.close()))
+            except Exception:  # noqa: BLE001
+                pass
         with self._status_lock:
             self.status["worker_running"] = False
         logger.info("liquidity_auto: محرك التنفيذ الآلي توقف")
@@ -287,14 +436,18 @@ class LiquidityAutoWorker:
         await storage.ensure_db()
 
         # ✅ BOOT-STATUS-V1: تسجيل لحظة إقلاع الخيط في القاعدة (عابر للعمال)
+        # ✅ STATE-PERSIST-V5: استرجاع عدادات اليوم من المرآة المحفوظة —
+        # إعادة التشغيل/النشر لم تعد تصفر سجل اليوم (إصلاح ميداني: العدادات
+        # كانت تعيش في الذاكرة فقط فتُولد من جديد صفراً مع كل إقلاع).
         try:
             maker = storage.session_maker()
             async with maker() as session:
                 row = await storage.get_config_row(session)
                 row.engine_started_at = self.started_at
                 await session.commit()
+            self._restore_today_from_db(row)
         except Exception:  # noqa: BLE001
-            logger.exception("liquidity_auto: تسجيل لحظة الإقلاع فشل (غير قاتل)")
+            logger.exception("liquidity_auto: تسجيل لحظة الإقلاع/استرجاع عدادات اليوم فشل (غير قاتل)")
 
         # استشفاء الإقلاع: دورة مطابقة فورية (الباب 9 §6)
         try:
@@ -353,6 +506,47 @@ class LiquidityAutoWorker:
                 self.status["today"] = today
             today[key] = int(today.get(key, 0)) + amount
 
+    # ------------------------------------------------------------------
+    # ✅ STATE-PERSIST-V5 — استرجاع عدادات اليوم من المرآة عند الإقلاع
+    # ------------------------------------------------------------------
+    def _restore_today_from_db(self, cfg_row) -> bool:
+        """استرجاع عدادات اليوم من stats_today المحفوظة (كتبتها النبضة كل 20ث).
+
+        الشروط الصارمة:
+          * التاريخ في المرآة = يوم UTC الحالي (مرآة أمس لا تُسترجع — عدّاد
+            يوم جديد يبدأ من صفر حرفياً كما كان عقد /status دائماً).
+          * الدمج على مفاتيح _fresh_today فقط — أي مفتاح غريب في المرآة
+            لا يتسرب إلى الحالة الحية.
+        """
+        try:
+            persisted = dict(getattr(cfg_row, "stats_today", None) or {})
+            p_today = dict(persisted.get("today") or {})
+            today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            if not p_today or p_today.get("date") != today_utc:
+                return False  # لا مرآة لليوم — إقلاع طبيعي بعدادات جديدة
+            fresh = self._fresh_today()
+            restored = 0
+            for k in fresh.keys():
+                if k == "date":
+                    continue
+                try:
+                    fresh[k] = int(p_today.get(k, 0) or 0)
+                    restored += 1
+                except (TypeError, ValueError):
+                    continue
+            with self._status_lock:
+                self.status["today"] = fresh
+            if any(v for k, v in fresh.items() if k != "date"):
+                logger.info(
+                    "liquidity_auto STATE-PERSIST: عدادات اليوم استُرجعت من القاعدة "
+                    "(أعاد الإقلاع لم يصفّرها) — %s",
+                    {k: v for k, v in fresh.items() if k != "date"},
+                )
+            return restored > 0
+        except Exception:  # noqa: BLE001
+            logger.exception("liquidity_auto: استرجاع عدادات اليوم فشل (غير قاتل)")
+            return False
+
     def _set_loop_state(self, loop_name: str, **kw) -> None:
         with self._status_lock:
             self.status["loops"][loop_name].update(kw)
@@ -371,7 +565,23 @@ class LiquidityAutoWorker:
         return bool(ctx["cfg"].engine_enabled)
 
     # ------------------------------------------------------------------
+    # نوم مجزأ قابل للإيقاف الفوري (يستخدمه كل الحلقات الموقوتة)
+    # ------------------------------------------------------------------
+    async def _sleep_chunks(self, seconds: float) -> None:
+        """نوم حتى `seconds` بخطوات ≤ 20 ثانية — استجابة فورية للإيقاف."""
+        deadline = time.monotonic() + max(0.0, seconds)
+        while not self._stop_flag.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(_LOOP_SLEEP_CHUNK_SEC, remaining))
+
+    # ------------------------------------------------------------------
     # ⚙️ حلقة الغربال — أحداث G-S1 الطازجة ← تقييم ← تنفيذ
+    # ✅ ZERO-MISS-CLOCK-SYNC-V4: النبضة الدورية كل 45 ثانية + ضربة ذيل
+    # فورية عند :01:00 · :16:00 · :31:00 · :46:00 (مباشرة بعد إتمام ماسح
+    # R72 أول مسح عقب إغلاق كل شمعة 15m) — عدد الدورات كما هو تقريباً
+    # لكن الالتقاط يحدث خلال ~60–105 ثانية من الإغلاق بدل التأخير الأعمى.
     # ------------------------------------------------------------------
     async def _sieve_loop(self) -> None:
         while not self._stop_flag.is_set():
@@ -380,7 +590,7 @@ class LiquidityAutoWorker:
             except Exception as exc:  # noqa: BLE001
                 logger.exception("liquidity_auto: نبضة الغربال فشلت (غير قاتل)")
                 self._set_loop_state("sieve", last_error=str(exc)[:300])
-            await asyncio.sleep(SIEVE_POLL_SECONDS)
+            await self._sleep_chunks(seconds_until_next_sieve_pulse(time.time()))
 
     async def _sieve_once(self) -> None:
         ctx = await self._load_context()
@@ -390,16 +600,25 @@ class LiquidityAutoWorker:
         if not self._engine_active(ctx):
             return  # المحرك متوقف — لا تنفيذ جديد (المطابقة تستمر في حلقتها)
 
-        # أحداث G-S1 الطازجة (نافذة دقائق — الماسح القائم دورته ~60 ثانية)
+        # ✅ CLOCK-SYNC-V4 — أحداث G-S1 بنافذة جلب مطابقة لعقد النقطة:
+        # timeframe=15m · signal_type=S1 · age_minutes=60 (120 للساعة)
+        # · page_size=100 · sort_by=newest — النقطة ترشّح على candle_time
+        # (وقت فتح الشمعة) فلا بد من نافذة ≥ مدة الفريم وإلا صفر أحداث.
+        tf = str(cfg.long_timeframe or "15m")
         rows = await self._fetch_gs1_events(
-            timeframe=str(cfg.long_timeframe or "15m"),
+            timeframe=tf,
             signal_type=str(cfg.long_signal_type or "S1"),
-            age_minutes=SIEVE_EVENT_AGE_MIN,
+            age_minutes=sieve_fetch_age_minutes(tf),
             pages=2,
         )
+        # طزاجة للتقييم على فريم الحدث نفسه (2×مدة الفريم+5 — 35 دقيقة
+        # لـ 15m) — لا نافذة ضيقة تُسقط الإشارة إذا تأخرت دورة R72؛
+        # التكرار يمنعه dedup_key (UNIQUE) وحارس الانزلاق ±2%.
+        now_ms = storage.now_ms()
         fresh = [
             r for r in rows
             if self._sieve_key(r) not in self._processed_keys
+            and is_fresh_event(r, now_ms)
         ]
         self._set_loop_state("sieve", last_run_ms=storage.now_ms(), last_events=len(fresh))
         if not fresh:
@@ -416,6 +635,8 @@ class LiquidityAutoWorker:
 
                 evaluated_long = evaluated_short = False
                 # --- الغربال المشدّد LONG ---
+                # ✅ CLOCK-SYNC-V4: العدّاد يُحدّث فور تقييم أي حدث جديد
+                # (وليس فقط بعد التنفيذ) — شفافية كاملة في GET /status
                 if cfg.long_enabled and str(cfg.sim_side_mode or "long") in ("long", "both"):
                     self._bump_today("sieve_long_evaluated")
                     evaluated_long = True
@@ -451,30 +672,80 @@ class LiquidityAutoWorker:
 
     # ------------------------------------------------------------------
     # 🎯 حلقة اختبار الفيبو — آلة الحالة السببية + الأرشفة + التنفيذ
+    # ✅ ZERO-MISS-CLOCK-SYNC-V4 — Clock-Aligned Scheduling:
+    # استبدال النوم الأعمى sleep(scan_interval×60) بموعد إغلاق الشمعة
+    # القادم بدقة UTC + هامش استقرار +15 ثانية:
+    #   15m ⇐ :00:15 · :15:15 · :30:15 · :45:15  (تأخير 15–45 ثانية)
+    #   30m ⇐ :00:15 · :30:15
+    #   1h  ⇐ :00:15 من كل ساعة — ويُفحص قبل 15m عند رأس الساعة
+    # (الترتيب [1h · 30m · 15m] — الأكبر أولاً) حتى تُلتقط إشارة الساعة
+    # خلال أول ~20 ثانية قبل أن يتحرك السعر.
+    # عدد الدورات في الساعة كما هو (صفر حمل إضافي) — لكن زمن الالتقاط
+    # ينخفض من ~11 دقيقة إلى ~15–45 ثانية (ميزة مزدوجة).
     # ------------------------------------------------------------------
     async def _retest_loop(self) -> None:
         while not self._stop_flag.is_set():
-            interval_min = 15
             try:
                 ctx = await self._load_context()
                 if ctx is not None:
                     cfg = ctx["cfg"]
-                    interval_min = max(5, int(cfg.retest_scan_interval_min or 15))
                     # الأرشفة 24/7 تعمل دائماً عند تفعيل الراصد (حتى لو أُوقف
                     # محرك التنفيذ أو أُغلق المتصفح) — التنفيذ وحده مقيّد
                     # بـ engine_enabled داخل _maybe_execute_rebreak
                     if cfg.retest_enabled:
-                        await self._retest_scan_cycle(cfg)
+                        due_tfs, wake_wait = self._retest_next_wake(cfg)
+                        if due_tfs:
+                            await self._sleep_chunks(wake_wait)
+                            if self._stop_flag.is_set():
+                                return
+                            # إعادة قراءة الإعدادات لحظة التنفيذ (النبضة تجلب
+                            # التغييرات فوراً) ثم فحص الفريمات المستحقة
+                            ctx2 = await self._load_context()
+                            cfg2 = (ctx2 or ctx)["cfg"]
+                            if cfg2.retest_enabled:
+                                await self._retest_scan_due(cfg2, due_tfs)
+                            continue
+                # لا فريمات مفعلة/راصد متوقف ⇐ نوم هادئ قصير وإعادة فحص
+                await self._sleep_chunks(60.0)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("liquidity_auto: نبضة اختبار الفيبو فشلت (غير قاتل)")
                 self._set_loop_state("retest", last_error=str(exc)[:300])
-            await asyncio.sleep(interval_min * 60.0)
+                await self._sleep_chunks(60.0)
 
-    async def _retest_scan_cycle(self, cfg: storage.LiqAutoConfig) -> Dict[str, Any]:
-        """دورة فحص كاملة لكل الفريمات المفعلة — تستخدمها الحلقة وscan-now."""
+    def _retest_next_wake(
+        self, cfg: storage.LiqAutoConfig,
+    ) -> tuple[List[str], float]:
+        """الفريمات المستحقة في أقرب موعد إيقاظ + ثواني الانتظار حتىه.
+
+        لكل فريم مفعّل: موعده = حد الشمعة القادم لشبكته الفعّالة + 15 ثانية.
+        أقرب موعد يفوز، وكل فريم يشاركه الحد نفسه (رأس الساعة مثلاً)
+        يُفحص معه بترتيب الأولوية [1h · 30m · 15m].
+        """
         tfs = self._retest_tfs(cfg)
+        if not tfs:
+            return [], 0.0
+        interval_min = max(1, int(cfg.retest_scan_interval_min or 15))
+        now_sec = time.time()
+        candidates: Dict[str, float] = {
+            tf: now_sec + seconds_until_next_candle_close(
+                now_sec,
+                retest_effective_period_min(tf, interval_min),
+                CANDLE_CLOSE_OFFSET_SEC,
+            )
+            for tf in tfs
+        }
+        wake_at = min(candidates.values())
+        due = order_retest_tfs(
+            [tf for tf, at in candidates.items() if at <= wake_at + 5.0]
+        )
+        return due, max(1.0, wake_at - now_sec)
+
+    async def _retest_scan_due(
+        self, cfg: storage.LiqAutoConfig, due_tfs: List[str],
+    ) -> Dict[str, Any]:
+        """فحص الفريمات المستحقة بالترتيب (الأكبر أولاً) + تحديث الحالة والعلامات."""
         summary = {"symbols": 0, "snapshots": 0, "new_rebreaks": 0, "per_tf": {}}
-        for tf in tfs:
+        for tf in due_tfs:
             per = await self._retest_scan_tf(cfg, tf)
             summary["symbols"] += per["symbols"]
             summary["snapshots"] += per["snapshots"]
@@ -494,7 +765,7 @@ class LiquidityAutoWorker:
                 row = await storage.get_config_row(session)
                 marks = dict(row.last_retest_scan_at or {})
                 now_ms = storage.now_ms()
-                for tf in tfs:
+                for tf in due_tfs:
                     marks[tf] = {"at_ms": now_ms}
                 row.last_retest_scan_at = marks
                 await session.commit()
@@ -543,9 +814,19 @@ class LiquidityAutoWorker:
 
         # أحدث 60 عملة فريدة (حرفياً من الوثيقة)
         symbols = list(launch_map.keys())[:RETEST_MAX_SYMBOLS]
+        # ✅ CLOCK-SYNC-V4 — أولوية فورية للعملات الساخنة: ترتيب من الأحدث
+        # نشاطاً في G-S1 إلى الأقدم (بأحدث شمعة إشارة) حتى تُنفَّذ العملات
+        # الساخنة في أول 5–10 ثوانٍ من الدورة دون انتظار بقية القائمة
+        symbols.sort(
+            key=lambda s: -int(launch_map[s].get("candle_time") or 0)
+        )
         per["symbols"] = len(symbols)
 
-        # 2) جلب الشموع + آلة الحالة (تزامن محدود)
+        # 2) جلب الشموع + آلة الحالة
+        # ✅ CLOCK-SYNC-V4 — Pacing/Zero-Lag ضد تشبع uvicorn:
+        #   · تزامن محدود Semaphore(3) كحد أقصى (كانت 10 متوازية)
+        #   · مهلة تنفس 0.15 ثانية بين كل عملة والتي تليها
+        #   · العملات الساخنة أولاً (مرتبة أعلاه من الأحدث نشاطاً)
         sem = asyncio.Semaphore(RETEST_FETCH_CONCURRENCY)
         maker = storage.session_maker()
 
@@ -575,7 +856,14 @@ class LiquidityAutoWorker:
                         "liquidity_auto: فحص الفيبو لـ %s (%s) فشل (غير قاتل)", symbol, tf,
                     )
 
-        await asyncio.gather(*[_scan_one(s) for s in symbols])
+        tasks = []
+        for s in symbols:  # الأحدث نشاطاً أولاً — تنفس بين كل عملة والتي تليها
+            if self._stop_flag.is_set():
+                break
+            tasks.append(asyncio.create_task(_scan_one(s)))
+            await asyncio.sleep(RETEST_FETCH_BREATH_SEC)
+        if tasks:
+            await asyncio.gather(*tasks)
         per["snapshots"] = len(symbols)
         return per
 
@@ -753,10 +1041,57 @@ class LiquidityAutoWorker:
             except Exception as exc:  # noqa: BLE001
                 logger.exception("liquidity_auto: نبضة المطابقة فشلت (غير قاتل)")
                 self._set_loop_state("reconcile", last_error=str(exc)[:300])
-            await asyncio.sleep(RECONCILE_SECONDS)
+                self._drop_reconcile_client()   # ✅ QUIET-POLL-V5.1
+            # ✅ QUIET-POLL-V5.1: الفاصل من الإعدادات (45ث افتراضياً) — يُقرأ
+            # لحظة كل دورة فتعديلات الواجهة تسري فوراً. كان 6ث ثابتة.
+            await asyncio.sleep(await self._current_reconcile_interval())
+
+    async def _current_reconcile_interval(self) -> float:
+        """✅ QUIET-POLL-V5.1 — قراءة فاصل المطابقة من صف الإعدادات مع حصر
+        [RECONCILE_SECONDS .. RECONCILE_MAX_SECONDS] (5..300). أي فشل في
+        القراءة ⇐ الافتراضي 45ث (لا يمنع الحلقة أبداً)."""
+        try:
+            maker = storage.session_maker()
+            async with maker() as session:
+                cfg = await storage.get_config_row(session)
+                raw = cfg.reconcile_interval_sec
+            val = float(raw) if raw else RECONCILE_DEFAULT_SECONDS
+            return max(RECONCILE_SECONDS, min(RECONCILE_MAX_SECONDS, val))
+        except Exception:  # noqa: BLE001
+            return RECONCILE_DEFAULT_SECONDS
+
+    def _shared_reconcile_client(self, account):
+        """✅ QUIET-POLL-V5.1 — عميل دائم لحلقة المطابقة.
+
+        كان كل دورة تبني عميلاً جديداً ⇐ مزامنة /fapi/v1/time مع كل دورة
+        (نداء رابع فوق balance+positionRisk). الآن: عميل واحد يُعاد بناؤه فقط
+        عند تغيّر الحساب (id/is_testnet/المفاتيح). الاستدعاءات متتالية بلا
+        await بين الفحص والاستخدام — آمن في حلقة asyncio واحدة."""
+        key = (int(account.id), bool(account.is_testnet),
+               str(account.api_key_enc), str(account.api_secret_enc))
+        if self._reconcile_client is not None and self._reconcile_client_key == key:
+            return self._reconcile_client
+        if self._reconcile_client is not None:
+            try:
+                asyncio.ensure_future(self._reconcile_client.close())
+            except Exception:  # noqa: BLE001
+                pass
+        self._reconcile_client = self._client_for(account)
+        self._reconcile_client_key = key
+        return self._reconcile_client
+
+    def _drop_reconcile_client(self) -> None:
+        """إسقاط العميل الدائم (يُستدعى عند فشل الدورة) — يُبنى جديداً في التالية."""
+        cli = self._reconcile_client
+        self._reconcile_client = None
+        self._reconcile_client_key = None
+        if cli is not None:
+            try:
+                asyncio.ensure_future(cli.close())
+            except Exception:  # noqa: BLE001
+                pass
 
     async def _reconcile_once(self, boot: bool = False) -> None:
-        from app.liquidity_auto.binance_futures_client import BinanceFuturesClient
         from app.liquidity_auto.reconciler import recover_on_boot, reconcile
 
         maker = storage.session_maker()
@@ -764,14 +1099,13 @@ class LiquidityAutoWorker:
             account = await storage.get_active_account(session)
             if account is None:
                 return
-            client = self._client_for(account)
-            try:
-                if boot:
-                    result = await recover_on_boot(session, client, account)
-                else:
-                    result = await reconcile(session, client, account)
-            finally:
-                await client.close()
+            # ✅ QUIET-POLL-V5.1: عميل دائم + لا يُغلق هنا — يُغلق فقط عند
+            # تغيّر الحساب/الفشل/التوقف (كان: عميل جديد لكل دورة + close).
+            client = self._shared_reconcile_client(account)
+            if boot:
+                result = await recover_on_boot(session, client, account)
+            else:
+                result = await reconcile(session, client, account)
 
         with self._status_lock:
             bal = result.get("balance") or {}
@@ -786,6 +1120,16 @@ class LiquidityAutoWorker:
                 last_closed=int(result.get("closed", 0)),
                 last_error=(result.get("errors") or [None])[0] if result.get("errors") else None,
             )
+            # ✅ QUIET-POLL-V5.1: لقطة خام تخدم /positions/live لاحقاً —
+            # أي عدد استطلاعات من الواجهة = صفر نداءات بايننس إضافية.
+            self.status["exchange_snapshot"] = {
+                "positions": dict(result.get("exchange_positions") or {}),
+                "balance": dict(bal) if bal else None,
+                "at_ms": storage.now_ms(),
+            }
+        # ✅ STATE-PERSIST-V5: أُغلقت مراكز ⇐ الحالة تغيّرت ⇐ نسخة احتياطية
+        if int(result.get("closed", 0) or 0) > 0:
+            storage.request_state_backup()
 
     # ------------------------------------------------------------------
     # نبض الحالة في القاعدة (عابر للعمال — /status يرى الحقيقة نفسها)
@@ -807,6 +1151,9 @@ class LiquidityAutoWorker:
                 },
                 "balance": dict(self.status.get("balance") or {}),
                 "today": dict(self.status.get("today") or {}),
+                # ✅ QUIET-POLL-V5.1: اللقطة تعبر العمليات عبر stats_today —
+                # عملية بلا عامل (غير مالكة القفل) تخدم /positions/live منها.
+                "exchange_snapshot": dict(self.status.get("exchange_snapshot") or {}),
                 "loops": loops,
             }
 
@@ -820,6 +1167,10 @@ class LiquidityAutoWorker:
                     row.engine_last_beat_at = _utcnow()
                     row.stats_today = mirror  # ✅ BOOT-STATUS-V1
                     await session.commit()
+                # ✅ STATE-PERSIST-V5: مع كل نبضة (20ث) — ضمان أن آخر 20ث
+                # من أي تغيير (عدادات/صفقات) لها نسخة احتياطية ولو لم يمرّ
+                # بأي خطاف صريح.
+                storage.request_state_backup()
             except Exception:  # noqa: BLE001
                 pass
             await asyncio.sleep(20.0)
@@ -856,6 +1207,8 @@ class LiquidityAutoWorker:
                     candidate.side, candidate.symbol, candidate.source,
                     result.get("trade_id"),
                 )
+            # ✅ STATE-PERSIST-V5: كل حدث تنفيذ/رفض/خطأ يستحق نسخة احتياطية
+            storage.request_state_backup()
         finally:
             await client.close()
 
@@ -886,7 +1239,11 @@ class LiquidityAutoWorker:
         age_minutes: int = 240,
         pages: int = 1,
     ) -> List[Dict[str, Any]]:
-        """جلب أحداث G-S1 من نقطة الماسح القائمة (قراءة فقط حرفياً)."""
+        """جلب أحداث G-S1 من نقطة الماسح القائمة (قراءة فقط حرفياً).
+
+        ✅ CLOCK-SYNC-V4: page_size=100 لكل صفحة (عقد النقطة يقبله ضمن
+        1..500) — نفس روح limit=100 من المواصفة بعقد النقطة الفعلي.
+        """
         rows: List[Dict[str, Any]] = []
         page = 1
         while page <= max(1, pages):
@@ -899,7 +1256,7 @@ class LiquidityAutoWorker:
                         "age_minutes": int(age_minutes),
                         "sort_by": "newest",
                         "page": page,
-                        "page_size": 500,
+                        "page_size": SIEVE_FETCH_PAGE_SIZE,
                     },
                 )
                 data = (payload or {}).get("data") or {}
@@ -934,4 +1291,19 @@ class LiquidityAutoWorker:
 #: المفردة العالمية (المحرك الواحد عبر كل العمال)
 liquidity_auto_worker = LiquidityAutoWorker()
 
-__all__ = ["LiquidityAutoWorker", "liquidity_auto_worker", "INTERNAL_API_BASE"]
+__all__ = [
+    "LiquidityAutoWorker",
+    "liquidity_auto_worker",
+    "INTERNAL_API_BASE",
+    # ✅ ZERO-MISS-CLOCK-SYNC-V4 — معادلات نقية قابلة للاختبار الأحادي
+    "seconds_until_next_candle_close",
+    "seconds_until_next_sieve_pulse",
+    "retest_effective_period_min",
+    "order_retest_tfs",
+    "RETEST_TF_MINUTES",
+    "RETEST_TF_PRIORITY",
+    "CANDLE_CLOSE_OFFSET_SEC",
+    "RETEST_FETCH_CONCURRENCY",
+    "RETEST_FETCH_BREATH_SEC",
+    "SIEVE_FETCH_PAGE_SIZE",
+]

@@ -1,0 +1,221 @@
+{
+ "name": "TRF-CONFLUENCE1 RANK2 [2026-08-25 → 2026-10-31] · APEUSDT",
+ "description": "استراتيجية 10002390 نفسها بت-بت + بوابة تزامن اختراقات جديدة (TRF-CONFLUENCE1): الدخول يتطلب داخل نافذة 240 دقيقة اختراق خط ترند فركتالي (15m · الفترات 350/200/100/50 — الأهم فالأهم) متزامناً مع كسر خط LL وعبور فيبو 61 (+ كسر التريلينق إن وُجد). باقي الشروط (الماكد/RSI/EMA/المنطقة) لم تُمس إطلاقاً. — هذا المتغير: trf_min_rank=4 (أي خط من الأربعة).",
+ "mode": "standard",
+ "start_date": "2026-09-01T00:00:00Z",
+ "end_date": "2026-12-08T23:59:00Z",
+ "days": null,
+ "timeframe": "1m",
+ "timezone": "UTC",
+ "tz_offset_minutes": 0,
+ "market": "crypto",
+ "symbols": [
+  "APEUSDT"
+ ],
+ "strategy_config": {
+  "name": "RM1-V2 — STRAXUSDT (ثبات خط التريلينق + إعادة قفل LL + ترتيب EMA both)",
+  "version": "1.0.0",
+  "description": "استراتيجية الدخول الجديدة RM1 (مبنية من #10002328):\n1) تجاوز أدنى قمة (LL) — ind_zzfetqe_zone_on > 0.5\n2) ترتّب EMA 50/100/200 على الساعة — ind_zzfetqe_ema_stack_ok > 0.5\n3) RSI 1H الحي (14/14/2) > RSI 1D الحي (10/14/2) وكلاهما فوق 50 — ind_lmr_rsi_cross_shade_on > 0.5\n4) MACD 3D الحي (5/11/4) > MACD 1D الحي (12/26/4) — ind_lmr_macd_ok > 0.5\nالخروج: فقط تريلينق ستوب 10% (بدون TP وبدون خروج RSI) + شراء تلقائي بعد كسر التريلينق ($100 دخول واحد لكل إشارة).",
+  "base_timeframe": "1m",
+  "position_side": "long",
+  "indicators": [
+   {
+    "name": "zigzag_fib_e2e_trendy_quantum_ema",
+    "type": "support_resistance",
+    "params": {
+     "mode": "luxalgo",
+     "length": 100,
+     "touch_level": 0.618,
+     "trend_periods": [
+      7,
+      15,
+      25
+     ],
+     "trend_confirm": "majority",
+     "trend_gate": "none",
+     "zone_gate": [
+      "s1",
+      "s2",
+      "s3"
+     ],
+     "ema_lengths": [
+      50,
+      100,
+      200
+     ],
+     "ema_resolution": "60",
+     "ema_source": "close",
+     "ema_offset": 0,
+     "ema_gate": [
+      "s1",
+      "s2",
+      "s3"
+     ],
+     "zone_exit_resolution": "5m",
+     "zone_exit_length": 113,
+     "struct_reversal_pct": 22,
+     "zone_mode": "ll_high_break",
+     "structure_resolution": "15m",
+     "ll_break_bars": 2,
+     "ll_break_require_green": true,
+     "ema_stack_order": "both"
+    },
+    "enabled": true,
+    "timeframe": "15m"
+   },
+   {
+    "name": "trend_fractal",
+    "type": "trend",
+    "params": {
+     "periods": [
+      50,
+      100,
+      200,
+      350
+     ]
+    },
+    "enabled": true
+   },
+   {
+    "name": "lmr_gates",
+    "type": "momentum",
+    "params": {
+     "macd_upper_timeframe": "3D",
+     "macd_upper_fast": 5,
+     "macd_upper_slow": 11,
+     "macd_upper_signal": 4,
+     "macd_lower_timeframe": "1D",
+     "macd_lower_fast": 12,
+     "macd_lower_slow": 26,
+     "macd_lower_signal": 4,
+     "rsi_timeframe": "1D",
+     "rsi_period": 10,
+     "rsi_ma_length": 14,
+     "rsi_bb_std": 2,
+     "rsi_level": 50,
+     "htf_mode": "live",
+     "warmup_days": 180,
+     "rsi_cross_enabled": true,
+     "rsi_cross_fast_timeframe": "1h",
+     "rsi_cross_fast_period": 14,
+     "rsi_cross_fast_ma_length": 14,
+     "rsi_cross_fast_bb_std": 2,
+     "rsi_cross_slow_timeframe": "1D",
+     "rsi_cross_slow_period": 10,
+     "rsi_cross_slow_ma_length": 14,
+     "rsi_cross_slow_bb_std": 2,
+     "rsi_cross_shade_color": "rgba(255, 215, 0, 0.09)",
+     "macd_require_positive": false
+    },
+    "enabled": true
+   }
+  ],
+  "execution_gates": [
+   {
+    "enabled": true,
+    "on": "entry",
+    "side": "long",
+    "column": "ind_lmr_gate",
+    "require": "value_above",
+    "value": 0.5,
+    "name": "LMR-LIVE — MACD(3D 5/11/4) فوق MACD(1D 12/26/4) ∧ RSI 1H(14/14/2) > RSI 1D(10/14/2) > 50"
+   },
+   {
+    "enabled": true,
+    "on": "entry",
+    "side": "long",
+    "column": "confluence",
+    "require": "confluence_sync",
+    "name": "TRF-CONFLUENCE1 — تزامن اختراق خطوط الترند الفركتالية (فريم الدقيقة · الأهم فالأهم تجريبياً: 200→50→100→350) مع كسر خط LL وعبور فيبو 61 (أعلى خطين: 200 أو 50)",
+    "confluence": {
+     "window_bars": 240,
+     "trf_periods": [
+      200,
+      50,
+      100,
+      350
+     ],
+     "trf_min_rank": 2,
+     "trf_event": "cross_upper_up",
+     "require_ll_break": true,
+     "require_fib61_cross": true,
+     "trailing_break": "optional"
+    }
+   }
+  ],
+  "entry_rules": [
+   {
+    "name": "RM1 · تجاوز LL + رصة EMA (50/100/200) + RSI 1H(14/14/2) > RSI 1D(10/14/2) > 50 + MACD 3D(5/11/4) > MACD 1D(12/26/4)",
+    "condition": {
+     "type": "and",
+     "conditions": [
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_zone_on",
+       "right_value": 0.5
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:zigzag_fib_e2e_trendy_quantum_ema:zzfetqe_ema_stack_ok",
+       "right_value": 0.5
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:lmr_gates:lmr_rsi_cross_shade_on",
+       "right_value": 0.5
+      },
+      {
+       "type": "indicator_value",
+       "operator": ">",
+       "left_value": "indicator:lmr_gates:lmr_macd_ok",
+       "right_value": 0.5
+      }
+     ]
+    },
+    "position_side": "long",
+    "weight": 1.0,
+    "enabled": true
+   }
+  ],
+  "exit_rules": [],
+  "risk_management": {
+   "stop_loss_percentage": 2.0,
+   "take_profit_percentage": 99.0
+  }
+ },
+ "initial_capital": 300.0,
+ "position_sizing": "fixed_usd",
+ "position_size_percent": 100.0,
+ "position_size_usd": 100.0,
+ "max_positions": 1,
+ "commission_rate": 0.0,
+ "slippage_percent": 0.0,
+ "fill_model": "next_open",
+ "stop_loss_percent": null,
+ "take_profit_percent": null,
+ "take_profit_splits": [
+  {
+   "gain_percent": 5.0,
+   "size_percent": 25.0
+  },
+  {
+   "gain_percent": 10.0,
+   "size_percent": 25.0
+  },
+  {
+   "gain_percent": 15.0,
+   "size_percent": 25.0
+  }
+ ],
+ "trailing_stop_percent": 10.0,
+ "trailing_stop_mode": null,
+ "trailing_reclaim_gate": true,
+ "trailing_reclaim_bars": 2,
+ "trailing_reclaim_auto_buy": true,
+ "trailing_reclaim_persist": true,
+ "trailing_reclaim_require_green": true,
+ "require_confirmation": false
+}

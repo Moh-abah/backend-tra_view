@@ -53,6 +53,26 @@ services:
       retries: 5
       start_period: 5s
 
+
+  # ✅ HOTFIX-V5.4 — حارس الانتعاش التلقائي: يراقب كل حاوية معلّمة
+  # autoheal=true ويعيد تشغيل غير الصحية خلال ~2-3 دقائق (المثال الحي:
+  # تجمّد API كامل 09/12 لأكثر من 40 دقيقة — TCP يقبل وصفر استجابة —
+  # وrestart:unless-stopped لم يحرك ساكناً لأن العملية لم "تنهر").
+  autoheal:
+    image: willfarrell/autoheal
+    container_name: autoheal
+    restart: unless-stopped
+    environment:
+      - AUTOHEAL_CONTAINER_LABEL=1
+      - AUTOHEAL_INTERVAL=5
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   # --- FastAPI backend ---------------------------------------------------------
   backend:
     build: .
@@ -85,6 +105,8 @@ services:
       # ثقيل لا يجمّد بقية النظام) + قيود BLAS أحادية الخيط (numpy/pandas
       # كان يفتح خيوطاً بعدد الأنوية لكل عملية فيبتلع المعالج كله)
       WEB_CONCURRENCY: "${WEB_CONCURRENCY:-2}"
+      # ✅ STATE-PERSIST-V5: قاعدة محرك السيولة على volume دائم
+      LIQ_AUTO_DB_PATH: /app/state/liquidity_auto.db
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
@@ -98,20 +120,35 @@ services:
       - ./reports:/app/reports
       - history_cache:/app/data/history   # parquet kline cache — ينجو من إعادة التشغيل بصلاحيات سليمة
       - chart_data:/app/chart_data        # ✅ الجولة 6: قاعدتا SQLite في حجم مسمى
+      # ✅ STATE-PERSIST-V5: قاعدة محرك السيولة (الصفقات/الحساب/الإعدادات/الأرشيف)
+      # تبقى عبر كل إعادة بناء — كانت تمسح مع طبقة الحاوية المؤقتة /app/data
+      - liq_auto_state:/app/state
     depends_on:
       redis:
         condition: service_healthy
       postgres:
         condition: service_healthy
     restart: unless-stopped
+    # ✅ HOTFIX-V5.4 — علامة autoheal: الحاوية المتجمدة (unhealthy) يُعاد
+    # تشغيلها تلقائياً خلال ~2-3 دقائق (restart:unless-stopped لا يفعل ذلك
+    # — يعيد المنهارة فقط. حادثة 09/12: API متجمد 40+ دقيقة بلا انتعاش).
+    labels:
+      - "autoheal=true"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
-      # ✅ R49: تحصين الصحة — timeout 10s و retries 5 (كان 5s/3: أي ذروة
-      # حساب فوق 90 ثانية تعلّم الحاوية unhealthy وتقتل طلبات معلقة)
+      # ✅ HOTFIX-V5.4: retries 5→3 — كشف أسرع للتجمّد (90s+30s بدل 150s+30s)
       interval: 30s
       timeout: 10s
-      retries: 5
+      retries: 3
       start_period: 40s
+    # ✅ QUIET-POLL-V5.1 — تدوير سجلات الحاوية: بلا هذا ينمو stdout الخاص
+    # بالخدمة بلا حدود (uvicorn access + httpx INFO لكل نداء خارجي — لوح
+    # كامل يومياً من المطابقة القديمة وحدها). 50m×3 = سقف 200MB لكل خدمة.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
 
   # --- Celery worker (async backtests) --------------------------------------------
   celery-worker:
@@ -164,8 +201,19 @@ services:
       timeout: 15s
       retries: 3
       start_period: 60s
+    # ✅ HOTFIX-V5.4 — نفس حماية autoheal لعامل الباك-تست
+    labels:
+      - "autoheal=true"
+    # ✅ QUIET-POLL-V5.1 — نفس تدوير السجلات لعامل الباك-تست.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
 
 volumes:
   postgres_data:
   history_cache:   # كاش شموع parquet — ملكية trader داخل الحاوية (يحل PermissionError)
   chart_data:      # ✅ الجولة 6: chart_states.db + chart_drawings.db — ملكية trader، ينجو من إعادة البناء
+  # ✅ STATE-PERSIST-V5: قاعدة liquidity_auto.db + نسخها الاحتياطية (.bak/.bak.1)
+  liq_auto_state:

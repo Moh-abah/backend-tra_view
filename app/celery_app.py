@@ -20,9 +20,12 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     task_track_started=True,
-    # تعديل مهم: الوقت الزمني للمهمة (مهم جداً للباك-تست الثقيل)
-    task_soft_time_limit=3600, # 60 دقيقة
-    task_time_limit=3700,      # 61 دقيقة (إجباري الإنهاء)
+    # ✅ MEM-SAFE1 — حدود زمنية قابلة للضبط من البيئة: الباك-تست الثقيل
+    # (مئات آلاف الشموع 1m) يحتاج ساعات لا دقائق — الحدود القديمة
+    # (60/61 دقيقة) كانت تقتل أي اختبار أطول من ساعة بـ SIGKILL.
+    # الافتراضي الجديد: 6h ناعم / 6.5h صلب (BT_TASK_*_TIME_LIMIT).
+    task_soft_time_limit=int(os.getenv("BT_TASK_SOFT_TIME_LIMIT", 21600) or 21600),
+    task_time_limit=int(os.getenv("BT_TASK_TIME_LIMIT", 23400) or 23400),
     # ✅ إصلاح تحذير CPendingDeprecationWarning في Celery 5.3+/6:
     # يحدد سلوك إعادة محاولة الاتصال بالـ broker عند الإقلاع صراحة.
     broker_connection_retry_on_startup=True,

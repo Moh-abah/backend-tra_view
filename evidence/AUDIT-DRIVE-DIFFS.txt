@@ -1,0 +1,58 @@
+================================================================================
+محضر التدقيق البايتي — «آخر إصدار» (Google Drive) مقابل كل الادعاءات المُسلَّمة
+المرجع: liq-auto-v5.1 و liq-auto-v5.2 (الأشجار التي بُنيت منها الحزم المسلَّمة)
+التاريخ: 2026-12-09 12:53 UTC
+================================================================================
+
+[1] نسخة Drive مقابل مرجع V5.1 (12 ملف وحدة + main.py + compose):
+  مطابق-V5.1: __init__.py (4a3e45dd40a4446464ccf48ba088e23a)
+  مطابق-V5.1: binance_futures_client.py (c842dfdb76a2d92843bd253ca40b7fdf)
+  مطابق-V5.1: crypto.py (91870d9d9cfa20bf291709e0e916c1af)
+  مطابق-V5.1: executor.py (63f75533561367bb392b84668bf1477d)
+  مطابق-V5.1: reconciler.py (06cc2a9d56bc4725a40c3851ad5acfa7)
+  مطابق-V5.1: retest_engine.py (67fd4dd98a0e5cb8c4ccc86a2b62d14e)
+  مطابق-V5.1: router.py (f5135af2936f63d801db338c2d3967e4)
+  مطابق-V5.1: schemas.py (20dc52ccbd2e6c345795ca07e18d914f)
+  مطابق-V5.1: sieve_engine.py (38f73de4eae4122ab428dd3c1b3eec49)
+  مطابق-V5.1: storage.py (c1eb1723e13d0224d13619560fd432a3)
+  مطابق-V5.1: verify_liquidity_auto.py (bfe667fe97f2e0a0b43aced1581b5254)
+  مطابق-V5.1: worker.py (27d1c726e4c46813d9050d7bf0cef557)
+  main.py: مطابق-V5.1
+  deploy/docker-compose.yml: مطابق-V5.1
+
+[2] نسخة Drive مقابل مرجع V5.2 (الفجوة = الحزمة غير المطبقة):
+  ناقص-V5.2: __init__.py  (drive=5430B ← v5.2=6063B)
+  مطابق-V5.2: binance_futures_client.py
+  مطابق-V5.2: crypto.py
+  مطابق-V5.2: executor.py
+  مطابق-V5.2: reconciler.py
+  مطابق-V5.2: retest_engine.py
+  ناقص-V5.2: router.py  (drive=55188B ← v5.2=67671B)
+  ناقص-V5.2: schemas.py  (drive=10945B ← v5.2=13173B)
+  ناقص-V5.2: sieve_engine.py  (drive=19205B ← v5.2=19979B)
+  مطابق-V5.2: storage.py
+  ناقص-V5.2: verify_liquidity_auto.py  (drive=133705B ← v5.2=151873B)
+  مطابق-V5.2: worker.py
+
+[3] الفحوص النصية في نسخة Drive (عناصر V5.2 — كلها غائبة):
+  signals/execute في router.py: 0
+  ManualExecuteRequest في schemas.py: 0
+  dedup_suffix في sieve_engine.py: 0
+  dedup_key في router.py: 0
+  http_status في router.py: 0
+  manual_short في router.py: 0
+  VERSION: "liq-futures-24-7-master-1.5.1"
+
+[4] الموجود من إصلاحات الفقدان في نسخة Drive:
+  compose: LIQ_AUTO_DB_PATH: /app/state/liquidity_auto.db
+  compose: سطر الـvolume liq_auto_state:/app/state — موجود
+  compose: تعريف الحجم المسمى liq_auto_state — موجود
+  compose: تدوير سجلات json-file 50m×3 — موجود
+  Dockerfile: mkdir -p /app/logs
+  Dockerfile: /app/state — ناقص (الفخ الوحيد المتبقي لمشكلة الفقدان)
+
+[5] السيرفر الحي 161.97.73.254:8000 وقت التدقيق:
+  version: liq-futures-24-7-master-1.5.1 · wallet: $5006.88 · slippage: 4.0% · worker: running
+  الحساب: مربوط (Binance Futures Demo — Testnet) · auto×3: مفعّل
+  sim_side_mode قبل الإصلاح: long ⇐ تقييم الشورت متوقف اليوم (sieve_short_evaluated=0)
+  الإجراء المطبق: PUT /config {"sim_side_mode":"both"} — تحقق لاحق أعاد both

@@ -1,0 +1,63 @@
+{
+  "package": "LIQ-AUTO-MASTER1-V5.3",
+  "codename": "STATE-FIX",
+  "version": "liq-futures-24-7-master-1.5.2 (وحدة V5.2 كما سُلّمت — لم تتغير حرفياً)",
+  "date": "2026-12-09",
+  "parent": "LIQ-AUTO-MASTER1-V5.2 (MANUAL-EXEC) — غير المطبق على نسخة المالك بعد",
+  "mission": "تدقيق «آخر إصدار» الذي أرسله المالك عبر Google Drive وتسديد كل ما ينقصه: فخ /app/state في Dockerfile + تطبيق V5.2 الكامل + الترحيل الأحادي للقاعدة الحية",
+  "trigger": "طلب المالك: «تأكد ما ينقصه عشان المشكلة للفقدان وتفويت الإشارة، إن وجدت؟؟ — تأكد إن كان ينقصه شيء أو أي شيء من الذي تزعمه»",
+  "audit_findings": {
+    "owner_snapshot_identity": "نسخة Drive = V5.1 حرفياً (12/12 ملف + main.py + compose مطابقة بايتياً لمرجع V5.1 — md5 في AUDIT-DRIVE-DIFFS.txt)",
+    "present_and_correct": [
+      "سطرا الـvolume في compose (LIQ_AUTO_DB_PATH=/app/state + liq_auto_state:/app/state + تعريف الحجم)",
+      "النسخ الاحتياطي الدوّار .bak/.bak.1 + الاسترجاع التلقائي عند الإقلاع",
+      "تدوير سجلات الحاويات json-file 50m×3",
+      "طبقة V5.1 QUIET-POLL كاملة (worker.py) — التقييم كل 45ث + العدادات + اللقطة + العميل الدائم",
+      "منفّذ الخطوات الثماني مع TP/SL على البورصة (executor.py)",
+      "إصلاح الترحيل الحاسم (اسم الجدول من الموديل — storage.py:503)"
+    ],
+    "missing": [
+      "Dockerfile: /app/state غير موجود في سطر mkdir — بدونها يُنشأ الحجم المسمى بملكية root عند أول ربط فيموت المحرك بصمت (نفس فخ chart_data السابق)",
+      "حزمة V5.2 كاملة غير مطبقة: 5 ملفات (router.py -12483B · schemas.py -2228B · sieve_engine.py -774B · verify -18168B · __init__ -633B) — غياب /signals/execute وignore_slippage وdedup_suffix وdedup_key وhttp_status وT17 و1.5.2",
+      "إجرائي: الترحيل الأحادي للقاعدة الحية من /app/data (طبقة الحاوية) إلى الحجم المسمى قبل أول rebuild — وإلا ضاع الحساب والإعدادات والسجل مرة أخرى"
+    ],
+    "live_server_findings": {
+      "before": "sim_side_mode=long (رجعت من both) ⇐ تقييم الشورت متوقف اليوم: sieve_short_evaluated=0 بينما sieve_long_evaluated=9",
+      "action_taken": "PUT /config {\"sim_side_mode\":\"both\"} — تم والتحقق أعاد both",
+      "other_state": "version=1.5.1 · wallet=$5006.88 · slippage=4.0% · worker=running · auto×3=True"
+    }
+  },
+  "scope": {
+    "files_changed_this_round": [
+      "Dockerfile (السطر الوحيد الجديد: /app/state في mkdir)"
+    ],
+    "files_carried_from_v5_2_unchanged": [
+      "app/liquidity_auto/__init__.py",
+      "app/liquidity_auto/router.py",
+      "app/liquidity_auto/schemas.py",
+      "app/liquidity_auto/sieve_engine.py",
+      "app/liquidity_auto/verify_liquidity_auto.py",
+      "app/liquidity_auto/binance_futures_client.py",
+      "app/liquidity_auto/crypto.py",
+      "app/liquidity_auto/executor.py",
+      "app/liquidity_auto/reconciler.py",
+      "app/liquidity_auto/retest_engine.py",
+      "app/liquidity_auto/storage.py",
+      "app/liquidity_auto/worker.py",
+      "app/main.py"
+    ],
+    "outside_code_tree": [
+      "deploy/docker-compose.yml (كما في V5.1/V5.2 — عند المالك صحيح أصلاً)"
+    ]
+  },
+  "proof": {
+    "byte_audit": "12/12 ملف وحدة + main.py + compose: نسخة Drive = مرجع V5.1 حرفياً (md5 موثق في AUDIT-DRIVE-DIFFS.txt)",
+    "overlay_proof": "نسخة Drive + ملفات V5.2 الخمسة = 12/12 مطابق حرفياً لمرجع V5.2 — صفر تعارض (نسخة المالك هي الأم الحرفية لـV5.2)",
+    "battery_on_owner_tree": "292/292 — صفر فشل، شُغّلت على شجرة المالك نفسها بعد التراكب (المخرج الكامل في evidence/PROOF-MERGED-292.txt)"
+  },
+  "compatibility": {
+    "migration": "صفر ترحيل قاعدة — نفس قاعدة V5/V5.1 تُقرأ وتُكتب كما هي",
+    "rollback": "استبدال ملفات الوحدة الخمسة بملفات V5.1 + إرجاع Dockerfile القديم — دقيقة واحدة",
+    "one_time_procedure": "الترحيل الأحادي للقاعدة الحية (دقيقتان) — إلزامي قبل أول rebuild، الخطوات في INSTALL-LIQ-AUTO-MASTER1-V5.3-AR.md"
+  }
+}

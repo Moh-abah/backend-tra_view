@@ -145,6 +145,43 @@ def _df_from_range_cache(cached: Any) -> Optional[pd.DataFrame]:
         return None
 
 
+# ---------------------------------------------------------------------------
+# ✅ FREEZE-FIX2 / REDIS-KEY1 — تكميم مفاتيح كاش الشموع إلى شبكة الفريم
+# ---------------------------------------------------------------------------
+def _tf_grid_seconds(timeframe: str) -> int:
+    """عرض الفريم بالثواني للفريمات ثابتة العرض ('15m'→900 · '1h'→3600 ·
+    '1w'→604800 …) — 0 لغيرها ('1M' شهرية تقويمية أو غير معروف).
+
+    نفس محلّلي المزود (parse_fixed_interval_seconds/minutes) — لا رياضيات
+    جديدة: التكميم يطابق ما يطبقه المزود داخلياً على حدود الجلب أصلاً
+    (start_ms يقسّم على tf_ms في _get_historical_native).
+    """
+    try:
+        from app.providers.binance_provider import (
+            parse_fixed_interval_seconds,
+            parse_fixed_interval_minutes,
+        )
+        s = parse_fixed_interval_seconds(timeframe)
+        if s:
+            return int(s)
+        m = parse_fixed_interval_minutes(timeframe)
+        if m:
+            return int(m) * 60
+    except Exception:  # noqa: BLE001 — التكميم أفضل-جهد: فشل = مفتاح خام
+        return 0
+    return 0
+
+
+def _floor_dt_to_grid(dt: datetime, grid_seconds: int) -> datetime:
+    """تقريف طابع زمني إلى حدود شبكة الفريم (UTC) — رياضيات المزود نفسها:
+    (int(ts) // grid) * grid — انظر حساب start_ms في _get_historical_native."""
+    if not isinstance(dt, datetime) or grid_seconds <= 0:
+        return dt
+    aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    epoch = int(aware.timestamp())
+    return datetime.fromtimestamp((epoch // grid_seconds) * grid_seconds, tz=timezone.utc)
+
+
 class DataService:
     """الخدمة الموحدة لإدارة البيانات"""
     def __init__(self, db: Optional[AsyncSession] = None):
@@ -453,8 +490,24 @@ class DataService:
         """
         # Bugfix: the old cache key called start_date.isoformat() unguarded
         # (AttributeError when a caller passes None) — make it tolerant.
-        start_iso = start_date.isoformat() if isinstance(start_date, datetime) else str(start_date)
-        end_iso = end_date.isoformat() if isinstance(end_date, datetime) else str(end_date)
+        # ✅ FREEZE-FIX2 / REDIS-KEY1 — تكميم مفتاح الكاش إلى شبكة الشمعة:
+        # الاستطلاع الحي (واجهة الشارت/الرادار/المراقب) يمرر start/end مشتقين
+        # من «الآن» بدقة الميكروثانية ⇒ كان المفتاح فريداً لكل تقييم ⇒ مدخل
+        # Redis جديد (0.1–1MB، TTL ساعة) لكل استدعاء ⇒ نمو غير محدود ⇒
+        # استنزاف RAM ⇒ الجهاز كله يسقط في swap وتتجمد كل النقاط (حتى 404 —
+        # قياس مباشر 2026-12-10: تجمد كلي 07:18:46 ← 07:52+ بلا استجابة).
+        # التكميم يجعل المفتاح مستقراً داخل عمر الشمعة — والمزود أصلاً يطبّق
+        # نفس التقريف داخلياً (start_ms // tf_ms، وend يُنقص منه tf كامل)
+        # فالبيانات المُعادة بت-بت كما هي (نفس آخر شمعة مغلقة، نفس الرأس) —
+        # والفائدة المزدوجة: الكاش يضرب فعلاً داخل عمر الشمعة + نمو محدود
+        # (مدخل واحد لكل رمز:فريم:خلية شمعة بدل مدخل لكل استدعاء).
+        q_start, q_end = start_date, end_date
+        _grid = _tf_grid_seconds(timeframe) if int(tz_offset_minutes or 0) == 0 else 0
+        if _grid > 0 and market != "stocks":
+            q_start = _floor_dt_to_grid(start_date, _grid)
+            q_end = _floor_dt_to_grid(end_date, _grid)
+        start_iso = q_start.isoformat() if isinstance(q_start, datetime) else str(q_start)
+        end_iso = q_end.isoformat() if isinstance(q_end, datetime) else str(q_end)
         # ✅ 14.0: التوقيت جزء من هوية البيانات — مفتاح شامل يمنع أي تلوث
         cache_key = f"historical:{market}:{symbol}:{timeframe}:tz{int(tz_offset_minutes or 0)}:{start_iso}:{end_iso}"
 

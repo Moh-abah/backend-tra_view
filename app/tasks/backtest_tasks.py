@@ -175,6 +175,56 @@ async def _execute_backtest(config_dict: dict, task_ref=None, session_maker=None
         except Exception:  # noqa: BLE001 — السجل لا يوقف التشغيل أبداً
             reg = None
 
+    # ✅ HEARTBEAT-WATCHDOG1 — نبض مستقل عن حلقة الأحداث لمهام النوافذ
+    # الطويلة (BNBUSDT 1m من 2021): الجلب+المحاكاة+الحفظ كانت تسكن صمتاً
+    # تاماً بين حدود المراحل (8/25/80/92%) فيحصدها reap_stale بعد 1800s
+    # وهي حيّة تعمل. خيط النبض يحدّث updated_at (والتقدم الحي من المحرك)
+    # كل 60s عبر مصنع جلسات معزول — لا يمس الحسابات إطلاقاً.
+    hb_holder: dict = {}
+    watchdog = None
+    if reg_id:
+        try:
+            from app.services.task_registry import HeartbeatWatchdog
+            watchdog = HeartbeatWatchdog(int(reg_id), holder=hb_holder).start()
+        except Exception:  # noqa: BLE001 — النبض رفاهية لا شرط بقاء
+            watchdog = None
+            logger.warning("[HB1] تعذّر بدء خيط النبض (non-fatal)", exc_info=True)
+
+    def _clear_hb_holder() -> None:
+        """تصفير قناة التقدم عند حدود المراحل كي لا يكتب النبض رسالة قديمة."""
+        try:
+            hb_holder.clear()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _engine_on_progress(info: dict) -> None:
+        """إحصاءات المحرك الحية (sync) ← holder ← يقرأها خيط النبض كل 60s
+        وينشرها للسجل: نسبة المحاكاة الحية داخل نطاق المرحلة 25→80%،
+        فيرى المستخدم شريطاً يتحرك بدل 25% مجمّدة لساعات."""
+        try:
+            stage = info.get("stage")
+            if stage == "sim":
+                done = int(info.get("done") or 0)
+                total = int(info.get("total") or 0) or 1
+                frac = min(1.0, max(0.0, done / total))
+                hb_holder["progress"] = 25.0 + 55.0 * frac
+                hb_holder["message"] = (
+                    f"المحاكاة ({info.get('symbol') or ''}): "
+                    f"{done:,}/{total:,} شمعة ({100 * frac:.1f}%) — النبض مستمر"
+                )
+            elif stage == "fetch":
+                hb_holder["message"] = (
+                    f"جلب الشموع جاهز ({info.get('symbol') or ''}): "
+                    f"{int(info.get('candles') or 0):,} شمعة"
+                )
+            elif stage == "simulate":
+                hb_holder["message"] = (
+                    f"بدء المحاكاة ({info.get('symbol') or ''}): "
+                    f"{int(info.get('total') or 0):,} شمعة"
+                )
+        except Exception:  # noqa: BLE001 — التقدم لا يعطّل المحاكاة أبداً
+            pass
+
     _session_maker = session_maker or async_session_maker
     async with _session_maker() as db:
         try:
@@ -205,7 +255,11 @@ async def _execute_backtest(config_dict: dict, task_ref=None, session_maker=None
                     int(reg_id), progress=25.0, phase="simulate",
                     message=f"تنفيذ المحاكاة (استراتيجية {strategy_name})",
                 )
-            result = await engine.run_backtest(config)
+            _clear_hb_holder()
+            result = await engine.run_backtest(
+                config,
+                on_progress=_engine_on_progress if reg_id else None,
+            )
 
             if reg:
                 _ds_stats = (
@@ -219,6 +273,7 @@ async def _execute_backtest(config_dict: dict, task_ref=None, session_maker=None
                     message="حساب المقاييس المتقدمة",
                     meta_patch=_ds_stats,
                 )
+            _clear_hb_holder()
             if task_ref:
                 task_ref.update_state(state='PROGRESS', meta={'status': 'Calculating Metrics & Saving...'})
 
@@ -369,6 +424,7 @@ async def _execute_backtest(config_dict: dict, task_ref=None, session_maker=None
                     int(reg_id), progress=92.0, phase="save",
                     message="حفظ النتيجة في قاعدة البيانات",
                 )
+            _clear_hb_holder()
             from app.database.session import with_lock_retry
 
             async def _commit_save() -> None:
@@ -406,6 +462,11 @@ async def _execute_backtest(config_dict: dict, task_ref=None, session_maker=None
                 await reg.finish_failure(int(reg_id), error=e)
             logger.exception(f"Error during backtest execution: {e}")
             raise
+        finally:
+            # ✅ HEARTBEAT-WATCHDOG1 — إيقاف خيط النبض في كل مسارات الخروج
+            # (النجاح والفشل): الحالة النهائية تُكتب قبله فلا «إحياء» أبداً.
+            if watchdog is not None:
+                watchdog.stop()
 
 
 # =============================================================================
@@ -454,6 +515,18 @@ async def _execute_unified_exit(config_dict: dict, task_ref=None) -> str:
     app.routers.backtest1._run_unified_exit_task (R42/R45) بلا أي تغيير عقد."""  # noqa: E501
 
     reg_id = config_dict.pop("_r45_task_id", None)
+
+    # ✅ HEARTBEAT-WATCHDOG1 — نبض مستقل للمسار الموحد أيضاً (نفس ثغرة
+    # الصمت بين حدود المراحل: الجلب/to_thread-المحاكاة/الحفظ بلا تحديث).
+    # إن هرب استثناء بلا إقفال، يشفي celery الحالة لاحقاً فيرى الخيط غير
+    # PROGRESS ويتوقف ذاتياً (فحص كل فترة) — لا «إحياء» أبداً.
+    _hb_watchdog = None
+    if reg_id:
+        try:
+            from app.services.task_registry import HeartbeatWatchdog
+            _hb_watchdog = HeartbeatWatchdog(int(reg_id)).start()
+        except Exception:  # noqa: BLE001 — النبض رفاهية لا شرط بقاء
+            _hb_watchdog = None
 
     async def _set_progress(percent: float, phase: str, message: str) -> None:
         if not reg_id:
@@ -601,4 +674,6 @@ async def _execute_unified_exit(config_dict: dict, task_ref=None) -> str:
         "✅ [R49] unified-exit (celery) backtest %s completed (task %s, %.0f ms, strategy=%s)",
         backtest_id, reg_id, (_time.perf_counter() - t0) * 1000, strategy,
     )
+    if _hb_watchdog is not None:
+        _hb_watchdog.stop()
     return backtest_id

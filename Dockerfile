@@ -29,7 +29,12 @@ COPY . .
 # ✅ الجولة 6: chart_data — مجلد قواعد SQLite (المؤشرات المحفوظة + أدوات الرسم).
 # وجوده في الصورة بملكية trader يجعل الـ named volume chart_data يرث الملكية
 # الصحيحة عند أول ربط — لا readonly ولا directories فارغة بعد اليوم.
-RUN mkdir -p /app/logs /app/strategies /app/reports /app/chart_data /app/data \
+# ✅ STATE-FIX-V5.3: إضافة /app/state إلى القائمة — كان ناقصاً وبدونه يُنشئ
+# Docker الـ named volume liq_auto_state بملكية root عند أول ربط (المسار غير
+# موجود في الصورة أصلاً) فيفشل التطبيق (trader) في إنشاء/كتابة قاعدة المحرك
+# ⇐ «فشل تهيئة القاعدة (غير قاتل)» في السجل ثم موت المحرك بصمت عند أول
+# نشر نظيف — نفس فخ chart_data الذي أُصلح من قبل بالضبط.
+RUN mkdir -p /app/logs /app/strategies /app/reports /app/chart_data /app/data /app/state \
     && useradd -m -u 1000 trader \
     && chown -R trader:trader /app
 USER trader

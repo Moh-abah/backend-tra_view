@@ -1,7 +1,7 @@
 # app/liquidity_auto/router.py
 """✅ LIQ-FUTURES-24-7-MASTER — راوتر FastAPI مستقل تحت /api/v1/liquidity-auto/*.
 
-(الباب الخامس — عقد نقاط النهاية الكامل · 12 مجموعة نقاط)
+(الباب الخامس — عقد نقاط النهاية الكامل · 15 مجموعة نقاط)
 
   GET    /api/v1/liquidity-auto/status
   POST   /api/v1/liquidity-auto/engine/{start|stop|restart}
@@ -13,8 +13,14 @@
   GET    /api/v1/liquidity-auto/positions/live      (مراكز بايننس الحية)
   POST   /api/v1/liquidity-auto/trades/{id}/close   (إغلاق فوري)
   POST   /api/v1/liquidity-auto/trades/close-all    (زر طوارئ)
+  ✅ MANUAL-EXEC-V5.2:
+  POST   /api/v1/liquidity-auto/signals/execute     (تنفيذ يدوي فوري لأقرب إشارة مع TP/SL)
   GET    /api/v1/liquidity-auto/retest/snapshot?tf= (أرشيف 24/7)
   POST   /api/v1/liquidity-auto/retest/scan-now?tf= (دورة فحص فورية)
+  ✅ STATE-PERSIST-V5:
+  GET    /api/v1/liquidity-auto/state/export        (تنزيل نسخة JSON كاملة)
+  POST   /api/v1/liquidity-auto/state/import        (استرجاع نسخة — نفس بنك المخرجات)
+  POST   /api/v1/liquidity-auto/state/backup        (فرض نسخة احتياطية فورية)
 
 قواعد العقد:
   * المظروف الموحد {ok, data, meta} — نفس عقد محركات R70 (app.envelope).
@@ -56,7 +62,7 @@ def _derive_engine_view(cfg, worker_status: Dict[str, Any], account) -> Dict[str
     مصادر الحقيقة بالترتيب:
       1. الذاكرة المحلية إن كنا المالك (worker_running=True في العملية).
       2. نبض القاعدة engine_last_beat_at (كل 20ث) — طازج ⇐ الخيط حي.
-      3. أعمدة الحساب last_balance_usdt/last_sync_at (تحدّثها المطابقة كل ~6ث).
+      3. أعمدة الحساب last_balance_usdt/last_sync_at (تحدّثها المطابقة كل ~45ث — QUIET-POLL-V5.1).
       4. مرآة stats_today {worker{pid}, balance, today, loops} (كل 20ث).
     """
     from datetime import datetime, timezone
@@ -131,6 +137,36 @@ def _derive_engine_view(cfg, worker_status: Dict[str, Any], account) -> Dict[str
 # ===========================================================================
 # 1) GET /status — حالة المحرك 24/7 + الحساب + الرصيد + إحصائيات اليوم
 # ===========================================================================
+def st_now_ms() -> int:
+    """Alias محلي للوقت (يُستخدم في _reconcile_transparency — بلا استيراد دائري)."""
+    from app.liquidity_auto import storage as _st
+
+    return _st.now_ms()
+
+
+def _reconcile_transparency(cfg, worker_status: Dict[str, Any]) -> Dict[str, Any]:
+    """✅ QUIET-POLL-V5.1 — بلوك شفافية ضغط المطابقة في /status:
+    الفاصل الحالي + عمر آخر لقطة مراكز/رصيد (ذاكرة أو مرآة القاعدة)."""
+    snap = dict(worker_status.get("exchange_snapshot") or {})
+    if not snap.get("at_ms"):
+        snap = dict((cfg.stats_today or {}).get("exchange_snapshot") or {})
+    age_s = None
+    if snap.get("at_ms"):
+        try:
+            age_s = max(0, int((st_now_ms() - int(snap["at_ms"])) // 1000))
+        except (TypeError, ValueError):
+            age_s = None
+    return {
+        "interval_sec": int(cfg.reconcile_interval_sec or 45),
+        "interval_range": "5..300 (reconcile_interval_sec — قابل للتعديل من الواجهة)",
+        "api_calls_per_hour": round(3600.0 / max(5.0, float(cfg.reconcile_interval_sec or 45)) * 2, 1),
+        "note": "2 نداء/دورة (balance+positionRisk) — /time عند إعادة بناء العميل فقط",
+        "snapshot_age_seconds": age_s,
+        "snapshot_positions": len(snap.get("positions") or {}),
+        "safety": "TP/SL أوامر مرتاحة على المنصة تُنفّذها بايننس — الدورة للكشف والتحديث فقط",
+    }
+
+
 @router.get("/status", summary="حالة المحرك 24/7 والرصيد الحي وإحصائيات اليوم")
 async def status():
     from app.liquidity_auto import storage as st
@@ -197,6 +233,10 @@ async def status():
         "today": view["today"],
         "loops": view["loops"],
         "retest_last_scan": cfg.last_retest_scan_at or {},
+        # ✅ QUIET-POLL-V5.1 — شفافية ضغط المطابقة في عقد /status نفسه:
+        "reconcile": _reconcile_transparency(cfg, worker_status),
+        # ✅ STATE-PERSIST-V5 — شفافية الاستمرارية في عقد /status نفسه:
+        "persistence": st.state_backup_info(),
         "time": {"now_ms": st.now_ms(), "iso": _iso_ms(st.now_ms())},
     }
     return ok_data(data)
@@ -337,6 +377,8 @@ async def accounts_create(req: Request):
         await session.commit()
         await session.refresh(acc)
         public = _account_public(acc)
+    # ✅ STATE-PERSIST-V5: ربط حساب = حدث مهم ⇐ نسخة احتياطية
+    st.request_state_backup()
     return ok_data({"account": public, "note": "المفاتيح مشفرة Fernet — السر لا يُعاد أبداً"},
                    status_code=201)
 
@@ -390,6 +432,8 @@ async def accounts_update(account_id: int, req: Request):
         await session.commit()
         await session.refresh(acc)
         public = _account_public(acc)
+    # ✅ STATE-PERSIST-V5: تدوير مفاتيح/تعديل حساب = حدث مهم ⇐ نسخة
+    st.request_state_backup()
     return ok_data({"account": public, "applied": True})
 
 
@@ -410,8 +454,66 @@ async def accounts_delete(account_id: int):
         name = acc.name
         await session.delete(acc)
         await session.commit()
+    # ✅ STATE-PERSIST-V5: حذف حساب = حدث مهم ⇐ نسخة
+    st.request_state_backup()
     return ok_data({"deleted": int(account_id), "name": name,
                     "note": "حُذف الحساب ومسحت مفاتيحه — سجل صفقاته محفوظ للشفافية"})
+
+
+# ===========================================================================
+# ✅ STATE-PERSIST-V5 — مجموعة نقاط الحالة (التصدير/الاستيراد/النسخ)
+# ===========================================================================
+@router.get("/state/export", summary="تنزيل نسخة JSON كاملة من كل الحالة (إعدادات+حسابات مشفرة+صفقات+أرشيف)")
+async def state_export(download: bool = Query(False, description="true ⇐ مرفق ملف قابل للتنزيل")):
+    from app.liquidity_auto import storage as st
+    from fastapi.responses import JSONResponse
+
+    await st.ensure_db()
+    payload = await st.export_state()
+    if not download:
+        return ok_data(payload)
+    stamp = (payload.get("meta") or {}).get("exported_at", "").replace(":", "").replace("-", "")
+    fname = f"liq-auto-state-{stamp[:15] or 'now'}.json"
+    return JSONResponse(
+        content=payload,
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@router.post("/state/import", summary="استرجاع نسخة مصدّرة — نفس بنك مخرجات /state/export")
+async def state_import(req: Request):
+    from app.liquidity_auto import storage as st
+
+    await st.ensure_db()
+    try:
+        payload = await req.json()
+    except Exception as exc:  # noqa: BLE001
+        raise AppError("MALFORMED_REQUEST", f"جسم JSON غير صالح: {exc}")
+    if not isinstance(payload, dict):
+        raise AppError("MALFORMED_REQUEST", "المتوقع كائن JSON — مخرجات GET /state/export")
+    # ✅ قبول الصيغ الثلاث: مخرجات /state/export كما نُزّلت (مظروف {ok,data})
+    # أو غلاف {state:{…}} أو الحالة مباشرة {config,accounts,trades,retest}
+    if isinstance(payload.get("data"), dict) and "config" in payload["data"]:
+        payload = payload["data"]
+    elif isinstance(payload.get("state"), dict):
+        payload = payload["state"]
+    try:
+        result = await st.import_state(payload)
+    except ValueError as exc:
+        raise AppError("MALFORMED_REQUEST", str(exc))
+    return ok_data({**result,
+                    "note": "استُرجعت الحالة — الإعدادات وحالة المحرك كما كانت لحظة التصدير"})
+
+
+@router.post("/state/backup", summary="فرض نسخة احتياطية فورية (تدوير تولد-2)")
+async def state_backup():
+    from app.liquidity_auto import storage as st
+
+    await st.ensure_db()
+    info = st.force_state_backup()
+    if not info.get("ok"):
+        raise AppError("MALFORMED_REQUEST", "فشلت كتابة النسخة — انظر سجلات uvicorn")
+    return ok_data(info)
 
 
 # ===========================================================================
@@ -516,6 +618,9 @@ def _config_public(cfg) -> Dict[str, Any]:
             "sl_pct": cfg.retest_sl_pct,
         },
         "engine_enabled": bool(cfg.engine_enabled),
+        # ✅ QUIET-POLL-V5.1: فاصل نداءات المطابقة على بايننس (ثانية) —
+        # قابل للتعديل من الواجهة [5..300]. كان ثابتاً 6ث.
+        "reconcile_interval_sec": int(cfg.reconcile_interval_sec or 45),
     }
 
 
@@ -562,6 +667,8 @@ async def config_put(req: Request):
                 setattr(cfg, k, v)
         await session.commit()
         public = _config_public(cfg)
+    # ✅ STATE-PERSIST-V5: تعديل إعدادات من الواجهة = حدث مهم ⇐ نسخة
+    st.request_state_backup()
     return ok_data({"config": public, "applied": True,
                     "note": "يسري في النبضة التالية (كل حلقة تقرأ الإعدادات لحظياً)"})
 
@@ -645,6 +752,7 @@ def _trade_public(t) -> Dict[str, Any]:
         "timeframe": t.timeframe,
         "signal_label": t.signal_label,
         "is_golden_explosion": t.is_golden_explosion,
+        "dedup_key": t.dedup_key,
         "signal_price": t.signal_price,
         "live_price_at_check": t.live_price_at_check,
         "slippage_pct": t.slippage_pct,
@@ -684,13 +792,21 @@ def _trade_public(t) -> Dict[str, Any]:
 
 
 # ===========================================================================
-# 8) GET /positions/live — المراكز المفتوحة الآن في Binance مباشرة
+# 8) GET /positions/live — المراكز المفتوحة الآن (لقطة المطابقة أولاً)
+# ✅ QUIET-POLL-V5.1: كان كل استطلاع من الواجهة يبني عميلاً جديداً ويطلق
+# 3–4 نداءات موقعة على التستنت (time+balance+positionRisk). الآن: يُخدم من
+# لقطة آخر دورة مطابقة (ذاكرة المالك أو مرآتها في stats_today — تعبر
+# العمليات) — أي عدد استطلاعات = صفر نداءات بايننس. النداء المباشر
+# مسار بارد فقط عند غياب لقطة أحدث من 120ث.
 # ===========================================================================
-@router.get("/positions/live", summary="المراكز المفتوحة الآن في Binance Futures مع uPnL وROE")
+#: أقصى عمر للقطة المقبولة لخدمة /positions/live (ثانية)
+POSITIONS_SNAPSHOT_MAX_AGE_SEC = 120
+
+
+@router.get("/positions/live", summary="المراكز المفتوحة الآن مع uPnL وROE (لقطة المطابقة أولاً — صفر نداءات إضافية)")
 async def positions_live():
     from app.liquidity_auto import storage as st
-    from app.liquidity_auto.binance_futures_client import BinanceFuturesClient
-    from app.liquidity_auto.crypto import decrypt_pair
+    from app.liquidity_auto.worker import liquidity_auto_worker
 
     await st.ensure_db()
     maker = st.session_maker()
@@ -703,21 +819,52 @@ async def positions_live():
                 select(st.LiqAutoTrade).where(st.LiqAutoTrade.status == "open")
             )
         ).scalars().all()
-        api_key, api_secret = decrypt_pair(account.api_key_enc, account.api_secret_enc)
 
-    client = BinanceFuturesClient(api_key, api_secret,
-                                  "testnet" if account.is_testnet else "live")
+    # ✅ QUIET-POLL-V5.1 — المصدر 1: لقطة آخر دورة مطابقة.
+    # ذاكرة هذه العملية إن كانت مالكة خيط العامل، وإلا مرآتها في
+    # stats_today (كتبها نبض 20ث) — فتخدم أي عملية من العمال.
+    with liquidity_auto_worker._status_lock:
+        snap = dict(liquidity_auto_worker.status.get("exchange_snapshot") or {})
+    if not snap.get("at_ms"):
+        async with maker() as session:
+            cfg = await st.get_config_row(session)
+        snap = dict((cfg.stats_today or {}).get("exchange_snapshot") or {})
+    snap_age_s: Optional[int] = None
+    if snap.get("at_ms"):
+        try:
+            snap_age_s = max(0, int((st.now_ms() - int(snap["at_ms"])) // 1000))
+        except (TypeError, ValueError):
+            snap_age_s = None
+
     exchange_positions: Dict[str, Dict[str, Any]] = {}
     balance_info: Optional[Dict[str, Any]] = None
-    try:
-        for p in await client.position_risk():
-            if abs(float(p.get("positionAmt", 0.0) or 0.0)) > 0:
-                exchange_positions[str(p.get("symbol"))] = p
-        balance_info = await client.get_balance()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("liquidity_auto: جلب المراكز الحية فشل: %s — إرجاع بيانات القاعدة", exc)
-    finally:
-        await client.close()
+    served_from: str
+    if snap_age_s is not None and snap_age_s <= POSITIONS_SNAPSHOT_MAX_AGE_SEC:
+        # --- خدمة من اللقطة: صفر نداءات بايننس ---
+        exchange_positions = {
+            str(k): dict(v) for k, v in (snap.get("positions") or {}).items()
+        }
+        bal = snap.get("balance")
+        balance_info = dict(bal) if bal else None
+        served_from = "reconcile_snapshot"
+    else:
+        # --- المسار البارد (كما قبل V5.1): نداء مباشر واحد ---
+        from app.liquidity_auto.binance_futures_client import BinanceFuturesClient
+        from app.liquidity_auto.crypto import decrypt_pair
+
+        api_key, api_secret = decrypt_pair(account.api_key_enc, account.api_secret_enc)
+        client = BinanceFuturesClient(api_key, api_secret,
+                                      "testnet" if account.is_testnet else "live")
+        try:
+            for p in await client.position_risk():
+                if abs(float(p.get("positionAmt", 0.0) or 0.0)) > 0:
+                    exchange_positions[str(p.get("symbol"))] = p
+            balance_info = await client.get_balance()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("liquidity_auto: جلب المراكز الحية فشل: %s — إرجاع بيانات القاعدة", exc)
+        finally:
+            await client.close()
+        served_from = "exchange_direct"
 
     positions: List[Dict[str, Any]] = []
     for t in open_trades:
@@ -764,6 +911,14 @@ async def positions_live():
         "account_name": account.name,
         "is_testnet": bool(account.is_testnet),
         "fetched_at_ms": st.now_ms(),
+        # ✅ QUIET-POLL-V5.1 — إضافي فقط (الواجهة القائمة تتجاهله بأمان):
+        "served_from": served_from,
+        "snapshot_age_seconds": snap_age_s,
+        "snapshot_note": (
+            "تُخدم من لقطة آخر دورة مطابقة (صفر نداءات بايننس لهذا الطلب)"
+            if served_from == "reconcile_snapshot" else
+            "نداء مباشر — لا توجد لقطة حديثة (العامل نائم/متوقف؟)"
+        ),
     })
 
 
@@ -815,6 +970,8 @@ async def trades_close(trade_id: int):
             result = await executor.close_trade_manual(session, trade, client)
     finally:
         await client.close()
+    # ✅ STATE-PERSIST-V5: إغلاق صفقة = حدث مهم ⇐ نسخة
+    st.request_state_backup()
     return ok_data({"result": dict(result), "trade_id": int(trade_id)})
 
 
@@ -843,7 +1000,289 @@ async def trades_close_all():
             summary = await executor.close_all_positions(session, client, account)
     finally:
         await client.close()
+    # ✅ STATE-PERSIST-V5: طوارئ إغلاق الكل = حدث مهم ⇐ نسخة
+    st.request_state_backup()
     return ok_data(summary)
+
+
+# ===========================================================================
+# 10.5) ✅ MANUAL-EXEC-V5.2 — POST /signals/execute (تنفيذ يدوي فوري)
+# ===========================================================================
+def _f_opt(v: Any) -> Optional[float]:
+    try:
+        if v is None:
+            return None
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+async def _fetch_gs1_rows_for_manual(
+    timeframe: str, signal_type: str, age_minutes: int,
+) -> List[Dict[str, Any]]:
+    """جلب أحداث G-S1 الحية من ماسح السيولة القائم — قراءة فقط حرفياً.
+
+    نفس نداء حلقة الغربال (نفس النقطة ونفس النافذة) — صفر تعديل على الماسح.
+    """
+    import httpx
+
+    from app.liquidity_auto.worker import INTERNAL_API_BASE
+
+    url = f"{INTERNAL_API_BASE}/api/v1/radar/liquidity/live"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(25.0)) as client:
+        resp = await client.get(url, params={
+            "timeframe": str(timeframe),
+            "signal_type": str(signal_type),
+            "age_minutes": int(age_minutes),
+            "sort_by": "newest",
+            "page": 1,
+            "page_size": 100,
+        })
+        resp.raise_for_status()
+        payload = resp.json()
+    data = (payload or {}).get("data") or {}
+    return list(data.get("rows") or [])
+
+
+class _AccountSlippageView:
+    """غلاف قراءة فقط للحساب — يتجاوز حارس الانزلاق بقرار يدوي صريح.
+
+    المنفّذ لا يكتب في الحساب أبداً (قراءة فقط — مثبت بالفحص) لذا هذا
+    الغلاف آمن: يعرض max_slippage_pct مرفوعاً لهذه الصفقة وحدها دون
+    لمس إعدادات الحساب المخزنة.
+    """
+
+    def __init__(self, account: Any, max_slippage_pct: float) -> None:
+        object.__setattr__(self, "_account", account)
+        object.__setattr__(self, "_slip", float(max_slippage_pct))
+
+    def __getattr__(self, item: str) -> Any:
+        return getattr(self._account, item)
+
+    @property
+    def max_slippage_pct(self) -> float:
+        return self._slip
+
+    @property
+    def id(self) -> int:
+        return int(self._account.id)
+
+
+@router.post(
+    "/signals/execute", status_code=201,
+    summary="✅ تنفيذ يدوي فوري لأقرب إشارة G-S1 (SHORT/LONG) مع TP/SL على البورصة",
+)
+async def signals_execute_manual(req: Request):
+    """يدوياً: خُذ أقرب حدث G-S1 حي (أو مؤهلاً عبر غربال الاتجاه) ونفّذه
+    الآن عبر منفّذ الخطوات الثماني نفسه — دخول MARKET + أمرا TP/SL
+    مرتاحان على المنصة تنفّذهما بايننس. فضاء dedup مستقل (manual_*)
+    فيجوز إعادة محاولة إشارة قُفزت تلقائياً (skipped_slippage مثلاً).
+    """
+    from app.liquidity_auto import executor as exec_mod
+    from app.liquidity_auto import storage as st
+    from app.liquidity_auto.binance_futures_client import BinanceFuturesClient
+    from app.liquidity_auto.crypto import decrypt_pair
+    from app.liquidity_auto.schemas import ManualExecuteRequest
+    from app.liquidity_auto.sieve_engine import (
+        SignalCandidate,
+        candle_usd_vol,
+        evaluate_sieve_long,
+        evaluate_sieve_short,
+        launch_ext_pct,
+        sieve_fetch_age_minutes,
+    )
+    from app.liquidity_auto.worker import liquidity_auto_worker
+
+    await st.ensure_db()
+    try:
+        payload = await req.json()
+    except Exception as exc:  # noqa: BLE001
+        raise AppError("MALFORMED_REQUEST", f"جسم JSON غير صالح: {exc}")
+    try:
+        body = ManualExecuteRequest(**(payload or {}))
+    except Exception as exc:  # noqa: BLE001
+        raise AppError("MALFORMED_REQUEST", f"حقول الطلب غير صالحة: {exc}")
+
+    side = body.side.strip().lower()
+    side_upper = "SHORT" if side == "short" else "LONG"
+
+    # جلسة واحدة تظل حية حتى نهاية التنفيذ — قراءة خصائص cfg/account
+    # بعد commits المنفّذ الداخلية تمر عبر تحديث آمن (لا DetachedInstanceError)
+    maker = st.session_maker()
+    async with maker() as session:
+        cfg = await st.get_config_row(session)
+        account = await st.get_active_account(session)
+        engine_enabled = bool(cfg.engine_enabled)
+
+        if account is None:
+            raise AppError(
+                "NO_ACTIVE_ACCOUNT",
+                "لا يوجد حساب مربوط — اربط حساباً أولاً (الواجهة أو POST /accounts)",
+                http_status=409,
+            )
+        if not bool(account.enabled):
+            raise AppError("ACCOUNT_DISABLED", "الحساب النشط معطّل — فعّله من الواجهة",
+                             http_status=409)
+
+        # --- اختيار الحدث: نفس نافذة الغربال من ماسح السيولة القائم ---
+        tf = str(cfg.long_timeframe or "15m")
+        sig_type = str(cfg.long_signal_type or "S1")
+        try:
+            rows = await _fetch_gs1_rows_for_manual(
+                tf, sig_type, sieve_fetch_age_minutes(tf),
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise AppError("GS1_FETCH_FAILED",
+                           f"تعذّر جلب أحداث G-S1 من الماسح: {exc}",
+                           http_status=502)
+
+        if body.symbol:
+            wanted = body.symbol.strip().upper()
+            rows = [r for r in rows
+                    if str(r.get("symbol") or "").upper() == wanted]
+            if not rows:
+                raise AppError(
+                    "SIGNAL_NOT_FOUND",
+                    f"لا توجد أحداث G-S1 حية للرمز {wanted} ضمن نافذة الجلب",
+                    http_status=404,
+                )
+        if not rows:
+            raise AppError(
+                "NO_LIVE_SIGNALS",
+                "لا توجد أحداث G-S1 حية الآن ضمن نافذة الجلب — انتظر إغلاق الشمعة القادمة",
+                http_status=404,
+            )
+
+        chosen_row: Dict[str, Any] = rows[0]
+        qualified_via_sieve = False
+        if body.respect_sieve:
+            evaluator = (evaluate_sieve_short if side == "short"
+                         else evaluate_sieve_long)
+            for r in rows:
+                if evaluator(r, cfg) is not None:
+                    chosen_row = r
+                    qualified_via_sieve = True
+                    break
+            if not qualified_via_sieve:
+                raise AppError(
+                    "NO_QUALIFIED_SIGNAL",
+                    "لا توجد إشارة مؤهلة عبر غربال الـ"
+                    + ("شورت (هيكل✗ + سيولة + تمدد)" if side == "short"
+                       else "لونق (الغربال المشدد)")
+                    + " ضمن الأحداث الحية — جرّب respect_sieve=false "
+                      "لتنفيذ أحدث حدث كما هو",
+                    http_status=404,
+                )
+
+        symbol = str(chosen_row.get("symbol") or "").upper()
+        signal_price = _f_opt(chosen_row.get("signal_price"))
+        try:
+            candle_time = int(chosen_row.get("candle_time") or 0)
+        except (TypeError, ValueError):
+            candle_time = 0
+        if (not symbol or signal_price is None or signal_price <= 0
+                or candle_time <= 0):
+            raise AppError("SIGNAL_INVALID",
+                           "الحدث المختار بلا رمز/سعر/زمن صالحين",
+                           http_status=400)
+
+        # --- بناء المرشّح بمصدر يدوي مستقل (فضاء dedup خاص) ------------
+        cfg_tp = (_f_opt(cfg.short_tp_pct if side == "short"
+                         else cfg.long_tp_pct) or 10.0)
+        cfg_sl = (_f_opt(cfg.short_sl_pct if side == "short"
+                         else cfg.long_sl_pct) or 7.0)
+        candidate = SignalCandidate(
+            source=f"manual_{side}",
+            symbol=symbol,
+            side=side_upper,
+            signal_price=float(signal_price),
+            signal_time_ms=int(candle_time),
+            tp_pct=float(body.tp_pct) if body.tp_pct is not None else float(cfg_tp),
+            sl_pct=float(body.sl_pct) if body.sl_pct is not None else float(cfg_sl),
+            timeframe=str(chosen_row.get("timeframe") or tf),
+            signal_label=(
+                f"🧯 تنفيذ يدوي — G-{chosen_row.get('signal') or 'S1'} "
+                + ("شورت" if side == "short" else "لونق")
+            ),
+            # مفتاح فريد لكل محاولة يدوية — إعادة المحاولة بعد قفزة انزلاق
+            # مشروعة (الحماية الفعلية: فحص المركز المفتوح + حارس البورصة)
+            dedup_suffix=str(st.now_ms()),
+            vol_ratio=_f_opt(chosen_row.get("vol_ratio")),
+            candle_usd_vol=candle_usd_vol(chosen_row),
+            launch_ext_pct=launch_ext_pct(chosen_row),
+            gates=dict(chosen_row.get("gates") or {}),
+            extra={
+                "detected_at": chosen_row.get("detected_at"),
+                "volume": _f_opt(chosen_row.get("volume")),
+                "ref_vol": _f_opt(chosen_row.get("ref_vol")),
+                "launch_line": _f_opt(chosen_row.get("launch_line")),
+                "manual": True,
+                "respect_sieve": bool(body.respect_sieve),
+                "qualified_via_sieve": bool(qualified_via_sieve),
+            },
+        )
+
+        # --- التنفيذ عبر منفّذ الخطوات الثماني نفسه --------------------
+        exec_account: Any = account
+        if body.ignore_slippage:
+            exec_account = _AccountSlippageView(account, 100.0)
+
+        api_key, api_secret = decrypt_pair(
+            account.api_key_enc, account.api_secret_enc,
+        )
+        client = BinanceFuturesClient(
+            api_key, api_secret, "testnet" if account.is_testnet else "live",
+        )
+        try:
+            result = await exec_mod.execute_signal(
+                candidate, session, client, exec_account, cfg,
+            )
+        finally:
+            await client.close()
+
+        status = str(result.get("status", ""))
+        if status == "error":
+            liquidity_auto_worker._bump_today("errors")
+        elif status.startswith("skipped"):
+            liquidity_auto_worker._bump_today("skipped")
+        elif status in ("open", "closed_manual", "hit_tp", "hit_sl"):
+            liquidity_auto_worker._bump_today("executed")
+        # ✅ STATE-PERSIST-V5: تنفيذ يدوي (نجح أو قُفز) = حدث مهم ⇐ نسخة
+        st.request_state_backup()
+
+        trade_public = None
+        trade_id = result.get("trade_id")
+        if trade_id is not None:
+            trade = await session.get(st.LiqAutoTrade, int(trade_id))
+            if trade is not None:
+                trade_public = _trade_public(trade)
+
+    return ok_data(
+        {
+            "result": {
+                "status": status,
+                "reason_ar": result.get("reason_ar"),
+                "slippage_pct": result.get("slippage_pct"),
+            },
+            "trade": trade_public,
+            "signal": {
+                "symbol": symbol,
+                "side": side_upper,
+                "signal_price": float(signal_price),
+                "candle_time_ms": int(candle_time),
+                "vol_ratio": _f_opt(chosen_row.get("vol_ratio")),
+                "launch_ext_pct": launch_ext_pct(chosen_row),
+                "qualified_via_sieve": bool(qualified_via_sieve),
+                "detected_at": chosen_row.get("detected_at"),
+            },
+            "engine_enabled": engine_enabled,
+            "note": (
+                "تنفيذ يدوي — لا يغيّر إعدادات التشغيل الآلي؛ حلقة المطابقة "
+                "تتابع المركز وأوامر TP/SL مثل أي صفقة آلية"
+            ),
+        },
+        status_code=201,
+    )
 
 
 # ===========================================================================

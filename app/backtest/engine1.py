@@ -297,6 +297,79 @@ def _trail_stop_level(mode: Optional[str], peak: float, entry: float,
     return peak * (1.0 + frac)
 
 
+# ---------------------------------------------------------------------------
+# ✅ TRF-CONFLUENCE1 — بوابة تزامن الاختراقات (طلب صاحب القرار):
+# «خطوط ممتدة تربط القمم العلوية والقيعان السفلية 50/100/200/350 + تزامن
+#  اختراقها مع اختراق خط قمة أدنى قاع (LL) وخط كسر التريلينق (إن وُجد)
+#  تزامنًا مع تجاوز خط فيبو 61 — وشرط يتناسق مع تجاوز خطوط الترند
+#  الفركتالية الأهم فالأهم».
+#
+# العقد (كل الحقول قالبية — لا أرقام داخل المنطق):
+#   window_bars      : نافذة التزامن (شموع قاعدة 1m — افتراضي 240 = 4 ساعات)
+#   trf_periods      : فترات خطوط الترند الفركتالية مرتبة الأهم فالأهم
+#                      (الأول = الأهم — افتراضي [350, 200, 100, 50])
+#   trf_min_rank     : أقل رتبة أهمية مقبولة: 1 = فقط الأهم (350) يُعتمد،
+#                      2 = 350 أو 200، ... N = أي خط (افتراضي 1 — الأهم
+#                      فالأهم الصارم)
+#   trf_event        : حدث الاختراق المعتمد (افتراضي cross_upper_up =
+#                      اختراق الخط العلوي صاعدًا)
+#   require_ll_break : اشتراط حدث كسر خط LL داخل النافذة (افتراضي True)
+#   ll_break_column  : عمود حدث كسر LL (يُحل تلقائيًا إن غاب)
+#   require_fib61_cross : اشتراط عبور فيبو 0.618 صعودًا داخل النافذة
+#                      (افتراضي True)
+#   fib61_column     : عمود قيمة خط فيبو 0.618 (يُحل تلقائيًا إن غاب)
+#   trailing_break   : "optional" (افتراضي — يُحتسب تأكيدًا إن وُجد داخل
+#                      النافذة بلا اشتراط) | "required" | "off"
+#   تحقق مُصدّر بعقد أمان: أسماء الأعمدة الرمزية تُحل من أعمدة المحرك
+#   الفعلية (ind_zzfetqe_ll_gate_break/ind_zzfetq_ll_gate_break و
+#   ind_zzfetq_level_0618/ind_zzfet_level_0618).
+# ---------------------------------------------------------------------------
+def _norm_conf_gate_cfg(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """تطبيع إعدادات بوابة التزامن — قالبية بالكامل بلا أرقام داخل المنطق."""
+    _r = raw if isinstance(raw, dict) else {}
+    try:
+        _w = int(float(_r.get("window_bars", 240)))
+    except (TypeError, ValueError):
+        _w = 240
+    _window = max(1, _w)
+    # الفترات: الأهم فالأهم — رتبة الأول = 1 (الأعلى أهمية)
+    _per_raw = _r.get("trf_periods") or [350, 200, 100, 50]
+    if isinstance(_per_raw, str):
+        _per_raw = [x for x in _per_raw.replace(";", ",").split(",") if str(x).strip()]
+    _periods: List[int] = []
+    for _x in _per_raw:
+        try:
+            _v = int(float(_x))
+        except (TypeError, ValueError):
+            continue
+        if _v >= 2 and _v not in _periods:
+            _periods.append(_v)
+    if not _periods:
+        _periods = [350, 200, 100, 50]
+    try:
+        _mr = int(float(_r.get("trf_min_rank", 1)))
+    except (TypeError, ValueError):
+        _mr = 1
+    _min_rank = max(1, min(_mr, len(_periods)))
+    _event = str(_r.get("trf_event", "cross_upper_up")).strip().lower()
+    if _event not in ("cross_upper_up", "cross_upper", "cross_lower_up"):
+        _event = "cross_upper_up"
+    _tb = str(_r.get("trailing_break", "optional")).strip().lower()
+    if _tb not in ("optional", "required", "off"):
+        _tb = "optional"
+    return {
+        "window_bars": _window,
+        "trf_periods": _periods,
+        "trf_min_rank": _min_rank,
+        "trf_event": _event,
+        "require_ll_break": bool(_r.get("require_ll_break", True)),
+        "ll_break_column": str(_r.get("ll_break_column") or "").strip() or None,
+        "require_fib61_cross": bool(_r.get("require_fib61_cross", True)),
+        "fib61_column": str(_r.get("fib61_column") or "").strip() or None,
+        "trailing_break": _tb,
+    }
+
+
 class _NoopStrategyEngine:
     """
     ✅ الجولة 12 (هوت-فكس): محرك استراتيجية محايد للحمولات الفارغة.
@@ -336,6 +409,8 @@ class BacktestEngine:
     def __init__(self, data_service: DataService):
         self.data_service = data_service
         self.metrics_calculator = PerformanceMetrics()
+        # ✅ HEARTBEAT-WATCHDOG1 — قناة تقدم حي (None = بت-بت بتاماً)
+        self._on_progress_cb = None
 
     @staticmethod
     def _normalize_candle_index(data: pd.DataFrame) -> pd.DataFrame:
@@ -365,9 +440,30 @@ class BacktestEngine:
 
 
     
-    async def run_backtest(self, config: BacktestConfig) -> BacktestResult:  
+    def _fire_progress(self, **info) -> None:
+        """✅ HEARTBEAT-WATCHDOG1 — إبلاغ تقدم حي (أفضل-جهد، لا يخطئ أبداً).
+
+        يستدعيه run_backtest عند حدود الجلب/المحاكاة، وحلقة _simulate_with_strategy
+        كل 20,000 شمعة — نداء sync رخيص (dict صغير) بلا awaits فلا يكسر
+        إيقاع الحلقة ولا يغيّر أي نتائج (البذرة والحسابات بلا مساس).
+        غياب on_progress (كل المتصلين الحاليين) ⇒ no-op كامل بت-بت.
+        """
+        cb = getattr(self, "_on_progress_cb", None)
+        if cb is None:
+            return
+        try:
+            cb(info)
+        except Exception:  # noqa: BLE001 — التقدم لا يعطّل المحاكاة أبداً
+            pass
+
+    async def run_backtest(self, config: BacktestConfig, on_progress=None) -> BacktestResult:  
         start_time = datetime.utcnow()
         logger.info(f"Starting backtest (Strategy-Driven): {config.name}")
+        # ✅ HEARTBEAT-WATCHDOG1 — قناة تقدم حي (اختيارية، sync، لا تُبطئ الحلقة):
+        # يمررها backtest_tasks لتغذية holder خيط النبض — يحصل منها المسار
+        # الرئيسي على نسبة المحاكاة الحية (i/total) فتنشر للسجل كل 60s.
+        # None (كل المتصلين الحاليين) ⇒ لا أي استدعاء ⇒ بت-بت بتاماً.
+        self._on_progress_cb = on_progress if callable(on_progress) else None
         
         try:
             # 1. جلب البيانات (Data Fetching)
@@ -393,7 +489,8 @@ class BacktestEngine:
                     all_data[symbol] = data
                     logger.info(f"Loaded {len(data)} candles for {symbol} "
                                 f"({data.index[0]} → {data.index[-1]})")
-
+                    self._fire_progress(stage="fetch", symbol=symbol,
+                                        candles=len(data))
                 except Exception as e:
                     # ✅ الجولة 13.3: أخطاء العقد الصريحة تُنقل كما هي — لا ابتلاع.
                     # (رفض الفريم غير المدعوم من المزود — «Unsupported timeframe …
@@ -435,6 +532,8 @@ class BacktestEngine:
 
             for symbol, data in all_data.items():
  
+                self._fire_progress(stage="simulate", symbol=symbol,
+                                    total=len(data))
                 symbol_trades, symbol_equity, symbol_visual_candles, symbol_trade_points = await self._simulate_with_strategy(
                     symbol, data, config, current_capital
                 )                
@@ -1520,14 +1619,22 @@ class BacktestEngine:
                     if str(_g.get("on", "entry")).strip().lower() != "entry":
                         continue
                     _col = str(_g.get("column") or "").strip()
-                    if not _col:
-                        continue
                     _req = str(_g.get("require", "price_above")).strip().lower()
+                    # ✅ TRF-CONFLUENCE1 — بوابة تزامن الاختراقات: نافذة
+                    # lookback يجتمع فيها كسر خط الترند الفركتالي (الأهم
+                    # فالأهم) مع كسر خط LL وعبور فيبو 61 و(اختياريًا) كسر
+                    # التريلينق. لا تعتمد على عمود واحد ⇒ «column» رمزي
+                    # (confluence) ولا يُفحص في _gate_cols_arrays.
+                    _is_conf_gate = (_req == "confluence_sync")
+                    if not _col and not _is_conf_gate:
+                        continue
                     if _req not in ("price_above", "price_below",
                                     # ✅ LMR-GATES1 — بوابات قيمية: قيمة العمود
                                     # نفسها فوق/تحت عتبة (مثل ind_lmr_gate > 0.5 —
                                     # بوابة MACD/RSI الحية قبل أي شراء).
-                                    "value_above", "value_below"):
+                                    "value_above", "value_below",
+                                    # ✅ TRF-CONFLUENCE1 — بوابة التزامن.
+                                    "confluence_sync"):
                         continue
                     _thr = 0.5
                     if _req in ("value_above", "value_below"):
@@ -1535,20 +1642,134 @@ class BacktestEngine:
                             _thr = float(_g.get("value", _g.get("threshold", 0.5)))
                         except (TypeError, ValueError):
                             _thr = 0.5
-                    _exec_gates.append({
-                        "name": str(_g.get("name") or f"gate:{_col}"),
+                    _gate_d: Dict[str, Any] = {
+                        "name": str(_g.get("name") or f"gate:{_col or 'confluence'}"),
                         "side": str(_g.get("side", "both")).strip().lower(),
-                        "column": _col,
+                        "column": _col or "confluence",
                         "require": _req,
                         "value": float(_thr),
-                    })
+                    }
+                    if _is_conf_gate:
+                        _gate_d["confluence"] = _norm_conf_gate_cfg(
+                            _g.get("confluence") or {})
+                    _exec_gates.append(_gate_d)
         except Exception:
             _exec_gates = []
         _exec_gates_active = bool(_exec_gates)
         _gate_cols_arrays: Dict[str, Optional[np.ndarray]] = {}
+        # ✅ TRF-CONFLUENCE1 — مخازن أحداث التزامن (لكل بوابة تزامن):
+        # أحداث اختراق خطوط الترند الفركتالية لكل فترة + أحداث كسر LL +
+        # أحداث عبور فيبو 0.618 (تُشتق من عمود قيمة الخط والإغلاقات) +
+        # أعمدة التريلينق (أشرطة كسر التريلينق تُسجَّل من حلقة التنفيذ
+        # نفسها — قائمة حية تُقرأ لحظة تقييم البوابة).
+        _conf_state_by_gate: Dict[str, Dict[str, Any]] = {}
+        _conf_trail_break_bars: List[int] = []
         if _exec_gates_active:
             for _g in _exec_gates:
                 _c = _g["column"]
+                if _g.get("require") == "confluence_sync":
+                    # ✅ TRF-CONFLUENCE1 — بوابة تزامن: لا تعتمد على عمود
+                    # واحد — تجهيز مخازن أحداثها بدلاً من عمود رمزي.
+                    _conf = _g.get("confluence") or {}
+                    try:
+                        _fc: Dict[str, Any] = {
+                            "cfg": dict(_conf),
+                            "trf_events": {},      # period -> np.ndarray(0/1)
+                            "ll_events": None,     # np.ndarray(0/1) أو None
+                            "fib61_events": None,  # np.ndarray(0/1) أو None
+                            "fib61_col_used": None,
+                            "ll_col_used": None,
+                            "close_arr": None,
+                            "warnings": [],
+                        }
+                        _N = len(data)
+                        # أحداث اختراق الترند الفركتالي لكل فترة (الأهم فالأهم)
+                        for _p in _conf.get("trf_periods") or []:
+                            _colname = f"ind_trf_p{int(_p)}_{_conf.get('trf_event')}"
+                            if _colname in full_calculated_data.columns:
+                                _fc["trf_events"][int(_p)] = (
+                                    pd.to_numeric(full_calculated_data[_colname],
+                                                  errors="coerce")
+                                    .fillna(0.0).to_numpy(dtype=np.float64)
+                                )
+                            else:
+                                _fc["warnings"].append(
+                                    f"عمود الترند الفركتالي {_colname} غير موجود — "
+                                    "تُعامل الفترة كأن لم يخترق (تحقق من مؤشر trend_fractal)"
+                                )
+                        # أحداث كسر خط LL — حل تلقائي للأعمدة المعروفة
+                        _ll_cands = ([_conf.get("ll_break_column")]
+                                     if _conf.get("ll_break_column") else []) or [
+                            "ind_zzfetqe_ll_gate_break",
+                            "ind_zzfetq_ll_gate_break",
+                        ]
+                        for _ll_c in _ll_cands:
+                            if _ll_c and _ll_c in full_calculated_data.columns:
+                                _fc["ll_events"] = (
+                                    pd.to_numeric(full_calculated_data[_ll_c],
+                                                  errors="coerce")
+                                    .fillna(0.0).to_numpy(dtype=np.float64)
+                                )
+                                _fc["ll_col_used"] = _ll_c
+                                break
+                        if _fc["ll_events"] is None and _conf.get("require_ll_break"):
+                            _fc["warnings"].append(
+                                "عمود كسر خط LL غير موجود (ind_zzfetqe_ll_gate_break) — "
+                                "شرط كسر LL سيرفض تحفظاً"
+                            )
+                        # عبور فيبو 0.618 صعودًا — تُشتق من قيمة الخط والإغلاقات
+                        _fib_cands = ([_conf.get("fib61_column")]
+                                      if _conf.get("fib61_column") else []) or [
+                            "ind_zzfetq_level_0618",
+                            "ind_zzfet_level_0618",
+                        ]
+                        _close_arr = (pd.to_numeric(full_calculated_data["close"],
+                                                    errors="coerce")
+                                      .to_numpy(dtype=np.float64)
+                                      if "close" in full_calculated_data.columns else None)
+                        _fc["close_arr"] = _close_arr
+                        for _fib_c in _fib_cands:
+                            if (_fib_c and _fib_c in full_calculated_data.columns
+                                    and _close_arr is not None):
+                                _fib_arr = (
+                                    pd.to_numeric(full_calculated_data[_fib_c],
+                                                  errors="coerce")
+                                    .to_numpy(dtype=np.float64)
+                                )
+                                # حدث العبور الصعودي: close[i] > level[i] ∧
+                                # close[i-1] ≤ level[i-1] (كلا القيمتين صالحتان)
+                                _ev = np.zeros(_N, dtype=np.float64)
+                                for _i in range(1, _N):
+                                    _lv0 = _fib_arr[_i - 1]
+                                    _lv1 = _fib_arr[_i]
+                                    if (not np.isnan(_lv0)) and (not np.isnan(_lv1)):
+                                        _c0 = _close_arr[_i - 1]
+                                        _c1 = _close_arr[_i]
+                                        if (not np.isnan(_c0)) and (not np.isnan(_c1)):
+                                            if _c1 > _lv1 and _c0 <= _lv0:
+                                                _ev[_i] = 1.0
+                                _fc["fib61_events"] = _ev
+                                _fc["fib61_col_used"] = _fib_c
+                                break
+                        if _fc["fib61_events"] is None and _conf.get("require_fib61_cross"):
+                            _fc["warnings"].append(
+                                "عمود خط فيبو 0.618 غير موجود (ind_zzfetq_level_0618) "
+                                "أو عمود close غير متاح — شرط عبور فيبو 61 سيرفض تحفظاً"
+                            )
+                        _conf_state_by_gate[_g["name"]] = _fc
+                    except Exception:
+                        logger.exception(
+                            "TRF-CONFLUENCE1: فشل تجهيز مخزن أحداث التزامن للبوابة %s",
+                            _g.get("name"),
+                        )
+                        _conf_state_by_gate[_g["name"]] = {
+                            "cfg": dict(_conf), "trf_events": {},
+                            "ll_events": None, "fib61_events": None,
+                            "fib61_col_used": None, "ll_col_used": None,
+                            "close_arr": None,
+                            "warnings": ["فشل التجهيز — البوابة سترفض تحفظاً"],
+                        }
+                    continue
                 if _c in _gate_cols_arrays:
                     continue
                 try:
@@ -1589,6 +1810,15 @@ class BacktestEngine:
                     if _side == "long" and side != "LONG":
                         continue
                     if _side == "short" and side != "SHORT":
+                        continue
+                    # ✅ TRF-CONFLUENCE1 — بوابة تزامن الاختراقات: كسر خط
+                    # الترند الفركتالي (الأهم فالأهم) + كسر LL + عبور فيبو 61
+                    # (+ كسر التريلينق اختياريًا) داخل نافذة واحدة.
+                    if _g["require"] == "confluence_sync":
+                        _conf_blk = _conf_gate_eval(
+                            _g, side, bar_i, fill_at_close)
+                        if _conf_blk is not None:
+                            return _conf_blk
                         continue
                     _is_value_gate = _g["require"] in ("value_above", "value_below")
                     _read_i = (bar_i if fill_at_close else max(0, bar_i - 1)) \
@@ -1659,6 +1889,108 @@ class BacktestEngine:
                             ),
                         }
                 return None
+
+            def _conf_window_hit(ev_arr, end_i: int, lo_i: int) -> bool:
+                """هل وقع أي حدث (1.0) داخل النافذة [lo_i..end_i]؟"""
+                if ev_arr is None:
+                    return False
+                if end_i < 0 or lo_i > end_i:
+                    return False
+                _seg = ev_arr[lo_i:end_i + 1]
+                if _seg.size == 0:
+                    return False
+                return bool((_seg > 0.5).any())
+
+            def _conf_gate_eval(
+                _g: Dict[str, Any], side: str, bar_i: int,
+                fill_at_close: bool = False,
+            ) -> Optional[Dict[str, Any]]:
+                """✅ TRF-CONFLUENCE1 — تقييم بوابة تزامن الاختراقات عند التنفيذ.
+
+                None = التزامن مكتمل (مسموح)، وإلا قاموس رفض شفاف.
+                سببية كاملة: نافذة الأحداث تنتهي عند آخر شمعة معلومة للبوت
+                (bar_i نفسه في signal_close، وbar_i−1 في next_open — نفس
+                عقد البوابات القيمية).
+                """
+                _fc = _conf_state_by_gate.get(_g["name"])
+                if not isinstance(_fc, dict):
+                    return {
+                        "gate": _g["name"],
+                        "column": "confluence",
+                        "line_value": None,
+                        "reason": (
+                            "TRF-CONFLUENCE1: مخزن أحداث التزامن غير متاح — "
+                            "الدخول مرفوض تحفظاً"
+                        ),
+                    }
+                _cfg = _fc.get("cfg") or {}
+                _win = int(_cfg.get("window_bars") or 1)
+                _end_i = bar_i if fill_at_close else max(0, bar_i - 1)
+                _lo_i = max(0, _end_i - _win + 1)
+                _misses: List[str] = []
+                _audit: Dict[str, Any] = {
+                    "window_bars": _win,
+                    "window": [int(_lo_i), int(_end_i)],
+                }
+                # 1) اختراق خط الترند الفركتالي — الأهم فالأهم: نلتقط أفضل
+                #    رتبة أهمية اخترقت داخل النافذة (الأول في القائمة = الأهم)
+                _periods = list(_cfg.get("trf_periods") or [])
+                _min_rank = int(_cfg.get("trf_min_rank") or 1)
+                _best_rank = None
+                _best_period = None
+                for _rank, _p in enumerate(_periods, start=1):
+                    _ev_arr = (_fc.get("trf_events") or {}).get(int(_p))
+                    if _conf_window_hit(_ev_arr, _end_i, _lo_i):
+                        _best_rank = _rank
+                        _best_period = int(_p)
+                        break
+                _audit["trf_best_rank"] = _best_rank
+                _audit["trf_best_period"] = _best_period
+                _audit["trf_min_rank"] = _min_rank
+                if _best_rank is None:
+                    _misses.append(
+                        f"لم يُخترق أي خط ترند فركتالي "
+                        f"({', '.join(str(int(x)) for x in _periods)}) داخل النافذة"
+                    )
+                elif _best_rank > _min_rank:
+                    _misses.append(
+                        f"أهم خط مخترق داخل النافذة هو p{_best_period} "
+                        f"(الرتبة {_best_rank}) — دون الرتبة المطلوبة "
+                        f"{_min_rank} (الأهم فالأهم)"
+                    )
+                # 2) كسر خط LL (قمة أدنى قاع) داخل النافذة
+                if _cfg.get("require_ll_break"):
+                    _ll_hit = _conf_window_hit(_fc.get("ll_events"), _end_i, _lo_i)
+                    _audit["ll_break_hit"] = _ll_hit
+                    if not _ll_hit:
+                        _misses.append("لم يُكسر خط LL (قمة أدنى قاع) داخل النافذة")
+                # 3) عبور فيبو 0.618 صعودًا داخل النافذة
+                if _cfg.get("require_fib61_cross"):
+                    _fib_hit = _conf_window_hit(_fc.get("fib61_events"), _end_i, _lo_i)
+                    _audit["fib61_cross_hit"] = _fib_hit
+                    if not _fib_hit:
+                        _misses.append("لم يُعبر خط فيبو 61 صعودًا داخل النافذة")
+                # 4) كسر التريلينق داخل النافذة (اختياري/مطلوب/معطل)
+                _tb_mode = str(_cfg.get("trailing_break") or "optional")
+                if _tb_mode != "off":
+                    _tb_bars = [b for b in _conf_trail_break_bars
+                                 if _lo_i <= int(b) <= _end_i]
+                    _audit["trailing_break_bars_in_window"] = [int(b) for b in _tb_bars]
+                    if _tb_mode == "required" and not _tb_bars:
+                        _misses.append("لم يُكسر خط التريلينق داخل النافذة (مطلوب)")
+                if _misses:
+                    return {
+                        "gate": _g["name"],
+                        "column": "confluence",
+                        "line_value": None,
+                        "fill_price": None,
+                        "confluence_audit": _audit,
+                        "reason": (
+                            "TRF-CONFLUENCE1: التزامن غير مكتمل — "
+                            + "؛ ".join(_misses)
+                        ),
+                    }
+                return None
         else:
             def _entry_gate_check(
                 side: str, fill_px: float, bar_i: int,
@@ -1674,6 +2006,22 @@ class BacktestEngine:
             "checked": 0,
             "blocked": 0,
         }
+        # ✅ TRF-CONFLUENCE1 — صدى عقد التزامن إلى math_audit.execution_gates
+        # (النافذة + الفترات الأهم فالأهم + الأحداث المطلوبة + أوضاعها)
+        _conf_gates_echo: List[Dict[str, Any]] = []
+        for _g in _exec_gates:
+            if _g.get("require") == "confluence_sync":
+                _cc = dict(_g.get("confluence") or {})
+                _fc_state = _conf_state_by_gate.get(_g["name"]) or {}
+                _cc["ll_column_used"] = _fc_state.get("ll_col_used")
+                _cc["fib61_column_used"] = _fc_state.get("fib61_col_used")
+                _cc["warnings"] = _fc_state.get("warnings") or []
+                _conf_gates_echo.append({
+                    "name": _g["name"],
+                    "confluence": _cc,
+                })
+        if _conf_gates_echo:
+            _gate_stats_ref["confluence_gates"] = _conf_gates_echo
         try:
             _sk_map = getattr(self, "_gate_skipped_by_symbol", None)
             if not isinstance(_sk_map, dict):
@@ -2511,11 +2859,22 @@ class BacktestEngine:
         t_loop = 0.0
         elapsed = 0.0
 
+        # ✅ HEARTBEAT-WATCHDOG1 — قناة التقدم الحي للحلقة (مرة واحدة، لا getattr
+        # داخل الحلقة): نداء sync كل 20,000 شمعة يُغذّي خيط النبض بنسبة
+        # i/total فتنشر للسجل — غياب القناة ⇒ صفر استدعاءات بت-بت بتاماً.
+        _prog_cb = getattr(self, "_on_progress_cb", None)
+        _n_data = len(data)
+        _prog_every = 20000
+
         for i in range(len(data)):
             t_loop_start = time.perf_counter()
             # current_bar = data.iloc[i]
             # current_time = data.index[i]
             # current_time_sec = int(pd.to_datetime(current_time).timestamp())
+
+            if _prog_cb is not None and (i % _prog_every == 0 or i == _n_data - 1):
+                _prog_cb({"stage": "sim", "symbol": symbol,
+                          "done": i, "total": _n_data})
 
 
             current_time = data.index[i]  # ✅ نحتاج هذا للـ timestamp فقط
@@ -3337,6 +3696,12 @@ class BacktestEngine:
                             exit_price = close_price
                             exit_reason = "Trailing Stop"
                             trail_hit = True
+                            # ✅ TRF-CONFLUENCE1 — تسجيل شمعة كسر التريلينق
+                            # (حدث كسر خط التريلينق — يُقرأ في نافذة التزامن)
+                            try:
+                                _conf_trail_break_bars.append(int(i))
+                            except NameError:
+                                pass
                             if _tr_reclaim_on:
                                 _tr_gate_locked = True
                                 _tr_gate_dir = 'LONG'
@@ -3354,6 +3719,11 @@ class BacktestEngine:
                             exit_price = close_price
                             exit_reason = "Trailing Stop"
                             trail_hit = True
+                            # ✅ TRF-CONFLUENCE1 — تسجيل شمعة كسر التريلينق
+                            try:
+                                _conf_trail_break_bars.append(int(i))
+                            except NameError:
+                                pass
                             if _tr_reclaim_on:
                                 _tr_gate_locked = True
                                 _tr_gate_dir = 'SHORT'
@@ -4643,6 +5013,18 @@ class BacktestEngine:
                     _b9_v = indicators.get("ind_b9g_buy")
                     if _b9_v is not None and float(_b9_v) < 0.5:
                         _vc_blockers.append("بوابة الماكد والـ RSI الحية غير محققة (b9_macd_gates)")
+                    # ✅ TRF-CONFLUENCE1 — حالة التزامن على هذه الشمعة (شفافية
+                    # البوابة في تدقيق المنع: هل اكتمل تزامن الاختراقات داخل
+                    # النافذة؟) — تعرض السبب فقط عند عدم الاكتمال.
+                    if _exec_gates_active:
+                        for _cg in _exec_gates:
+                            if _cg.get("require") != "confluence_sync":
+                                continue
+                            _cgb = _conf_gate_eval(_cg, "LONG", i, False)
+                            if _cgb is not None:
+                                _vc_blockers.append(
+                                    _cgb.get("reason") or "TRF-CONFLUENCE1: التزامن غير مكتمل"
+                                )
                     if (
                         _pyr_max_dist_pct is not None
                         and current_state != 'NEUTRAL'

@@ -75,6 +75,51 @@ class AccountUpdateRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# ✅ MANUAL-EXEC-V5.2 — التنفيذ اليدوي لأقرب إشارة G-S1 (طلب المالك)
+# ---------------------------------------------------------------------------
+class ManualExecuteRequest(BaseModel):
+    """تنفيذ يدوي فوري لأقرب إشارة G-S1 على البورصة مع TP/SL.
+
+    مصدر الإشارة: نفس أحداث الغربال الحية من ماسح السيولة القائم
+    (نقطة /radar/liquidity/live — قراءة فقط). التنفيذ يمر بنفس منفّذ
+    الخطوات الثماني (MARKET + TAKE_PROFIT_MARKET + STOP_MARKET)
+    وفضاء dedup مستقل (manual_*) — يجوز يدوياً إعادة محاولة إشارة
+    قُفزت تلقائياً (مثل skipped_slippage) دون كسر منع التكرار الآلي.
+    """
+
+    side: str = Field("short",
+                      description="short | long — اتجاه الصفقة اليدوية")
+    symbol: Optional[str] = Field(
+        None, min_length=2, max_length=30,
+        description="رمز بعينه (أحدث حدث له) — بدونه: أقرب حدث مؤهل للاتجاه",
+    )
+    tp_pct: Optional[float] = Field(
+        None, gt=0.0, le=200.0,
+        description="تجاوز جني الربح % — بدونه من إعدادات المحرك",
+    )
+    sl_pct: Optional[float] = Field(
+        None, gt=0.0, le=100.0,
+        description="تجاوز وقف الخسارة % — بدونه من إعدادات المحرك",
+    )
+    respect_sieve: bool = Field(
+        True,
+        description="true: أول حدث يجتاز غربال الاتجاه · false: أحدث حدث كما هو",
+    )
+    ignore_slippage: bool = Field(
+        False,
+        description="تجاوز حارس الانزلاق (قرار يدوي صريح — يعطل الحارس لهذه الصفقة فقط)",
+    )
+
+    @field_validator("side")
+    @classmethod
+    def _side_ok(cls, v: str) -> str:
+        v = (v or "short").strip().lower()
+        if v not in ("short", "long"):
+            raise ValueError("side يجب أن يكون short أو long")
+        return v
+
+
+# ---------------------------------------------------------------------------
 # الإعدادات (الباب الرابع §2 + الباب الخامس: config)
 # ---------------------------------------------------------------------------
 class ConfigUpdateRequest(BaseModel):
@@ -118,6 +163,9 @@ class ConfigUpdateRequest(BaseModel):
     retest_golden_only: Optional[bool] = None
     retest_tp_pct: Optional[float] = Field(None, gt=0.0, le=200.0)
     retest_sl_pct: Optional[float] = Field(None, gt=0.0, le=100.0)
+
+    # ✅ QUIET-POLL-V5.1 — فاصل نداءات المطابقة على بايننس (ثانية)
+    reconcile_interval_sec: Optional[int] = Field(None, ge=5, le=300)
 
     # قوالب الغربال الجاهزة (نفس قوالب الواجهة الحالية — الباب 2.1)
     preset: Optional[str] = Field(
