@@ -1,24 +1,30 @@
-# تعليمات الدمج والنشر — حزمة LMR-DEFAULTS-RSI-MA1 + SMART-VISUAL-WINDOW1
+# تعليمات الدمج والنشر النهائية — حزمة RADAR-RM1-2545 (النسخة المُدقّقة والمُحصّنة)
 
-## ما الجديد في هذه الحزمة النهائية
-1. **تثبيت قاعدة الماكد افتراضياً دائماً (`macd_require_above_signal = True`)**:
-   - `MACD 3D (5/11/4) line > signal` ∧ `MACD 1D (12/26/4) line > signal` ∧ `MACD 3D > MACD 1D` (فوق أو تحت الصفر).
-2. **تثبيت قاعدة إيجابية الـ RSI افتراضياً دائماً (`rsi_require_above_ma = True`) — للدخول والتظليل فقط**:
-   - `RSI 1H > RSI 1H MA` ∧ `RSI 1D > RSI 1D MA` (بالإضافة لـ `RSI 1H > RSI 1D` وكلاهما `> 50`).
-   - عمود جديد `ind_lmr_rsi_ma_ok` + حجب الدخول (`RM1`، `S1/S2/S3`، `Auto-Buy`) + تحديث التظليل الأصفر `ind_lmr_rsi_cross_shade_on`.
-   - **عزل تام عن الخروج الفوري**: `ind_lmr_rsi_cross_ok` يبقى حصراً (`RSI 1H > RSI 1D`) فلا يُغلق أي مركز مفتوح بسبب الـ `MA`.
-3. **لقطة الإشارة الحية (`signal_snapshot`)**: تتضمن الآن أيضاً `rsi_1h_ma` و`rsi_1d_ma` و`rsi_ma_ok` بجانب كامل قيم MACD وRSI وLL وEMA.
-4. **النافذة البصرية الذكية (`SMART-VISUAL-WINDOW1`)**: `<= 20,000` شمعة كاملة 100%، والسنوية آمنة من `OOM` مع نافذة `±120` دقيقة `1m` كاملة حول كل صفقة وإشارة.
+## ما تتضمنه هذه الحزمة (Spot فقط — خالية 100% من ملفات EXEC)
+1. **الماسح الجديد (`radar_profile = 'rm1_2545'` افتراضياً)** مع إبقاء القديم (`legacy_hh_hl_ema`) معزولاً بدون حذف.
+2. **القمع السداسي الهرمي (`Funnel`)** المطابق لـ `#10002545` على فريم الدقيقة `1m` (`hot_scan_interval_minutes = 1` تلقائياً عند الترقية):
+   - `COLD → HOT`: البوابة 1 (`LL 15m` طول 100 · شمعتان خضراوان · `LL-RELOCK1`) + البوابة 2 (`EMA 50/100/200` على `60m` بدون ترتيب `base=999`).
+   - داخل `HOT`: البوابة 3 (`RSI 1H/1D Hold` أولاً) → البوابة 4 (`MACD 3D/1D`) → البوابة 5 (`MACD 4h/1h`) → البوابة 6 (`Fractal p200 1m` بنافذة `3,000` شمعة) + `Trailing Reclaim` الشرطية + إشارة الخروج `SELL` (`MACD 4h/1h` سلبي دقيقتين).
+3. **إصلاحات التحصين الـ 9 المُضافة بعد مراجعة حزمة الوكيل الأول**:
+   - منع تجمّد النظام (`asyncio.to_thread` + `_LMR_CTX_LOCK` + `asyncio.sleep(0)` — 0 تجمّد تحت التزامن).
+   - ضمان عدم تفويت إشارة الخروج `SELL` حتى لو تزامنت مع طرد العملة (`HOT → COLD`).
+   - استثناء إشارة الخروج `SELL` من فلتر السيولة ومن إسقاط `born_stale` وعدم مسحها من `last_signal`.
+   - تمرير أحدث سعر حي (`1m` / `15m`) للبوابات الحية.
+   - رفع نافذة `1m` لترند `p200` من `1500` إلى `3000` شمعة حتى لا تفوت إشارات بسبب عدم اكتمال قمتي `p200`.
+   - ترقية تلقائية لـ `hot_scan_interval_minutes = 1` عند الترحيل + فحص طزاجة `BUY` على أحدث شمعة `1m`.
+   - مفاتيح رقمية مسطحة كاملة في `signal_snapshot` متوافقة 100% مع الواجهة الأمامية.
+   - **إصلاح إحماء الشارت المركزي الحي (`LIVE-CHART-LMR-WARMUP1` في `app/routers/overlays.py`)**: ضخ إحماء `3D / 1D / 4h / 1h` تلقائياً عبر `set_lmr_htf_context` داخل `/api/v1/overlays/compute` حتى تظهر الماكدات الأربعة (`3D/1D/4h/1h`) و`RSI 1H/1D + MA` والتظليل الأصفر كاملة 100% من أول شمعة على فريم `1m`!
+   - **حراسة إشارة الخروج `SELL`**: منع بث أي إشارة خروج `SELL` على عملة لم يسبق للنظام إصدار إشارة شراء `BUY` لها أو لا تملك صفقة مفتوحة في `exec_positions`.
 
 ## خطوات النشر على السيرفر (`161.97.73.254`)
 ```bash
 cd ~/TR_platform/backend
-unzip -o LMR_DEFAULTS_RSI_MA_AND_SMART_VISUAL_MERGE_PACKAGE.zip
+unzip -o RADAR_RM1_2545_FINAL_MERGE_PACKAGE.zip
 docker compose up -d --build backend celery-worker
 ```
 
 ## التحقق السريع بعد النشر
 ```bash
-docker compose exec backend python verify/verify_lmr_defaults_and_rsi_ma.py
-docker compose exec backend python verify/verify_full_visual_and_signal_snapshot.py
+docker compose exec backend python verify/verify_radar_rm1_2545.py
+docker compose exec backend python verify/verify_radar_rm1_2545_hardening.py
 ```

@@ -1,0 +1,43 @@
+{
+ "first_candle_ts": "2025-05-01T00:00:00Z",
+ "ind_lmr_keys_count": 46,
+ "entry_exit_heavy_keys": [
+  "ind_lmr_entry_macd_1h_hist",
+  "ind_lmr_entry_macd_1h_line",
+  "ind_lmr_entry_macd_1h_signal",
+  "ind_lmr_entry_macd_4h_hist",
+  "ind_lmr_entry_macd_4h_line",
+  "ind_lmr_entry_macd_4h_signal",
+  "ind_lmr_entry_macd_ok",
+  "ind_lmr_exit_macd_1h_hist",
+  "ind_lmr_exit_macd_1h_line",
+  "ind_lmr_exit_macd_1h_signal",
+  "ind_lmr_exit_macd_4h_hist",
+  "ind_lmr_exit_macd_4h_line",
+  "ind_lmr_exit_macd_4h_signal",
+  "ind_lmr_exit_macd_neg",
+  "ind_lmr_exit_macd_neg_hit",
+  "ind_lmr_exit_macd_neg_run"
+ ],
+ "first_candle_entry_exit_values": {
+  "ind_lmr_entry_macd_1h_hist": 0.17058322750148003,
+  "ind_lmr_entry_macd_1h_line": -0.8612412866752948,
+  "ind_lmr_entry_macd_1h_signal": -1.0318245141767748,
+  "ind_lmr_entry_macd_4h_hist": -0.22616431854030572,
+  "ind_lmr_entry_macd_4h_line": -1.085848865744083,
+  "ind_lmr_entry_macd_4h_signal": -0.8596845472037773,
+  "ind_lmr_entry_macd_ok": 0.0,
+  "ind_lmr_exit_macd_1h_hist": 0.17058322750148003,
+  "ind_lmr_exit_macd_1h_line": -0.8612412866752948,
+  "ind_lmr_exit_macd_1h_signal": -1.0318245141767748,
+  "ind_lmr_exit_macd_4h_hist": -0.22616431854030572,
+  "ind_lmr_exit_macd_4h_line": -1.085848865744083,
+  "ind_lmr_exit_macd_4h_signal": -0.8596845472037773,
+  "ind_lmr_exit_macd_neg": 0.0,
+  "ind_lmr_exit_macd_neg_hit": 0.0,
+  "ind_lmr_exit_macd_neg_run": 0.0
+ },
+ "entry_vs_exit_4h_line_sampled_pairs": 25,
+ "entry_vs_exit_4h_line_diffs": 0,
+ "identical": true
+}

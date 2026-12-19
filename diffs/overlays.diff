@@ -1,21 +1,66 @@
---- download/extracted/app/services/indicators/overlays.py	2026-11-23 17:10:46.685183106 +0000
-+++ package/app/services/indicators/overlays.py	2026-11-23 17:17:45.234527261 +0000
-@@ -1271,6 +1271,8 @@
-         # (zone_resolution/zone_length — HH+HL على أي فريم).
-         # + ✅ STRUCT1: نسبة انعكاس تأكيد محاور الهيكل الكبير (صرامة
-         # القمة>القمة ∧ القاع>القاع — أعمدة zzfetqe_struct_*).
-+        # + ✅ EBREAK1: آلة الدخول الثاني — كسر EMA-N → نزول X% → استرداد
-+        # قمة الشمعة الكاسرة (أعمدة zzfetqe_ebreak_*).
-         "zzfib_e2e_trendy_quantum_ema": {"length", "reverse", "levels", "extend_right",
-                                          "extend_leg_to_live", "mode", "depth", "deviation",
-                                          "backstep", "launch_touch_ticks",
-@@ -1280,7 +1282,8 @@
-                                          "ema_stack_mode", "ema_stack_base",
-                                          "zone_exit_resolution", "zone_exit_length",
-                                          "zone_resolution", "zone_length",
--                                         "struct_reversal_pct"},
-+                                         "struct_reversal_pct",
-+                                         "ema_break_length", "ema_break_drop_pct"},
-         # QMOM1: quantum momentum first — same quantum-EMA params verbatim
-         # + the flexible conditions gate template (osc_instances: macd/rsi/mom
-         # copies, any count, 22 timeframes · osc_conditions: composable
+--- pkg-rsi-hold-zz1/rollback/original/app/services/indicators/overlays.py	2026-12-12 20:39:53.983509693 +0000
++++ pkg-rsi-hold-zz1/app/services/indicators/overlays.py	2026-12-12 20:39:29.653448770 +0000
+@@ -1337,6 +1337,9 @@
+                       "rsi_cross_slow_timeframe", "rsi_cross_slow_period",
+                       "rsi_cross_slow_ma_length", "rsi_cross_slow_bb_std",
+                       "rsi_cross_shade_color",
++                      # ✅ RSI-HOLD-ZZ1 — إمساك إشارة RSI الصفراء حتى تكوّن
++                      # زقزاق جديد (معطّل افتراضياً — بت-بت مع التاريخ)
++                      "rsi_cross_hold_until_zz_pivot",
+                       "htf_mode", "warmup_days",
+                       "source", "warmup_neutral",
+                       # ✅ MACD-EXIT1 — ماكدا الخروج (4h/1h · معطّل افتراضياً)
+@@ -1544,6 +1547,52 @@
+         # (الشفافية) + lmr_macd_upper/lower_* و lmr_rsi_* (قيم الرسم).
+         from app.services.indicators.overlays_lmr_gates import lmr_gates
+         lmr_params = _normalize_overlay_params("lmr_gates", params.get("lmr_gates") or {})
+-        out["overlays"]["lmr_gates"] = lmr_gates(candles, **lmr_params)
++        # ✅ RSI-HOLD-ZZ1 — ضخ أشرطة تأكيد محاور الزقزاق (confirmed_at_bar)
++        # في سياق lmr_gates قبل حسابها عند تفعيل الإمساك: إشارة RSI الصفراء
++        # تبقى سارية (تظليل + سماح دخول) حتى يتكوّن زقزاق جديد. المصدر:
++        # أول محرك زقزاقي محسوب في نفس الاستدعاء (بنفس أولوية أقسام الرسم
++        # structure_drawings). لا سياق ولا إمساك عند غياب التفعيل — السلوك
++        # التاريخي بت-بت حرفياً.
++        _zz_ctx = False
++        _hold_req = lmr_params.get("rsi_cross_hold_until_zz_pivot")
++        if _hold_req is True or (
++            isinstance(_hold_req, str)
++            and _hold_req.strip().lower() in ("1", "true", "yes", "on")
++        ):
++            from app.services.indicators.overlays_lmr_gates import (
++                clear_lmr_zz_pivot_context,
++                set_lmr_zz_pivot_context,
++            )
++            for _zz_base in (
++                "zzfib_e2e_trendy_quantum_ema",
++                "zzfib_e2e_trendy_quantum_ema_mom",
++                "zzfib_e2e_trendy_quantum",
++                "zzfib_e2e_trendy",
++            ):
++                _zz_ovl = out["overlays"].get(_zz_base)
++                _zz_pivots = (
++                    (_zz_ovl.get("pivots") if isinstance(_zz_ovl, dict) else None)
++                    or []
++                )
++                if _zz_pivots:
++                    _bars = []
++                    for _p in _zz_pivots:
++                        try:
++                            _bars.append(int(_p.get("confirmed_at_bar")))
++                        except (TypeError, ValueError):
++                            continue
++                    if _bars:
++                        set_lmr_zz_pivot_context(_bars, source=_zz_base)
++                        _zz_ctx = True
++                        break
++            if not _zz_ctx:
++                logger.warning(
++                    "RSI-HOLD-ZZ1: تفعيل الإمساك بلا محرك زقزاق محسوب في "
++                    "نفس التكوين — lmr_gates يعمل بلا إمساك (لحظي)")
++        try:
++            out["overlays"]["lmr_gates"] = lmr_gates(candles, **lmr_params)
++        finally:
++            if _zz_ctx:
++                clear_lmr_zz_pivot_context()
+ 
+     return out

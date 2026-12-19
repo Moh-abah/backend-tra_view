@@ -1,0 +1,93 @@
+{
+ "round": "RSI-HOLD-ZZ1",
+ "date": "2026-12-12",
+ "request_ar": "إذا ظهرت إشارة RSI ذات التظليل الأصفر التي تسمح بدخول الصفقة لا تُلغى ما دام هناك زقزاق لم يتم تكوّنه بعد — تبقى مفعّلة (تظليل أصفر + سماح بالدخول إذا تحققت باقي الشروط) حتى يتكوّن زقزاق جديد. الاختبار على خط الأساس 10002536 ومعرفة الفارق.",
+ "baseline": {
+  "task": 10002536,
+  "window": "2021-02-01 → 2021-05-17 (P1 كاملة · BNBUSDT 1m)",
+  "server_metrics": {
+   "pnl_percent": 21.963818357023342,
+   "trades": 6,
+   "win_rate": 50.0,
+   "max_drawdown": 2.359066628655568,
+   "sharpe": 3.7499139973920492
+  }
+ },
+ "local_hold_off_bit_bit": {
+  "pnl_percent": 21.963818357023342,
+  "trades": 6,
+  "win_rate": 50.0,
+  "matches_baseline_bit_bit": true,
+  "note": "نفس الحمولة بلا تفعيل — المقاييس السبعة والصفقات الست بت-بت"
+ },
+ "local_hold_on_new": {
+  "pnl_percent": 31.91159382697043,
+  "trades": 8,
+  "win_rate": 50.0,
+  "max_drawdown": 2.9138013417361526,
+  "sharpe": 4.31957106072305,
+  "delta_vs_baseline": 9.947775
+ },
+ "delta_trades": [
+  {
+   "entry_time": "2021-02-19 06:20:00+00:00",
+   "entry_price": 260.931,
+   "exit_time": "2021-02-19 15:18:00+00:00",
+   "pnl_pct": 12.130429117276222,
+   "exit_reason": "Trailing Stop (+3 جني مقسم)"
+  },
+  {
+   "entry_time": "2021-04-30 18:55:00+00:00",
+   "entry_price": 626.76,
+   "exit_time": "2021-05-01 09:05:00+00:00",
+   "pnl_pct": -2.182653647329113,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26/4) سلبيان معاً دقيقتين متتاليتين (ind_lmr_exit_macd_neg_hit)"
+  }
+ ],
+ "hold_transparency": {
+  "pivot_source": "zzfib_e2e_trendy_quantum_ema",
+  "pivots_total": 89,
+  "instant_shade_bars": 5772,
+  "held_shade_bars": 47024,
+  "windows": 25,
+  "invalidated_by_zz": 25,
+  "yellow_zones_instant": 262,
+  "yellow_zones_held": 22
+ },
+ "user_example_2021_04_05": {
+  "signal_reference": "2021-04-05T16:50Z (إشارة صاحب القرار)",
+  "actual_window": {
+   "start": "2021-04-05T13:50",
+   "end": "2021-04-08T07:13",
+   "bars": 3924,
+   "invalidated_by": "zz_pivot_confirmed (bar 95305)"
+  },
+  "invalidating_pivot": {
+   "kind": "top",
+   "price": 414.3803,
+   "pivot_time": "2021-04-07T06:00:00+00:00",
+   "confirmed_at_bar": 95305
+  },
+  "note_ar": "التظليل الأصفر وُلد 2021-04-05 13:50 (قبل دخول الصفقة 13:51 بدقيقة) وبقي مفعّلاً طوال الصعود والقمة (414.38) والتصحيح — حتى شمعة تأكيد قمة الزقزاق 2021-04-08 07:14 (confirmed_at_bar=95305) — مطابق لمثال صاحب القرار: الإشارة تظل سارية حتى تتكوّن قمة الزقزاق (الدائرة الخضراء/المربع الأخضر في صورته). لم يدخل النظام خلال التصحيح لأن باقي شروط التكوين لم تتحقق — السماح كان قائماً كما طُلب.",
+  "new_trade_2021_02_19": {
+   "note_ar": "مثال حي مباشر: خرجت الصفقة الأولى Trailing Stop في 19/2 06:14 والإشارة الصفراء ما زالت ممسوكة (نافذة 17/2 14:17 → 20/2 23:13) فدخل النظام صفقة جديدة بعد 6 دقائق (06:20) وربح +12.13%"
+  }
+ },
+ "unit_test": {
+  "bit_bit_no_activation": true,
+  "pipeline_param_pass": true,
+  "hold_no_context": true,
+  "hold_with_context": true,
+  "integration_compute_overlays": true
+ },
+ "files_changed": [
+  "app/services/indicators/overlays_lmr_gates.py",
+  "app/services/indicators/overlays.py",
+  "app/services/indicators/overlay_columns.py"
+ ],
+ "param": {
+  "name": "rsi_cross_hold_until_zz_pivot",
+  "default": "None/False (السلوك التاريخي بت-بت)",
+  "activation": "true في params الخاصة بـ lmr_gates"
+ }
+}

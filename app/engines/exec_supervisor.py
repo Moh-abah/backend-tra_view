@@ -298,12 +298,29 @@ class ExecSupervisor:
     def start(self) -> bool:
         if self._thread is not None and self._thread.is_alive():
             return False
-        # ✅ R70FIX1 — محرك واحد فقط عبر كل العمال؛ الآخر API فقط (لا ازدواج أوامر)
+        # ✅ R70-AUTO-TAKEOVER1 — محرك تنفيذ واحد فقط؛ والعامل الآخر يراقب القفل كل 5ث
+        # ويستحوذ تلقائياً عند تعثّر أو إعادة تشغيل العامل الأول (بلا توقف أبداً!)
+        if not hasattr(self, "_standby_stop"):
+            self._standby_stop = threading.Event()
+        if not hasattr(self, "_standby_thread"):
+            self._standby_thread = None
         if not self._boot_guard.try_acquire():
+            self._standby_stop.clear()
+            if self._standby_thread is None or not self._standby_thread.is_alive():
+                self._standby_thread = threading.Thread(
+                    target=self._standby_takeover_loop,
+                    name="r70-exec-standby",
+                    daemon=True,
+                )
+                self._standby_thread.start()
             logger.info(
-                "⚡ R70 محرك التنفيذ يعمل في عامل آخر — هذا العامل API فقط (لا ازدواج)"
+                "⚡ R70 محرك التنفيذ يعمل في عامل آخر — تفعيل مراقب الاستحواذ الذاتي (يقلع تلقائياً عند تحرر القفل)"
             )
             return True
+        self._launch_exec_thread()
+        return True
+
+    def _launch_exec_thread(self) -> None:
         self._stop_flag.clear()
         self.running = True
         if self.started_at is None:
@@ -313,10 +330,25 @@ class ExecSupervisor:
         )
         self._thread.start()
         logger.info("⚡ R70 محرك التنفيذ أقلع (خيط مشرف)")
-        return True
+
+    def _standby_takeover_loop(self) -> None:
+        while not self._standby_stop.wait(5.0):
+            if self._thread is not None and self._thread.is_alive():
+                return
+            try:
+                if self._boot_guard.try_acquire():
+                    logger.warning(
+                        "⚡ R70 الاستحواذ الذاتي نجح — تحرر القفل وأقلع محرك التنفيذ هنا تلقائياً!"
+                    )
+                    self._launch_exec_thread()
+                    return
+            except Exception:  # noqa: BLE001
+                logger.debug("r70-exec-standby check failed", exc_info=True)
 
     def stop(self) -> bool:
         self.running = False
+        if hasattr(self, "_standby_stop"):
+            self._standby_stop.set()
         try:
             self._boot_guard.release()
         except Exception:  # noqa: BLE001
@@ -352,6 +384,7 @@ class ExecSupervisor:
         tasks = [
             asyncio.create_task(self._track_loop()),
             asyncio.create_task(self._autoexec_loop()),
+            asyncio.create_task(self._tp_trailing_loop()),
             asyncio.create_task(self._account_health_loop()),
         ]
         while not self._stop_flag.is_set():
@@ -492,7 +525,13 @@ class ExecSupervisor:
                                              "params": {"order_id": order_id}}})
 
     async def _sync_order_trades(self, order_id: int) -> None:
-        """تسجيل كل تعبئة جديدة للأمر + تحديث المركز (§14.3)."""
+        """تسجيل كل تعبئة جديدة للأمر + تحديث المركز (§14.3).
+
+        ✅ EXEC-SELL-CLOSE-FALLBACK1: إذا فشل نداء myTrades أو تأخّر فهرسه على
+        بايننس/تستنت رغم أن الأمر filled (filled_qty > 0 و avg_fill_price > 0)
+        ولم تُسجّل له أي تعبئة في exec_trades بعد، نسجّل تعبئة حتمية من بيانات
+        الأمر نفسها ليُخصم filled_qty ويُغلق المركز تلقائياً فوراً دون مراكز يتيمة.
+        """
         maker = r70_session_maker()
         async with maker() as session:
             order = await session.get(ExecOrder, int(order_id))
@@ -502,13 +541,14 @@ class ExecSupervisor:
         if account is None:
             return
         client = self.client_for(account)
+        trades: List[Dict[str, Any]] = []
         try:
             trades = await self._timed_call(
                 client.get_my_trades, order.symbol, limit=100
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("myTrades %s: %s", order.symbol, exc)
-            return
+            logger.warning("myTrades %s: %s (سيتولّى fallback إغلاق المركز)", order.symbol, exc)
+            trades = []
         known: set = set()
         maker = r70_session_maker()
         async with maker() as session:
@@ -518,6 +558,12 @@ class ExecSupervisor:
                 )
             )).scalars().all()
             known = {int(t) for t in known_rows if t is not None}
+            existing_for_order = (await session.execute(
+                select(func.count(ExecTrade.id)).where(
+                    ExecTrade.order_id == int(order.id)
+                )
+            )).scalar() or 0
+        matched = 0
         for t in trades:
             tid = int(t.get("id") or 0)
             if not tid or tid in known:
@@ -525,6 +571,7 @@ class ExecSupervisor:
             if int(t.get("orderId") or 0) and order.binance_order_id and \
                     int(t.get("orderId")) != int(order.binance_order_id):
                 continue
+            matched += 1
             await self._record_trade({
                 "account_id": int(order.account_id),
                 "mode": order.mode,
@@ -540,6 +587,37 @@ class ExecSupervisor:
                 "is_maker": bool(t.get("isMaker")),
                 "traded_at": int(t.get("time") or 0),
                 "source": "executed",
+            })
+        # ✅ EXEC-SELL-CLOSE-FALLBACK1: تعبئة حتمية من سجل الأمر الممتلئ إن لم يُرجع myTrades شيئاً
+        if (
+            matched == 0
+            and existing_for_order == 0
+            and order.status == "filled"
+            and float(order.filled_qty or 0.0) > 0.0
+            and float(order.avg_fill_price or 0.0) > 0.0
+        ):
+            syn_tid = -abs(int(order.binance_order_id or order.id))
+            fqty = float(order.filled_qty)
+            fpx = float(order.avg_fill_price)
+            logger.info(
+                "⚡ EXEC-SELL-CLOSE-FALLBACK1: إغلاق/تحديث المركز من بيانات الأمر الممتلئ #%d (%s %s qty=%s @ %s)",
+                int(order.id), order.symbol, order.side, fqty, fpx,
+            )
+            await self._record_trade({
+                "account_id": int(order.account_id),
+                "mode": order.mode,
+                "binance_trade_id": syn_tid,
+                "order_id": int(order.id),
+                "symbol": order.symbol,
+                "side": str(order.side or "SELL").upper(),
+                "price": fpx,
+                "qty": fqty,
+                "quote_qty": round(fqty * fpx, 8),
+                "commission": 0.0,
+                "commission_asset": None,
+                "is_maker": False,
+                "traded_at": int(time.time() * 1000),
+                "source": "fill_fallback",
             })
 
     async def _record_trade(self, t: Dict[str, Any]) -> None:
@@ -960,38 +1038,37 @@ class ExecSupervisor:
             sig_id = str(int(signal.id))
             if sig_id in executed_signals:
                 continue
-            # ✅ R70FIX9 — حارس قِدَم الإشارة قبل أي أمر (نافذة الشمعة
-            # التالية فقط): المتقادمة (تأخر شمعتين+) تُرفض برسّ مسجّل
-            # في exec_events ولا يُنشأ لها أمر أصلاً. الرفض يُدوَّن مرة
-            # واحدة لكل إشارة (طالما المحرك حي) — والمنفّذ لا يلمس
-            # radar_* كتابةً قط (C16): التدوين في exec_events وحده.
-            fresh, sig_age = signal_is_fresh(signal.signal_candle_time,
-                                            signal.timeframe)
-            if not fresh:
-                if sig_id not in self._stale_rejected:
-                    self._stale_rejected.add(sig_id)
-                    maker = r70_session_maker()
-                    async with maker() as session:
-                        await _event(session, "signal_stale_rejected",
-                                     signal_id=sig_id,
-                                     payload={
-                                         "symbol": signal.symbol,
-                                         "strategy": signal.strategy,
-                                         "timeframe": signal.timeframe,
-                                         "signal_candle_time": int(signal.signal_candle_time),
-                                         "candle_age": sig_age,
-                                         "max_lag": SIGNAL_MAX_CANDLE_LAG,
-                                         "rule": "نافذة الشمعة التالية فقط — "
-                                                 "تأخر شمعتين = إبطال نهائي",
-                                     },
-                                     result="rejected")
-                        await session.commit()
-                    logger.warning(
-                        "auto-exec: إشارة %s (%s) مرفوضة — عمر شمعتها %s شمعة "
-                        "(بفريم %s) والحد %d شمعة: لا تنفيذ ولا إعادة نظر",
-                        sig_id, signal.symbol, sig_age, signal.timeframe,
-                        SIGNAL_MAX_CANDLE_LAG)
-                continue
+            is_sell = (signal.type or "entry").lower() not in ("entry", "long", "buy")
+            # ✅ R70FIX9 — حارس قِدَم الإشارة للشراء (entry) فقط: إشارات الخروج SELL
+            # (مثل سلبية ماكد 4س/1س دقيقتين) تُنفَّذ دائماً لإغلاق المركز المفتوح فوراً!
+            if not is_sell:
+                fresh, sig_age = signal_is_fresh(signal.signal_candle_time,
+                                                signal.timeframe)
+                if not fresh:
+                    if sig_id not in self._stale_rejected:
+                        self._stale_rejected.add(sig_id)
+                        maker = r70_session_maker()
+                        async with maker() as session:
+                            await _event(session, "signal_stale_rejected",
+                                         signal_id=sig_id,
+                                         payload={
+                                             "symbol": signal.symbol,
+                                             "strategy": signal.strategy,
+                                             "timeframe": signal.timeframe,
+                                             "signal_candle_time": int(signal.signal_candle_time),
+                                             "candle_age": sig_age,
+                                             "max_lag": SIGNAL_MAX_CANDLE_LAG,
+                                             "rule": "نافذة الشمعة التالية فقط — "
+                                                     "تأخر شمعتين = إبطال نهائي",
+                                         },
+                                         result="rejected")
+                            await session.commit()
+                        logger.warning(
+                            "auto-exec: إشارة %s (%s) مرفوضة — عمر شمعتها %s شمعة "
+                            "(بفريم %s) والحد %d شمعة: لا تنفيذ ولا إعادة نظر",
+                            sig_id, signal.symbol, sig_age, signal.timeframe,
+                            SIGNAL_MAX_CANDLE_LAG)
+                    continue
             for account in accounts:
                 allow = account.symbol_allowlist or []
                 block = account.symbol_blocklist or []
@@ -999,23 +1076,43 @@ class ExecSupervisor:
                     continue
                 if signal.symbol in block:
                     continue
-                side = "BUY" if (signal.type or "entry").lower() in ("entry", "long", "buy") else "SELL"
+                side = "SELL" if is_sell else "BUY"
+                order_spec: Dict[str, Any] = {
+                    "source": "signal", "signal_id": sig_id,
+                    "signal_payload": {
+                        "symbol": signal.symbol, "strategy": signal.strategy,
+                        "timeframe": signal.timeframe, "type": signal.type,
+                        "price": signal.price,
+                        "signal_candle_time": int(signal.signal_candle_time),
+                        "state": signal.state,
+                    },
+                    "symbol": signal.symbol, "side": side,
+                    "type": "MARKET",
+                    "quote_amount": float(settings.max_quote_per_order),
+                }
+                if is_sell:
+                    # ✅ EXEC-SELL-FIX1: إغلاق كامل الكمية المتبقية للمركز المفتوح بوضع closing=True
+                    async with maker() as session:
+                        open_pos = (await session.execute(
+                            select(ExecPosition).where(
+                                ExecPosition.account_id == int(account.id),
+                                ExecPosition.symbol == signal.symbol,
+                                ExecPosition.status == "open",
+                                ExecPosition.qty > 0,
+                            )
+                        )).scalar_one_or_none()
+                    if open_pos is None:
+                        continue
+                    sell_qty = float(open_pos.qty)
+                    est_px = float(signal.price or open_pos.avg_price or 1.0)
+                    order_spec["quantity"] = sell_qty
+                    order_spec["quote_amount"] = sell_qty * est_px
+                    order_spec["closing"] = True
+                    order_spec["position_id"] = int(open_pos.id)
                 try:
-                    order = await self.submit_order(account, {
-                        "source": "signal", "signal_id": sig_id,
-                        "signal_payload": {
-                            "symbol": signal.symbol, "strategy": signal.strategy,
-                            "timeframe": signal.timeframe, "type": signal.type,
-                            "price": signal.price,
-                            "signal_candle_time": int(signal.signal_candle_time),
-                            "state": signal.state,
-                        },
-                        "symbol": signal.symbol, "side": side,
-                        "type": "MARKET",
-                        "quote_amount": float(settings.max_quote_per_order),
-                    })
-                    logger.info("auto-exec: إشارة %s → أمر %s (%s)",
-                                sig_id, order.id, order.status)
+                    order = await self.submit_order(account, order_spec)
+                    logger.info("auto-exec: إشارة %s (%s) → أمر %s (%s)",
+                                sig_id, side, order.id, order.status)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("auto-exec signal %s: %s", sig_id, exc)
 
@@ -1065,9 +1162,302 @@ class ExecSupervisor:
                 logger.exception("account health loop failed (non-fatal)")
 
     # ------------------------------------------------------------------
+    # ✅ RM1-EXEC-TP-TRAIL1 — حلقة جني الأرباح الجزئي (أرباع 5/10/15%) + تريلينق 10%
+    # ------------------------------------------------------------------
+    async def _tp_trailing_loop(self) -> None:
+        while not self._stop_flag.is_set():
+            try:
+                await asyncio.sleep(5.0)
+                if self._stop_flag.is_set():
+                    break
+                await self._tp_trailing_pulse()
+            except asyncio.CancelledError:
+                break
+            except Exception:  # noqa: BLE001
+                logger.exception("tp_trailing loop failed (non-fatal)")
+
+    async def _tp_trailing_pulse(self) -> None:
+        """فحص كل المراكز السبوت المفتوحة: جني أرباح جزئي (قابل للتخصيص) + وقف تريلينق."""
+        from app.models.exec_models import DEFAULT_PARTIAL_TP_LEVELS
+
+        settings = await self.get_settings()
+        if not bool(getattr(settings, "tp_trailing_enabled", True)):
+            return
+        raw_levels = getattr(settings, "partial_tp_levels", None)
+        tp_levels = (
+            list(raw_levels)
+            if isinstance(raw_levels, list) and raw_levels
+            else [dict(x) for x in DEFAULT_PARTIAL_TP_LEVELS]
+        )
+        tp_levels.sort(key=lambda x: float(x.get("profit_pct") or 0.0))
+        trail_on = bool(getattr(settings, "trailing_stop_enabled", True))
+        trail_pct = float(getattr(settings, "trailing_stop_pct", 10.0) or 10.0)
+
+        maker = r70_session_maker()
+        async with maker() as session:
+            open_positions = (await session.execute(
+                select(ExecPosition).where(
+                    ExecPosition.status == "open",
+                    ExecPosition.qty > 0,
+                )
+            )).scalars().all()
+            if not open_positions:
+                return
+            acc_ids = {int(p.account_id) for p in open_positions}
+            accounts = {
+                int(a.id): a
+                for a in (await session.execute(
+                    select(TradingAccount).where(TradingAccount.id.in_(acc_ids))
+                )).scalars().all()
+            }
+            pending_sells = {
+                (int(r[0]), str(r[1]))
+                for r in (await session.execute(
+                    select(ExecOrder.account_id, ExecOrder.symbol).where(
+                        ExecOrder.side == "SELL",
+                        ExecOrder.status.in_(("created", "risk_passed", "submitted", "partially_filled")),
+                    )
+                )).fetchall()
+            }
+
+        # ✅ EXEC-MAINNET-PRICE1: قراءة أسعار Binance Mainnet الحقيقية (دفعة واحدة سريعة)
+        # لفحص التريلينق والأهداف TP بدقة 100% مطابقة للشارت المركزي حتى في حسابات Testnet،
+        # مع رجوع تلقائي إلى client.get_ticker_price عند تعذّر أي رمز.
+        _mainnet_prices: Dict[str, float] = {}
+        try:
+            _uniq_syms = sorted({str(p.symbol).upper() for p in open_positions if getattr(p, "symbol", None)})
+            if _uniq_syms:
+                import json as _json
+                import httpx as _httpx
+                async with _httpx.AsyncClient(timeout=4.0) as _hc:
+                    _r = await _hc.get(
+                        "https://api.binance.com/api/v3/ticker/price",
+                        params={"symbols": _json.dumps(_uniq_syms, separators=(",", ":"))},
+                    )
+                    if _r.status_code == 200:
+                        _arr = _r.json()
+                        if isinstance(_arr, list):
+                            for _it in _arr:
+                                _s = str(_it.get("symbol") or "").upper()
+                                _px = float(_it.get("price") or 0.0)
+                                if _s and _px > 0:
+                                    _mainnet_prices[_s] = _px
+                    else:
+                        # لو رفضت بايننس الدفعة بسبب رمز Testnet غير مدرج في Mainnet، نجلب كل رمز على حدة بالتوازي
+                        async def _one_px(_sym: str):
+                            try:
+                                _r1 = await _hc.get("https://api.binance.com/api/v3/ticker/price", params={"symbol": _sym})
+                                if _r1.status_code == 200:
+                                    _p1 = float((_r1.json() or {}).get("price") or 0.0)
+                                    if _p1 > 0:
+                                        _mainnet_prices[_sym] = _p1
+                            except Exception:
+                                pass
+                        await asyncio.gather(*(_one_px(_s) for _s in _uniq_syms))
+        except Exception:  # noqa: BLE001 — fallback تلقائي إلى client
+            _mainnet_prices = {}
+
+        for pos in open_positions:
+            acc = accounts.get(int(pos.account_id))
+            if acc is None or acc.deleted or acc.status != "enabled":
+                continue
+            if (int(pos.account_id), pos.symbol) in pending_sells:
+                continue
+            avg_price = float(pos.avg_price or 0.0)
+            cur_qty = float(pos.qty or 0.0)
+            if avg_price <= 0 or cur_qty <= 0:
+                continue
+
+            client = self.client_for(acc)
+            live_price = _mainnet_prices.get(str(pos.symbol).upper())
+            if not live_price or live_price <= 0:
+                try:
+                    live_price = await client.get_ticker_price(pos.symbol)
+                except Exception:  # noqa: BLE001
+                    continue
+            if not live_price or live_price <= 0:
+                continue
+
+            rs = dict(getattr(pos, "risk_state", None) or {})
+            initial_qty = float(rs.get("initial_qty") or cur_qty)
+            if initial_qty < cur_qty:
+                initial_qty = cur_qty
+            peak_price = max(float(rs.get("peak_price") or avg_price), float(live_price), avg_price)
+            tp_hits = [float(x) for x in (rs.get("tp_hits") or [])]
+            trail_price = peak_price * (1.0 - trail_pct / 100.0) if (trail_on and trail_pct > 0) else None
+            pnl_pct = ((float(live_price) / avg_price) - 1.0) * 100.0
+
+            rs.update({
+                "initial_qty": initial_qty,
+                "peak_price": peak_price,
+                "tp_hits": tp_hits,
+                "trailing_stop_pct": trail_pct if trail_on else None,
+                "trailing_stop_price": round(trail_price, 10) if trail_price else None,
+                "last_price": float(live_price),
+                "pnl_pct": round(pnl_pct, 3),
+                "last_check_at": _utcnow().isoformat() + "Z",
+            })
+
+            await refresh_symbol_filters(acc.mode)
+            filters = get_symbol_filters(pos.symbol, acc.mode) or {}
+            lot = filters.get("lot_size")
+            min_not = filters.get("min_notional")
+
+            # 1) فحص أهداف جني الأرباح الجزئي (أرباع 5% / 10% / 15% أو حسب التخصيص)
+            triggered_tp = None
+            for lvl in tp_levels:
+                pp = float(lvl.get("profit_pct") or 0.0)
+                cp = float(lvl.get("close_pct") or 0.0)
+                if pp <= 0 or cp <= 0:
+                    continue
+                if any(abs(h - pp) < 1e-6 for h in tp_hits):
+                    continue
+                if pnl_pct >= pp:
+                    raw_sell = min(cur_qty, initial_qty * (cp / 100.0))
+                    sell_qty = round_qty_to_step(raw_sell, lot) if lot else raw_sell
+                    rem_after = cur_qty - sell_qty
+                    # لو الباقي غبار أقل من minQty نبيع المتبقي كله بنظافة
+                    if rem_after > 0 and lot and not qty_min_valid(rem_after, lot):
+                        sell_qty = round_qty_to_step(cur_qty, lot)
+                    if sell_qty > 0 and (not lot or qty_min_valid(sell_qty, lot)):
+                        if not min_not or notional_valid(sell_qty * float(live_price), min_not):
+                            triggered_tp = (pp, cp, sell_qty)
+                    break
+
+            if triggered_tp is not None:
+                pp, cp, sell_qty = triggered_tp
+                tp_hits.append(pp)
+                rs["tp_hits"] = tp_hits
+                async with maker() as session:
+                    p_db = await session.get(ExecPosition, int(pos.id))
+                    if p_db is not None:
+                        p_db.risk_state = rs
+                        await session.commit()
+                try:
+                    order = await self.submit_order(acc, {
+                        "source": "tp_partial", "signal_id": None,
+                        "signal_payload": {"tp_profit_pct": pp, "tp_close_pct": cp,
+                                           "entry_price": avg_price, "live_price": float(live_price)},
+                        "symbol": pos.symbol, "side": "SELL", "type": "MARKET",
+                        "price": None, "quote_amount": sell_qty * float(live_price),
+                        "quantity": sell_qty, "closing": True,
+                        "position_id": int(pos.id),
+                    })
+                    if str(getattr(order, "status", "")) not in ("submitted", "partially_filled", "filled"):
+                        # التراجع عن تسجيل TP إذا رُفض أو فشل الأمر في بايننس حتى يُعاد المحاولة
+                        tp_hits = [h for h in tp_hits if abs(h - pp) >= 1e-6]
+                        rs["tp_hits"] = tp_hits
+                        async with maker() as session:
+                            p_db = await session.get(ExecPosition, int(pos.id))
+                            if p_db is not None:
+                                p_db.risk_state = rs
+                                await session.commit()
+                        logger.warning("TP جزئي +%s%% لم يُنفذ على %s (status=%s) — أُعيد فتحه للمحاولة التالية", pp, pos.symbol, order.status)
+                        continue
+                    logger.info(
+                        "🎯 TP جزئي +%s%% (%s%%): %s qty=%s @ %.6g → أمر %s (%s)",
+                        pp, cp, pos.symbol, sell_qty, live_price, order.id, order.status,
+                    )
+                    await notify(
+                        "exec", "tp_partial_triggered", "info",
+                        f"🎯 جني ربح جزئي TP +{pp:g}% ({cp:g}%): {pos.symbol}",
+                        f"السعر {live_price:.6g} (+{pnl_pct:.2f}%) · بيع {sell_qty} · الأمر #{order.id} ({order.status})",
+                        {"position_id": int(pos.id), "order_id": int(order.id),
+                         "symbol": pos.symbol, "profit_pct": pp, "close_pct": cp},
+                    )
+                except Exception:  # noqa: BLE001
+                    tp_hits = [h for h in tp_hits if abs(h - pp) >= 1e-6]
+                    rs["tp_hits"] = tp_hits
+                    async with maker() as session:
+                        p_db = await session.get(ExecPosition, int(pos.id))
+                        if p_db is not None:
+                            p_db.risk_state = rs
+                            await session.commit()
+                    logger.exception("TP جزئي فشل على %s (تم التراجع لإعادة المحاولة)", pos.symbol)
+                continue
+
+            # 2) فحص وقف التريلينق ستوب (10% من أعلى قمة أو حسب التخصيص)
+            if trail_price is not None and float(live_price) <= trail_price:
+                # حارس منع تكرار المحاولة لصفقة يتيمة (-2010) أو صفقة أُطلق لها تريلينق بالفعل
+                if rs.get("trailing_insufficient_balance") or rs.get("trailing_triggered_at"):
+                    continue
+                sell_qty = round_qty_to_step(cur_qty, lot) if lot else cur_qty
+                if sell_qty > 0 and (not lot or qty_min_valid(sell_qty, lot)):
+                    rs["trailing_triggered_at"] = _utcnow().isoformat() + "Z"
+                    async with maker() as session:
+                        p_db = await session.get(ExecPosition, int(pos.id))
+                        if p_db is not None:
+                            p_db.risk_state = rs
+                            await session.commit()
+                    try:
+                        order = await self.submit_order(acc, {
+                            "source": "trailing_stop", "signal_id": None,
+                            "signal_payload": {"trailing_stop_pct": trail_pct,
+                                               "peak_price": peak_price,
+                                               "trailing_stop_price": trail_price,
+                                               "live_price": float(live_price)},
+                            "symbol": pos.symbol, "side": "SELL", "type": "MARKET",
+                            "price": None, "quote_amount": sell_qty * float(live_price),
+                            "quantity": sell_qty, "closing": True,
+                            "position_id": int(pos.id),
+                        })
+                        if str(getattr(order, "status", "")) == "rejected" and str(getattr(order, "error_code", "")) == "-2010":
+                            rs["trailing_insufficient_balance"] = True
+                            async with maker() as session:
+                                p_db = await session.get(ExecPosition, int(pos.id))
+                                if p_db is not None:
+                                    p_db.risk_state = rs
+                                    await session.commit()
+                            continue
+                        logger.info(
+                            "🛑 تريلينق ستوب (-%s%% من %.6g): %s @ %.6g → أمر %s (%s)",
+                            trail_pct, peak_price, pos.symbol, live_price, order.id, order.status,
+                        )
+                        await notify(
+                            "exec", "trailing_stop_triggered", "warn",
+                            f"🛑 إغلاق تريلينق ستوب (-{trail_pct:g}%): {pos.symbol}",
+                            f"القمة {peak_price:.6g} · حد الوقف {trail_price:.6g} · البيع @ {live_price:.6g} · الأمر #{order.id}",
+                            {"position_id": int(pos.id), "order_id": int(order.id),
+                             "symbol": pos.symbol, "peak_price": peak_price,
+                             "trailing_stop_price": trail_price},
+                        )
+                        # تفعيل قفل استرداد التريلينق في الرادار (شمعتان خضراوان فوق خط التريلينق)
+                        try:
+                            from app.models.radar_models import RadarCoinState
+                            async with maker() as session:
+                                rcs = await session.get(RadarCoinState, pos.symbol)
+                                if rcs is not None:
+                                    _exit_now_ms = int(time.time() * 1000)
+                                    rcs.trailing_reclaim_state = {
+                                        "active": True, "locked": True,
+                                        "ref_price": float(trail_price),
+                                        "consec_green": 0,
+                                        "ll_level_at_lock": (
+                                            ((rcs.gates_detail or {}).get("gate1_ll") or {}).get("ll_level")
+                                        ),
+                                        "locked_at_ms": _exit_now_ms,
+                                        "last_exit_at": _exit_now_ms,
+                                    }
+                                    await session.commit()
+                        except Exception:  # noqa: BLE001
+                            logger.debug("تعذر تحديث قفل التريلينق في الرادار لـ %s", pos.symbol)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("تريلينق ستوب فشل على %s", pos.symbol)
+                    continue
+
+            # حفظ تحديث القمة وحد التريلينق الحية في risk_state
+            async with maker() as session:
+                p_db = await session.get(ExecPosition, int(pos.id))
+                if p_db is not None:
+                    p_db.risk_state = rs
+                    await session.commit()
+
+    # ------------------------------------------------------------------
     # الإعدادات + الحالة
     # ------------------------------------------------------------------
     async def get_settings(self) -> ExecSettings:
+        from app.services.r70_db import ensure_radar_schema_once
+        await ensure_radar_schema_once()
         maker = r70_session_maker()
         async with maker() as session:
             row = await session.get(ExecSettings, 1)
@@ -1084,6 +1474,9 @@ class ExecSupervisor:
             "duplicate_protection", "track_interval_seconds",
             # ✅ R70FIX8 — سقف المراكز لكل رمز (واجهة → PUT /exec/risk)
             "max_positions_per_symbol",
+            # ✅ RM1-EXEC-TP-TRAIL1 — إعدادات جني الأرباح الجزئي والتريلينق المرنة
+            "tp_trailing_enabled", "partial_tp_levels",
+            "trailing_stop_enabled", "trailing_stop_pct",
         }
         maker = r70_session_maker()
         async with maker() as session:

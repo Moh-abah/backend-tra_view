@@ -239,36 +239,46 @@ def compute_ema_stack_gate(
 
     for i in range(N):
         c_i = closes_f[i]
-        valid_all = (c_i is not None) and all(
-            (ln[i] is not None) if i < len(ln) else False
-            for ln in all_lines
-        )
-        if not valid_all:
+        if c_i is None:
             continue
+        # ✅ EMA-PARTIAL-READY1: عدم تكوّن أحد متوسطات EMA بعد (None) لا يمنع الصفقة —
+        # يُفحَص شرط السعر وشرط الترتيب على المتوسطات المتكوّنة فعلياً فقط، وإذا لم
+        # يتكوّن أي متوسط بعد تمرّ البوابة تلقائياً طالما بقية الشروط متحققة.
         ready[i] = 1.0
         f_close = float(c_i)
-        f_all = [float(ln[i]) for ln in all_lines if i < len(ln)]
-        # الشرط 1: السعر أولاً فوق الجميع (سريعة وسلّم).
+        f_all = [
+            float(ln[i]) for ln in all_lines
+            if i < len(ln) and ln[i] is not None
+        ]
+        # الشرط 1: السعر أولاً فوق جميع المتوسطات المتكوّنة فعلياً (سريعة وسلّم).
         p_ok = all(f_close > v for v in f_all)
         if p_ok:
             price_ok[i] = 1.0
-        # الشروط 2-7: ترتيب السلّم (تنازلي desc: 50>100>200 | تصاعدي asc: 200>100>50 | كلاهما both).
-        f_ladder = [float(ladder_lines[k][i]) for k in range(K)]
+        # الشروط 2-7: ترتيب السلّم على المتوسطات المتكوّنة فعلياً فقط
+        # (تنازلي desc: 50>100>200 | تصاعدي asc: 200>100>50 | كلاهما both).
+        formed_ladder: List[Tuple[int, float]] = [
+            (k, float(ladder_lines[k][i]))
+            for k in range(K)
+            if i < len(ladder_lines[k]) and ladder_lines[k][i] is not None
+        ]
         desc_ok = True
         asc_ok = True
-        for k in range(K - 1):
-            is_desc = f_ladder[k] > f_ladder[k + 1]
-            is_asc = f_ladder[k] < f_ladder[k + 1]
+        for idx in range(len(formed_ladder) - 1):
+            k_a, v_a = formed_ladder[idx]
+            k_b, v_b = formed_ladder[idx + 1]
+            is_desc = v_a > v_b
+            is_asc = v_a < v_b
             if not is_desc:
                 desc_ok = False
             if not is_asc:
                 asc_ok = False
-            pair_state = (
-                is_desc if order_n == EMA_STACK_ORDER_DESC
-                else (is_asc if order_n == EMA_STACK_ORDER_ASC else (is_desc or is_asc))
-            )
-            if pair_state:
-                pair_ok[f"pair_{ladder[k]}_{ladder[k + 1]}"][i] = 1.0
+            if k_b == k_a + 1:
+                pair_state = (
+                    is_desc if order_n == EMA_STACK_ORDER_DESC
+                    else (is_asc if order_n == EMA_STACK_ORDER_ASC else (is_desc or is_asc))
+                )
+                if pair_state:
+                    pair_ok[f"pair_{ladder[k_a]}_{ladder[k_b]}"][i] = 1.0
         if order_n == EMA_STACK_ORDER_DESC:
             l_ok = desc_ok
         elif order_n == EMA_STACK_ORDER_ASC:
@@ -281,22 +291,26 @@ def compute_ema_stack_gate(
             ok[i] = 1.0
 
     # الوضع strict: البوابة = الصيغة التاريخية حرفياً (سلسلة بترتيب
-    # التمرير) — مستقلة عن أعمدة التشخيص أعلاه (تبقى معلوماتية).
+    # التمرير) على المتوسطات المتكوّنة فعلياً فقط.
     if mode_n == EMA_STACK_MODE_STRICT and lengths:
         ok = [0.0] * N
         given_lines: List[List[Optional[float]]] = [
             vals.get(n) or [None] * N for n in lengths
         ]
         for i in range(N):
-            if ready[i] < 0.5:
+            if ready[i] < 0.5 or closes_f[i] is None:
                 continue
-            chain = True
-            v0 = given_lines[0][i]
-            if v0 is None or not (float(closes_f[i]) > float(v0)):
-                chain = False
-            else:
-                f_given = [float(given_lines[k][i]) for k in range(len(lengths))]
-                for k in range(len(lengths) - 1):
+            f_given = [
+                float(given_lines[k][i])
+                for k in range(len(lengths))
+                if i < len(given_lines[k]) and given_lines[k][i] is not None
+            ]
+            if not f_given:
+                ok[i] = 1.0
+                continue
+            chain = float(closes_f[i]) > f_given[0]
+            if chain:
+                for k in range(len(f_given) - 1):
                     if not (f_given[k] > f_given[k + 1]):
                         chain = False
                         break

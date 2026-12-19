@@ -81,6 +81,9 @@ class SignalCandidate:
     signal_time_ms: int
     tp_pct: float
     sl_pct: float
+    # ✅ TP-ROE1: هدف جني الربح على الهامش % لهذه الصفقة تحديداً
+    # (NULL = معطل ⇐ TP سعري من tp_pct كما كان — توافق عكسي كامل).
+    tp_roe_pct: Optional[float] = None
     timeframe: Optional[str] = None
     signal_label: Optional[str] = None
     is_golden_explosion: Optional[bool] = None
@@ -115,6 +118,18 @@ def _f(v: Any) -> Optional[float]:
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+def normalize_tp_roe(v: Any) -> Optional[float]:
+    """✅ TP-ROE1 — تطبيع هدف الربح على الهامش (ROE%) من الإعدادات.
+
+    القيمة المقبولة: رقم > 0 (يُقنّع عند 10000 كحد أقصى دفاعياً).
+    NULL/0/سالب/فاسد ⇐ None = الميزة معطلة لهذا المحرك ⇐ TP سعري كما كان.
+    """
+    f = _f(v)
+    if f is None or f <= 0.0:
+        return None
+    return min(f, 10000.0)
 
 
 # ===========================================================================
@@ -280,6 +295,7 @@ def evaluate_sieve_long(row: Dict[str, Any], cfg: Any) -> Optional[SignalCandida
         signal_time_ms=int(candle_time),
         tp_pct=float(getattr(cfg, "long_tp_pct", 15.0) or 15.0),
         sl_pct=float(getattr(cfg, "long_sl_pct", 7.0) or 7.0),
+        tp_roe_pct=normalize_tp_roe(getattr(cfg, "long_tp_roe_pct", None)),
         timeframe=str(row.get("timeframe") or None),
         signal_label=f"G-{row.get('signal') or 'S1'} غربال",
         vol_ratio=vol_ratio,
@@ -351,6 +367,7 @@ def evaluate_sieve_short(row: Dict[str, Any], cfg: Any) -> Optional[SignalCandid
         signal_time_ms=int(candle_time),
         tp_pct=float(getattr(cfg, "short_tp_pct", 10.0) or 10.0),
         sl_pct=float(getattr(cfg, "short_sl_pct", 6.0) or 6.0),
+        tp_roe_pct=normalize_tp_roe(getattr(cfg, "short_tp_roe_pct", None)),
         timeframe=str(row.get("timeframe") or None),
         signal_label=f"G-{row.get('signal') or 'S1'} تصريف",
         vol_ratio=vol_ratio,

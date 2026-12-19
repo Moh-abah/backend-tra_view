@@ -202,7 +202,7 @@ def _rolling_window_min(arr: List[Optional[float]], w: int, none_prefix: List[in
 
 
 def _pivot_events(
-    arr: List[Optional[float]], n: int, kind: str,
+    arr: List[Optional[float]], n: int, kind: str, *, pine_tie: bool = False,
 ) -> List[Tuple[int, int, float]]:
     """فراكتالات مصفوفة بنافذة n يميناً ويساراً — يعيد [(confirm_bar, pivot_bar, price)].
 
@@ -247,11 +247,12 @@ def _pivot_events(
         rm = rev_ext[jr] if 0 <= jr < N else None            # أقصى/أدنى [p+1 .. p+n]
         if lm is None or rm is None:
             continue
-        # أي قيمة ناقصة داخل إحدى النافذتين → القيم أعلاه None أصلاً
-        if is_low:
-            hit = (v < lm) and (v < rm)                      # قاع: أدنى صرامةً من الجيرين
+        # ✅ TV-FRACTAL-VOL1: عند pivot_mode="tradingview" (pine_tie=True) يُسمح بالتساوي
+        # يساراً (>= / <=) مع الصرامة يميناً (> / <)؛ وفي وضعنا الأصلي "raw" صارم من الجهتين.
+        if pine_tie:
+            hit = ((v <= lm) and (v < rm)) if is_low else ((v >= lm) and (v > rm))
         else:
-            hit = (v > lm) and (v > rm)                      # قمة: أكبر صرامةً من الجيرين
+            hit = ((v < lm) and (v < rm)) if is_low else ((v > lm) and (v > rm))
         if hit:
             cf = p + n + 1                                    # لحظة الظهور (وفاء [1])
             # نحتفظ بالفراكتال حتى لو تجاوز ظهوره آخر شمعة متاحة —
@@ -319,6 +320,41 @@ def _fill_line_series(
     return y, born, lines
 
 
+def _extract_volumes(candles: Any, N: int) -> List[Optional[float]]:
+    """✅ TV-FRACTAL-VOL1: استخراج أحجام التداول (volume) من الشموع لمطابقة
+    تريدينق فيو الذي يُسقط شموع الدقيقة الفارغة (volume == 0) من bar_index."""
+    if N <= 0 or candles is None:
+        return [None] * N
+    # DataFrame-like
+    if hasattr(candles, "columns") and "volume" in candles.columns:
+        try:
+            return [_clean(v) for v in candles["volume"].tolist()][:N]
+        except Exception:
+            return [None] * N
+    if isinstance(candles, dict):
+        raw = candles.get("volume") or candles.get("v")
+        if isinstance(raw, (list, tuple)):
+            out = [_clean(v) for v in raw[:N]]
+            return out + [None] * (N - len(out))
+        return [None] * N
+    out: List[Optional[float]] = []
+    for item in candles:
+        if len(out) >= N:
+            break
+        if isinstance(item, dict):
+            v = item.get("volume")
+            if v is None:
+                v = item.get("v")
+            out.append(_clean(v))
+        elif isinstance(item, (list, tuple)) and len(item) >= 6:
+            out.append(_clean(item[5]))
+        else:
+            out.append(_clean(getattr(item, "volume", None)))
+    if len(out) < N:
+        out.extend([None] * (N - len(out)))
+    return out
+
+
 def auto_trendlines_fractal(
     candles: Any,
     periods: Any = None,
@@ -327,6 +363,10 @@ def auto_trendlines_fractal(
     # عند التفعيل (مثلاً "15m" فوق شارت "1m"): يُحسب على HTF ويُسقط سببياً
     # (آخر شمعة HTF مغلقة فقط — صفر استشراف) مع ربط إحداثيات الخطوط بشموع 1m.
     resolution: Any = None,
+    # ✅ TV-FRACTAL-VOL1 (الافتراضي المعتمد بعد تفوّق #10002618): تعميم ترند
+    # تريدينق فيو ("tradingview": volume > 0 + تعادل Pine v5) على كامل المنظومة،
+    # مع بقاء "raw" متاحاً كخيار صريح للمقارنة A/B عند الحاجة.
+    pivot_mode: Any = "tradingview",
 ) -> Dict[str, Any]:
     """محرك الترند المعزول — خطوط أوتوماتيكية بوصل آخر فراكتالَين (وفاء Pine).
 
@@ -351,6 +391,9 @@ def auto_trendlines_fractal(
     N = len(c)
     per = _parse_periods(periods)
     mode_name, threshold = _resolve_threshold(confirm_mode, len(per))
+    _pm_raw = str(pivot_mode or "tradingview").strip().lower()
+    pivot_mode_norm = "raw" if _pm_raw in ("raw", "binance", "legacy") else "tradingview"
+    is_tv_mode = (pivot_mode_norm == "tradingview")
 
     # ✅ MTF-STRUCT1 — مسار MTF السببي عند تحديد resolution أعلى من فريم الشارت
     if resolution is not None:
@@ -375,7 +418,8 @@ def auto_trendlines_fractal(
                 for k in range(_hm)
             ]
             _sub = auto_trendlines_fractal(
-                _htf_candles, periods=periods, confirm_mode=confirm_mode, resolution=None
+                _htf_candles, periods=periods, confirm_mode=confirm_mode,
+                resolution=None, pivot_mode=pivot_mode_norm,
             )
             # إسقاط سببي: لكل شمعة قاعدة i → آخر شمعة HTF مغلقة عندها (_lb[k] <= i)
             _k_of_base: List[int] = [-1] * N
@@ -411,6 +455,16 @@ def auto_trendlines_fractal(
                     if cp.get(_ckey) is not None:
                         _hi = max(0, min(int(cp[_ckey]), _hm - 1))
                         cp[_ckey] = int(_lb[_hi])
+                if (
+                    cp.get("x1") is not None
+                    and cp.get("x2") is not None
+                    and int(cp["x1"]) != int(cp["x2"])
+                    and cp.get("y1") is not None
+                    and cp.get("y2") is not None
+                ):
+                    cp["slope"] = (float(cp["y1"]) - float(cp["y2"])) / float(
+                        int(cp["x1"]) - int(cp["x2"])
+                    )
                 return cp
 
             _proj_lines: Dict[str, Any] = {}
@@ -448,12 +502,85 @@ def auto_trendlines_fractal(
 
     bias_rows: List[List[float]] = []   # لكل فترة سلسلة bias (+1/0/-1)
 
+    # ✅ TV-FRACTAL-VOL1: عند pivot_mode="tradingview" فقط نطبّق فهرس تريدينق فيو
+    # (إسقاط شموع volume == 0 داخلياً مع إسقاط القيم والإحداثيات سببياً على كامل الشارت).
+    # أما في الوضع الافتراضي "raw" فيبقى ترندنا الأصلي بت-بت على كامل شموع بايننس.
+    active_idx: Optional[List[int]] = None
+    if is_tv_mode:
+        vols = _extract_volumes(candles, N)
+        _pos_idx = [i for i in range(N) if vols[i] is not None and vols[i] > 0.0]
+        if 0 < len(_pos_idx) < N:
+            active_idx = _pos_idx
+    if active_idx is not None:
+        M_act = len(active_idx)
+        h_calc = [h[i] for i in active_idx]
+        l_calc = [l[i] for i in active_idx]
+        t_calc = [t[i] for i in active_idx]
+    else:
+        M_act = N
+        h_calc = h
+        l_calc = l
+        t_calc = t
+
     for p in per:
         tag = f"p{p}"
-        ups = _pivot_events(h, p, "upper")
-        dns = _pivot_events(l, p, "lower")
-        y_up, born_up, lines_up = _fill_line_series(ups, N, t, "upper")
-        y_dn, born_dn, lines_dn = _fill_line_series(dns, N, t, "lower")
+        _use_active = active_idx is not None
+        ups = _pivot_events(h_calc, p, "upper", pine_tie=is_tv_mode)
+        dns = _pivot_events(l_calc, p, "lower", pine_tie=is_tv_mode)
+        y_up_c, born_up_c, lines_up_c = _fill_line_series(ups, M_act, t_calc, "upper")
+        y_dn_c, born_dn_c, lines_dn_c = _fill_line_series(dns, M_act, t_calc, "lower")
+
+        # ✅ P200-SPARSE-FALLBACK1: إذا لم يتشكّل أي خط علوي في وضع tradingview
+        # بسبب كثرة شموع volume == 0 داخل النافذة المحدودة (مثل FRAXUSDT)، نعيد حساب
+        # هذه الفترة على كامل الشموع (N) حتى لا يختفي خط p200 ويرفض الرادار/الشارت العملة تحفظياً.
+        if _use_active and not lines_up_c and N > M_act:
+            _use_active = False
+            ups = _pivot_events(h, p, "upper", pine_tie=is_tv_mode)
+            dns = _pivot_events(l, p, "lower", pine_tie=is_tv_mode)
+            y_up_c, born_up_c, lines_up_c = _fill_line_series(ups, N, t, "upper")
+            y_dn_c, born_dn_c, lines_dn_c = _fill_line_series(dns, N, t, "lower")
+
+        if _use_active:
+            # إسقاط سببي على كامل شموع الشارت (الشمعة الفارغة ترث آخر قيمة حية)
+            y_up: List[Optional[float]] = [None] * N
+            y_dn: List[Optional[float]] = [None] * N
+            born_up: List[float] = [0.0] * N
+            born_dn: List[float] = [0.0] * N
+            k = -1
+            for i in range(N):
+                if k + 1 < M_act and active_idx[k + 1] == i:
+                    k += 1
+                    born_up[i] = born_up_c[k]
+                    born_dn[i] = born_dn_c[k]
+                if k >= 0:
+                    y_up[i] = y_up_c[k]
+                    y_dn[i] = y_dn_c[k]
+
+            def _remap_tv_line(ln: Dict[str, Any]) -> Dict[str, Any]:
+                cp = dict(ln)
+                for _bk in ("x1", "x2", "formed_at_bar", "replaced_at_bar"):
+                    if cp.get(_bk) is not None:
+                        _ki = max(0, min(int(cp[_bk]), M_act - 1))
+                        cp[_bk] = int(active_idx[_ki])
+                # ✅ TV-SLOPE-REMAP1: إعادة حساب الميل على إحداثيات الشارت الكامل
+                # حتى يمرّ الخط المرسوم على الشارت بدقة ملّيمترية عبر (x2,y2)→(x1,y1)!
+                if (
+                    cp.get("x1") is not None
+                    and cp.get("x2") is not None
+                    and int(cp["x1"]) != int(cp["x2"])
+                    and cp.get("y1") is not None
+                    and cp.get("y2") is not None
+                ):
+                    cp["slope"] = (float(cp["y1"]) - float(cp["y2"])) / float(
+                        int(cp["x1"]) - int(cp["x2"])
+                    )
+                return cp
+
+            lines_up = [_remap_tv_line(ln) for ln in lines_up_c]
+            lines_dn = [_remap_tv_line(ln) for ln in lines_dn_c]
+        else:
+            y_up, born_up, lines_up = y_up_c, born_up_c, lines_up_c
+            y_dn, born_dn, lines_dn = y_dn_c, born_dn_c, lines_dn_c
 
         s_upper: List[Optional[float]] = [None] * N
         s_lower: List[Optional[float]] = [None] * N
@@ -563,6 +690,7 @@ def auto_trendlines_fractal(
             "periods": [int(x) for x in per],
             "confirm_mode": mode_name,
             "threshold": int(threshold),
+            "pivot_mode": pivot_mode_norm,
             "template_editable": True,
         },
         "series": series,

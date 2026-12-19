@@ -58,7 +58,15 @@ class RateGate:
         self.window: List[float] = []
         self.throttled_until: float = 0.0
         self.last_418_at: Optional[datetime] = None
-        self.used_weight = 0
+        self.total_requests: int = 0
+
+    @property
+    def used_weight(self) -> int:
+        """✅ RATEGATE-WINDOW1: الوزن الفعلي داخل آخر 60 ثانية فقط (klines=2/طلب)
+        بدلاً من العدّاد التراكمي الأبدي الذي كان يتضخّم فوق limit_weight."""
+        cutoff = time.monotonic() - 60.0
+        recent = sum(1 for t in self.window if t > cutoff)
+        return recent * 2
 
     async def acquire(self) -> None:
         now = time.monotonic()
@@ -71,7 +79,7 @@ class RateGate:
             if wait > 0:
                 await asyncio.sleep(wait)
         self.window.append(time.monotonic())
-        self.used_weight += 1
+        self.total_requests += 1
 
     def mark_throttled(self, seconds: float = 60.0) -> None:
         self.throttled_until = time.monotonic() + seconds
@@ -94,6 +102,8 @@ TIMEFRAME_MAP = {
     "8h": ("8h", "8hour", "480", None),
     "12h": ("12h", "12hour", "720", None),
     "1d": ("1d", "1day", "D", "1day"),
+    # ✅ RADAR-RM1-2545 — فريم 3 أيام (بايننس 3d · بايبت 3D)
+    "3d": ("3d", None, "3D", None),
 }
 
 
@@ -181,7 +191,8 @@ class BinanceEngine(FetchEngine):
     name = "binance"
     HOSTS = ("https://api.binance.com", "https://data-api.binance.vision")
 
-    def __init__(self, rpm: int = 90, chunk: int = 1000):
+    # ✅ RATEGATE-WINDOW1: رفع السقف من 90 إلى 240 طلب/دقيقة (480 وزن/دقيقة = 8% فقط من حد بايننس 6000)
+    def __init__(self, rpm: int = 240, chunk: int = 1000):
         super().__init__(rpm, chunk)
 
     async def _fetch_chunk(self, client, symbol, timeframe, start_ms, end_ms):

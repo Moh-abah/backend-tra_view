@@ -68,6 +68,13 @@ class TradingAccount(Base):
     deleted = Column(Boolean, nullable=False, default=False)  # حذف منطقي
 
 
+DEFAULT_PARTIAL_TP_LEVELS = [
+    {"profit_pct": 5.0, "close_pct": 25.0},
+    {"profit_pct": 10.0, "close_pct": 25.0},
+    {"profit_pct": 15.0, "close_pct": 25.0},
+]
+
+
 class ExecSettings(Base):
     """صف إعدادات واحد — مقابض المحرك بصدى effective_config (§13.5)."""
 
@@ -89,6 +96,11 @@ class ExecSettings(Base):
     quote_asset = Column(String(8), nullable=False, default="USDT")
     duplicate_protection = Column(Boolean, nullable=False, default=True)
     track_interval_seconds = Column(Integer, nullable=False, default=5)
+    # ✅ RM1-EXEC-TP-TRAIL1 — جني الأرباح الجزئي (أرباع 5/10/15%) + التريلينق ستوب 10% (قابل للتخصيص)
+    tp_trailing_enabled = Column(Boolean, nullable=False, default=True)
+    partial_tp_levels = Column(JSON, nullable=True)
+    trailing_stop_enabled = Column(Boolean, nullable=False, default=True)
+    trailing_stop_pct = Column(Float, nullable=False, default=10.0)
     updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
 
 
@@ -150,6 +162,8 @@ class ExecPosition(Base):
     qty = Column(Float, nullable=False, default=0.0)
     avg_price = Column(Float, nullable=False, default=0.0)
     realized_pnl = Column(Float, nullable=False, default=0.0)
+    # ✅ RM1-EXEC-TP-TRAIL1 — حالة التتبع الدائمة (initial_qty · peak_price · tp_hits · trailing_stop_price)
+    risk_state = Column(JSON, nullable=True)
     opened_at = Column(DateTime, nullable=False, default=_utcnow)
     closed_at = Column(DateTime, nullable=True)
 

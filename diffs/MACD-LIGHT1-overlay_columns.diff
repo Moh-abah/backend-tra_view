@@ -1,0 +1,40 @@
+--- pkg-macd-light1/rollback/original/app/services/indicators/overlay_columns.py	2026-12-12 17:28:22.932621407 +0000
++++ pkg-macd-light1/app/services/indicators/overlay_columns.py	2026-12-12 17:28:16.551582658 +0000
+@@ -524,21 +524,23 @@
+         "ind_lmr_rsi_fast_bb_upper", "ind_lmr_rsi_fast_bb_lower",
+         "ind_lmr_rsi_slow_value", "ind_lmr_rsi_slow_ma",
+         "ind_lmr_rsi_slow_bb_upper", "ind_lmr_rsi_slow_bb_lower",
+-        # ✅ MACD-EXIT1 — ماكدا الخروج (4h و 1h · 12/26/4) بجوار ماكدي
+-        # البوابة (3D و 1D) + سلاسل الشرط الثلاثة (قيم الرسم للفرونت إند
+-        # وقاعدة الخروج تقرأ ind_lmr_exit_macd_neg_hit).
+-        "ind_lmr_exit_macd_4h_line", "ind_lmr_exit_macd_4h_signal",
+-        "ind_lmr_exit_macd_4h_hist", "ind_lmr_exit_macd_1h_line",
+-        "ind_lmr_exit_macd_1h_signal", "ind_lmr_exit_macd_1h_hist",
+-        "ind_lmr_exit_macd_neg", "ind_lmr_exit_macd_neg_run",
+-        "ind_lmr_exit_macd_neg_hit",
+-        # ✅ LMR-ENTRY-MACD1 — ماكدا الدخول الجديدان (4h و 1h · 12/26/4)
+-        # بجوار ماكدي البوابة (3D/1D) وماكدي الخروج + سلسلة الشرط
+-        # (قيم الرسم للفرونت إند و lmr_entry_macd_ok تُدمج في البوابة).
++        # ✅ MACD-EXIT1 + MACD-LIGHT1 — ماكدا الخروج (4h و 1h · 12/26/4):
++        # أعمدة خفيفة — حالة السلبية/الامتناع ind_lmr_exit_macd_neg ومشعلة
++        # قاعدة الخروج ind_lmr_exit_macd_neg_hit (ما تقرأه exit_rules) فقط
++        # في التكوين القياسي؛ خطا الخروج وحالتا لونهما (line/pos) يُرسلان
++        # فقط عند اختلاف معاملاتهما عن معاملات الدخول (التكوين القياسي
++        # يشارك سلسلة الدخول نفسها بت-بت — لا تكرار في الاستجابة).
++        "ind_lmr_exit_macd_4h_line", "ind_lmr_exit_macd_4h_pos",
++        "ind_lmr_exit_macd_1h_line", "ind_lmr_exit_macd_1h_pos",
++        "ind_lmr_exit_macd_neg", "ind_lmr_exit_macd_neg_hit",
++        # ✅ LMR-ENTRY-MACD1 + MACD-LIGHT1 — ماكدا الدخول الجديدان (4h و 1h
++        # · 12/26/4) بأسلوب ماكدي البوابة الخفيف كما طلب صاحب القرار:
++        # الخط + حالة اللون فقط لكل فريم (لا signal ولا hist — اللون من
++        # pos: 1 = فوق الإشارة إيجابي بلون · 0 = تحتها سلبي بلون آخر ·
++        # null = إحماء) + سلسلة الشرط lmr_entry_macd_ok (تُدمج في البوابة).
+         "ind_lmr_entry_macd_ok",
+-        "ind_lmr_entry_macd_4h_line", "ind_lmr_entry_macd_4h_signal",
+-        "ind_lmr_entry_macd_4h_hist", "ind_lmr_entry_macd_1h_line",
+-        "ind_lmr_entry_macd_1h_signal", "ind_lmr_entry_macd_1h_hist",
++        "ind_lmr_entry_macd_4h_line", "ind_lmr_entry_macd_4h_pos",
++        "ind_lmr_entry_macd_1h_line", "ind_lmr_entry_macd_1h_pos",
+     ],
+ }
+ 

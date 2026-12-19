@@ -233,6 +233,14 @@ async def status():
         "today": view["today"],
         "loops": view["loops"],
         "retest_last_scan": cfg.last_retest_scan_at or {},
+        # ✅ RM1-FUTURES-V1 — حالة وإعدادات مصدر RADAR-RM1-2545 للواجهة الأمامية
+        "rm1_2545_enabled": bool(getattr(cfg, "rm1_2545_enabled", False)),
+        "rm1_partial_tp_levels": list(
+            getattr(cfg, "rm1_partial_tp_levels", None) or st.RM1_DEFAULT_PARTIAL_TP_LEVELS
+        ),
+        "rm1_trailing_stop_pct": float(
+            getattr(cfg, "rm1_trailing_stop_pct", None) or st.RM1_DEFAULT_TRAILING_STOP_PCT
+        ),
         # ✅ QUIET-POLL-V5.1 — شفافية ضغط المطابقة في عقد /status نفسه:
         "reconcile": _reconcile_transparency(cfg, worker_status),
         # ✅ STATE-PERSIST-V5 — شفافية الاستمرارية في عقد /status نفسه:
@@ -586,6 +594,7 @@ def _config_public(cfg) -> Dict[str, Any]:
             "auto_execute": bool(cfg.long_auto_execute),
             "tp_pct": cfg.long_tp_pct,
             "sl_pct": cfg.long_sl_pct,
+            "tp_roe_pct": getattr(cfg, "long_tp_roe_pct", None),
             "timeframe": cfg.long_timeframe,
             "signal_type": cfg.long_signal_type,
             "min_vol_ratio": cfg.long_min_vol_ratio,
@@ -602,6 +611,7 @@ def _config_public(cfg) -> Dict[str, Any]:
             "auto_execute": bool(cfg.short_auto_execute),
             "tp_pct": cfg.short_tp_pct,
             "sl_pct": cfg.short_sl_pct,
+            "tp_roe_pct": getattr(cfg, "short_tp_roe_pct", None),
             "min_vol_ratio": cfg.short_min_vol_ratio,
             "min_launch_ext_pct": cfg.short_min_launch_ext_pct,
             "require_no_struct": bool(cfg.short_require_no_struct),
@@ -616,11 +626,22 @@ def _config_public(cfg) -> Dict[str, Any]:
             "golden_only": bool(cfg.retest_golden_only),
             "tp_pct": cfg.retest_tp_pct,
             "sl_pct": cfg.retest_sl_pct,
+            "tp_roe_pct": getattr(cfg, "retest_tp_roe_pct", None),
         },
         "engine_enabled": bool(cfg.engine_enabled),
         # ✅ QUIET-POLL-V5.1: فاصل نداءات المطابقة على بايننس (ثانية) —
         # قابل للتعديل من الواجهة [5..300]. كان ثابتاً 6ث.
         "reconcile_interval_sec": int(cfg.reconcile_interval_sec or 45),
+        # ✅ RM1-FUTURES-V1 — عقد مصدر RADAR-RM1-2545 + الجني الجزئي والتريلينق
+        "rm1_2545_enabled": bool(getattr(cfg, "rm1_2545_enabled", False)),
+        "rm1_partial_tp_levels": list(
+            getattr(cfg, "rm1_partial_tp_levels", None) or [
+                {"profit_pct": 5.0, "close_pct": 25.0},
+                {"profit_pct": 10.0, "close_pct": 25.0},
+                {"profit_pct": 15.0, "close_pct": 25.0},
+            ]
+        ),
+        "rm1_trailing_stop_pct": float(getattr(cfg, "rm1_trailing_stop_pct", None) or 10.0),
     }
 
 
@@ -654,6 +675,12 @@ async def config_put(req: Request):
     preset_name = changes.pop("preset", None)
     if preset_name:
         changes.update(SIEVE_PRESETS[preset_name])
+
+    # ✅ TP-ROE1: القيمة 0 = تعطيل صريح (تُخزن NULL) — إذ exclude_none
+    # لا ينقل null مباشرة عبر السلك. أي قيمة أخرى > 0 تُخزن كما هي.
+    for _roe_key in ("long_tp_roe_pct", "short_tp_roe_pct", "retest_tp_roe_pct"):
+        if _roe_key in changes and not changes[_roe_key]:
+            changes[_roe_key] = None
 
     # قوائم الفريمات المتسقة: retest_timeframes تقود وretest_timeframe أول عنصر
     if "retest_timeframes" in changes:
@@ -766,6 +793,7 @@ def _trade_public(t) -> Dict[str, Any]:
         "quantity": t.quantity,
         "tp_pct": t.tp_pct,
         "sl_pct": t.sl_pct,
+        "tp_roe_pct": getattr(t, "tp_roe_pct", None),
         "tp_price": t.tp_price,
         "sl_price": t.sl_price,
         "liquidation_price": t.liquidation_price,
@@ -781,6 +809,7 @@ def _trade_public(t) -> Dict[str, Any]:
         "mfe_pct": t.mfe_pct,
         "mae_pct": t.mae_pct,
         "reason_ar": t.reason_ar,
+        "risk_state": getattr(t, "risk_state", None),
         "signal_time_ms": t.signal_time_ms,
         "signal_time_iso": st.ms_to_iso(t.signal_time_ms),
         "entry_time_ms": t.entry_time_ms,
@@ -879,6 +908,7 @@ async def positions_live():
                 "sieve_long": "LONG غربال",
                 "sieve_short": "SHORT تصريف",
                 "fibo_retest": "💎 اختبار الفيبو",
+                "rm1_2545": "🚀 RM1-2545",
             }.get(str(t.source), str(t.source)),
             "side": t.side,
             "is_golden_explosion": t.is_golden_explosion,
@@ -901,6 +931,7 @@ async def positions_live():
             "mae_pct": t.mae_pct,
             "entry_time_iso": st.ms_to_iso(t.entry_time_ms),
             "exchange_position_amt": float(pos.get("positionAmt", 0.0) or 0.0),
+            "risk_state": getattr(t, "risk_state", None),
         })
 
     return ok_data({
@@ -1191,6 +1222,14 @@ async def signals_execute_manual(req: Request):
                          else cfg.long_tp_pct) or 10.0)
         cfg_sl = (_f_opt(cfg.short_sl_pct if side == "short"
                          else cfg.long_sl_pct) or 7.0)
+        # ✅ TP-ROE1: هدف ROE اليدوي — body أولاً (تجاوز لهذه الصفقة فقط)،
+        # وإلا إعداد المحرك (short/long حسب الاتجاه). 0/None ⇐ من الإعداد.
+        cfg_roe = _f_opt(
+            getattr(cfg, "short_tp_roe_pct" if side == "short"
+                    else "long_tp_roe_pct", None)
+        )
+        manual_roe = _f_opt(getattr(body, "tp_roe_pct", None))
+        eff_roe = manual_roe if (manual_roe is not None and manual_roe > 0) else cfg_roe
         candidate = SignalCandidate(
             source=f"manual_{side}",
             symbol=symbol,
@@ -1199,6 +1238,7 @@ async def signals_execute_manual(req: Request):
             signal_time_ms=int(candle_time),
             tp_pct=float(body.tp_pct) if body.tp_pct is not None else float(cfg_tp),
             sl_pct=float(body.sl_pct) if body.sl_pct is not None else float(cfg_sl),
+            tp_roe_pct=(eff_roe if (eff_roe is not None and eff_roe > 0) else None),
             timeframe=str(chosen_row.get("timeframe") or tf),
             signal_label=(
                 f"🧯 تنفيذ يدوي — G-{chosen_row.get('signal') or 'S1'} "

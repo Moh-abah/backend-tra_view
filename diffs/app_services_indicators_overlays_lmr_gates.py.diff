@@ -1,0 +1,193 @@
+--- original/app/services/indicators/overlays_lmr_gates.py	2026-12-12 14:23:01.897734798 +0000
++++ extracted/app/services/indicators/overlays_lmr_gates.py	2026-12-12 14:27:59.375541789 +0000
+@@ -494,6 +494,23 @@
+     exit_macd_2_slow: int = 26,
+     exit_macd_2_signal: int = 4,
+     exit_macd_neg_bars: int = 2,
++    # ✅ LMR-ENTRY-MACD1 — ماكدا الدخول الجديدان (اختياري · معطّل افتراضياً):
++    #   MACD(4h 12/26/4) و MACD(1h 12/26/4) — إن كان الخطان إيجابيين معاً
++    #   (line > 0) تُكمَل بقية فحوص البوابة والشروط الباقية ويكون شراء؛
++    #   وإن لم يكونا إيجابيين (سلبيين معاً أو متعاكسين أو غير جاهزين بعد)
++    #   تُغلق البوابة فلا يدخل شراء — دون أي مساس بالبوابة التاريخية بت-بت
++    #   عند غياب التفعيل (False افتراضياً). قيم الرسم: lmr_entry_macd_4h_*
++    #   و lmr_entry_macd_1h_* (خط/إشارة/هيست) بجانب ماكدي البوابة 3D/1D
++    #   وماكدي الخروج — نفس عقد الإسقاط الحي LIVE1.
++    entry_macd_enabled: bool = False,
++    entry_macd_1_timeframe: Any = "4h",
++    entry_macd_1_fast: int = 12,
++    entry_macd_1_slow: int = 26,
++    entry_macd_1_signal: int = 4,
++    entry_macd_2_timeframe: Any = "1h",
++    entry_macd_2_fast: int = 12,
++    entry_macd_2_slow: int = 26,
++    entry_macd_2_signal: int = 4,
+     **_extra,
+ ) -> Dict[str, Any]:
+     """بوابة الدخول الحية: MACD(3D 5/11/4) فوق MACD(1D 12/26/4) ∧ RSI(1D
+@@ -776,6 +793,70 @@
+             ex_run_np = (_csum - _off).astype(float)
+         ex_hit_np = (ex_run_np >= float(ex_neg_bars)).astype(float)
+ 
++    # -------------------------------------------------- LMR-ENTRY-MACD1 (اختياري)
++    # ماكدا الدخول: MACD(4h 12/26/4) و MACD(1h 12/26/4) بالإسقاط الحي
++    # نفسه (LIVE1) — والشرط: الخطان إيجابيان معاً (line > 0) ⇒ lmr_entry_macd_ok=1
++    # فتُكمَل بقية فحوص البوابة والشروط الباقية ويكون شراء؛ وإن لم يكونا
++    # إيجابيين (سلبيين معاً أو متعاكسين) أو غير جاهزين بعد (إحماء) تُغلق
++    # البوابة فلا شراء (فشل-إغلاق — NaN لا يفتح البوابة أبداً — نفس عقد
++    # البوابة التاريخي). المعطّل (False افتراضياً) = صفر حساب إضافي وصفر
++    # سلاسل جديدة — البوابة التاريخية بت-بت لا تتغير إطلاقاً.
++    en_on = bool(entry_macd_enabled)
++    en1_res = _norm_tf(entry_macd_1_timeframe) if en_on else None
++    en2_res = _norm_tf(entry_macd_2_timeframe) if en_on else None
++    en1_f = _norm_num(entry_macd_1_fast, 12)
++    en1_s = _norm_num(entry_macd_1_slow, 26)
++    en1_g = _norm_num(entry_macd_1_signal, 4)
++    en2_f = _norm_num(entry_macd_2_fast, 12)
++    en2_s = _norm_num(entry_macd_2_slow, 26)
++    en2_g = _norm_num(entry_macd_2_signal, 4)
++
++    en1_line = np.full(N, np.nan, dtype=float)
++    en1_sig = np.full(N, np.nan, dtype=float)
++    en1_hist = np.full(N, np.nan, dtype=float)
++    en2_line = np.full(N, np.nan, dtype=float)
++    en2_sig = np.full(N, np.nan, dtype=float)
++    en2_hist = np.full(N, np.nan, dtype=float)
++    en1_fv = -1
++    en2_fv = -1
++    en1_lbl = ""
++    en2_lbl = ""
++    en_ok_np = np.zeros(N, dtype=float)
++    en1_bc_size = 0
++    en2_bc_size = 0
++    en1_wr = False
++    en1_wb = 0
++    en2_wr = False
++    en2_wb = 0
++
++    if en_on:
++        for nm, info, raw in (
++            ("entry_macd_1", en1_res, entry_macd_1_timeframe),
++            ("entry_macd_2", en2_res, entry_macd_2_timeframe),
++        ):
++            if not info or info.get("kind") != "fixed" or not info.get("step_ms"):
++                return _failed_result(f"فريم {nm} غير مفهوم ({raw!r})")
++        if str(en1_res.get("label")) == str(en2_res.get("label")):
++            return _failed_result(
++                "فريما ماكدي الدخول متطابقان — يجب أن يختلفا (4h و 1h مثلاً)")
++        en1_lbl = _disp_label(en1_res.get("label"))
++        en2_lbl = _disp_label(en2_res.get("label"))
++        # السلسلة مشتركة عبر كاش _htf — إن طابقا ماكدي الخروج (4h/1h) فتُعاد
++        # نفس السلسلة بلا جلب/تجميع ثانٍ (فريم واحد = دلو واحد دائماً).
++        y1_starts, y1_ct, y1_bc, en1_wr, en1_wb = _htf(en1_res)
++        y2_starts, y2_ct, y2_bc, en2_wr, en2_wb = _htf(en2_res)
++        en1_bc_size = int(y1_bc.size)
++        en2_bc_size = int(y2_bc.size)
++        en1_line, en1_sig, en1_hist, en1_fv = _live_macd_projection(
++            t, c, base_step, y1_starts, y1_ct, y1_bc, en1_f, en1_s, en1_g, live_mode)
++        en2_line, en2_sig, en2_hist, en2_fv = _live_macd_projection(
++            t, c, base_step, y2_starts, y2_ct, y2_bc, en2_f, en2_s, en2_g, live_mode)
++        # الخطان إيجابيان معاً — قيم صالحة فقط (فشل-إغلاق: NaN لا يفتح).
++        _en_valid = (~np.isnan(en1_line)) & (~np.isnan(en2_line))
++        en_ok_np = (_en_valid & (en1_line > 0.0) & (en2_line > 0.0)).astype(float)
++        if warmup_neutral:
++            en_ok_np = np.where(~_en_valid, 1.0, en_ok_np)
++
+     # -------------------------------------------------- الشروط الحية
+     _m_req_pos = bool(macd_require_positive)
+     _m_req_sig = bool(macd_require_above_signal)
+@@ -814,6 +895,9 @@
+         (macd_ok_np > 0.5) & (rsi_above_np > 0.5)
+         & ((rc_ok_np > 0.5) if rc_on else True)
+         & ((rsi_ma_ok_np > 0.5) if _r_req_ma else True)
++        # ✅ LMR-ENTRY-MACD1 — الخطان الجديدان إيجابيان معاً (line > 0):
++        # إيجابيتهما تُكمل بقية الفحوص (شراء) وسلبيتهما/تعاكسهما يمنع الدخول.
++        & ((en_ok_np > 0.5) if en_on else True)
+     ).astype(float)
+ 
+     # حدث العبور الصعودي للمستوى (على السلسلة الحية — شمعة الدقيقة)
+@@ -878,6 +962,21 @@
+             "lmr_exit_macd_neg_hit": [_jsonable(x) for x in ex_hit_np.tolist()],
+         })
+ 
++    # ✅ LMR-ENTRY-MACD1 — سلاسل ماكدي الدخول (خط/إشارة/هيست لكل فريم
++    # بتسميته الفعلية: lmr_entry_macd_4h_* و lmr_entry_macd_1h_*) + سلسلة
++    # الشرط lmr_entry_macd_ok (1 = الخطان إيجابيان معاً الآن — تُكمل بقية
++    # الفحوص؛ 0 = سلبيان/متعاكسان/غير جاهزين — لا يدخل شراء).
++    if en_on:
++        series.update({
++            f"lmr_entry_macd_{en1_lbl}_line": [_jsonable(x) for x in en1_line.tolist()],
++            f"lmr_entry_macd_{en1_lbl}_signal": [_jsonable(x) for x in en1_sig.tolist()],
++            f"lmr_entry_macd_{en1_lbl}_hist": [_jsonable(x) for x in en1_hist.tolist()],
++            f"lmr_entry_macd_{en2_lbl}_line": [_jsonable(x) for x in en2_line.tolist()],
++            f"lmr_entry_macd_{en2_lbl}_signal": [_jsonable(x) for x in en2_sig.tolist()],
++            f"lmr_entry_macd_{en2_lbl}_hist": [_jsonable(x) for x in en2_hist.tolist()],
++            "lmr_entry_macd_ok": [_jsonable(x) for x in en_ok_np.tolist()],
++        })
++
+     def _count(x: np.ndarray) -> int:
+         return int(np.count_nonzero(x > 0.5)) if x.size else 0
+ 
+@@ -1283,6 +1382,63 @@
+             "exit_macd_2_signal": ex2_g,
+             "exit_macd_neg_bars": ex_neg_bars,
+         })
++    # ✅ LMR-ENTRY-MACD1 — شفافية ماكدي الدخول في الميتا: نسختان في
++    # instances (بذات عقد ماكدي البوابة/الخروج: htf_bars/الإحماء/أول قيمة
++    # صالحة) + وصف الشرط + العدادات + صدى المعاملات في params_echo —
++    # ليقرأها تقرير الباك-تست والفرونت (chart_data.lmr_gates).
++    if en_on:
++        _en_fv_fn = (lambda arr: next((int(i) for i in range(N) if not np.isnan(arr[i])), None))
++        en1_fv_val = _en_fv_fn(en1_line)
++        en2_fv_val = _en_fv_fn(en2_line)
++        meta["instances"].extend([
++            {
++                "role": "entry_macd_1",
++                "display_timeframe": en1_lbl,
++                "timeframe": en1_res.get("label"),
++                "fast": en1_f, "slow": en1_s, "signal": en1_g,
++                "htf_bars": en1_bc_size,
++                "warmup_real_bars": int(en1_wb),
++                "warmup_source": ("real-candles" if en1_wr else "base-aggregation"),
++                "first_valid_index": (en1_fv_val if en1_fv_val is not None else None),
++                "first_valid_time": (int(t[en1_fv_val]) if en1_fv_val is not None and 0 <= en1_fv_val < N else None),
++            },
++            {
++                "role": "entry_macd_2",
++                "display_timeframe": en2_lbl,
++                "timeframe": en2_res.get("label"),
++                "fast": en2_f, "slow": en2_s, "signal": en2_g,
++                "htf_bars": en2_bc_size,
++                "warmup_real_bars": int(en2_wb),
++                "warmup_source": ("real-candles" if en2_wr else "base-aggregation"),
++                "first_valid_index": (en2_fv_val if en2_fv_val is not None else None),
++                "first_valid_time": (int(t[en2_fv_val]) if en2_fv_val is not None and 0 <= en2_fv_val < N else None),
++            },
++        ])
++        meta["conditions"]["entry_macd"] = (
++            f"خط MACD({en1_lbl} {en1_f}/{en1_s}/{en1_g}) > 0 ∧ خط "
++            f"MACD({en2_lbl} {en2_f}/{en2_s}/{en2_g}) > 0 — حي (LIVE1) ⇒ "
++            "lmr_entry_macd_ok=1 (تُكمَل بقية الفحوص والشروط الباقية ويكون "
++            "شراء؛ السلبية أو التعاكس أو عدم الجاهزية يمنع الدخول)"
++        )
++        _en_ok_bars_count = int(np.count_nonzero(en_ok_np > 0.5))
++        meta["counts"]["entry_macd_ok_bars"] = _en_ok_bars_count
++        meta["entry_macd_series_labels"] = {
++            "macd_1": en1_lbl,
++            "macd_2": en2_lbl,
++            "line_prefix_1": f"lmr_entry_macd_{en1_lbl}_",
++            "line_prefix_2": f"lmr_entry_macd_{en2_lbl}_",
++        }
++        meta["params_echo"].update({
++            "entry_macd_enabled": True,
++            "entry_macd_1_timeframe": en1_lbl,
++            "entry_macd_1_fast": en1_f,
++            "entry_macd_1_slow": en1_s,
++            "entry_macd_1_signal": en1_g,
++            "entry_macd_2_timeframe": en2_lbl,
++            "entry_macd_2_fast": en2_f,
++            "entry_macd_2_slow": en2_s,
++            "entry_macd_2_signal": en2_g,
++        })
+     return {
+         "name": "LMR Gates — بوابة MACD الحية (3D فوق 1D) + RSI الحية فوق 50",
+         "engine": LMR_GATES_ENGINE_NAME,

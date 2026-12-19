@@ -794,6 +794,7 @@ async def list_positions(
         "id": int(p.id), "account_id": int(p.account_id), "mode": p.mode,
         "symbol": p.symbol, "status": p.status, "qty": p.qty,
         "avg_price": p.avg_price, "realized_pnl": p.realized_pnl,
+        "risk_state": getattr(p, "risk_state", None),
         "opened_at": _iso(p.opened_at), "closed_at": _iso(p.closed_at),
     } for p in rows]
     total = len(items)
@@ -1498,10 +1499,14 @@ async def _config_after():
 
 @router.get("/risk")
 async def exec_risk():
-    """X27 — بوابة المخاطرة العامة (الحدود الافتراضية) + صدى."""
+    """X27 — بوابة المخاطرة العامة + إعدادات جني الأرباح الجزئي والتريلينق (قابلة للتخصيص)."""
     from app.engines.exec_supervisor import exec_engine
+    from app.models.exec_models import DEFAULT_PARTIAL_TP_LEVELS
 
     s = await exec_engine.get_settings()
+    tp_levels = getattr(s, "partial_tp_levels", None)
+    if not isinstance(tp_levels, list) or not tp_levels:
+        tp_levels = [dict(x) for x in DEFAULT_PARTIAL_TP_LEVELS]
     return ok_data({
         "max_quote_per_order": s.max_quote_per_order,
         "max_open_positions": s.max_open_positions,
@@ -1509,22 +1514,32 @@ async def exec_risk():
         "max_positions_per_symbol": int(getattr(s, "max_positions_per_symbol", 1) or 1),
         "daily_loss_limit_pct": s.daily_loss_limit_pct,
         "duplicate_protection": bool(s.duplicate_protection),
+        # ✅ RM1-EXEC-TP-TRAIL1 — إعدادات جني الأرباح الجزئي والتريلينق المرنة
+        "tp_trailing_enabled": bool(getattr(s, "tp_trailing_enabled", True)),
+        "partial_tp_levels": tp_levels,
+        "trailing_stop_enabled": bool(getattr(s, "trailing_stop_enabled", True)),
+        "trailing_stop_pct": float(getattr(s, "trailing_stop_pct", 10.0) or 10.0),
     })
 
 
 @router.put("/risk")
 async def exec_risk_put(request: Request):
-    """X28 — تعديل حدود المخاطرة العامة."""
+    """X28 — تعديل حدود المخاطرة العامة وإعدادات جني الأرباح الجزئي والتريلينق."""
     from app.engines.exec_supervisor import exec_engine
+    from app.models.exec_models import DEFAULT_PARTIAL_TP_LEVELS
 
     try:
         payload = await request.json()
     except Exception as exc:  # noqa: BLE001
         raise AppError("MALFORMED_REQUEST", f"جسم JSON غير صالح: {exc}")
-    allowed = {"max_quote_per_order", "max_open_positions",
-               "daily_loss_limit_pct", "duplicate_protection",
-               # ✅ R70FIX8 — سقف المراكز لكل رمز (مركز واحد لكل عملة افتراضياً)
-               "max_positions_per_symbol"}
+    allowed = {
+        "max_quote_per_order", "max_open_positions",
+        "daily_loss_limit_pct", "duplicate_protection",
+        "max_positions_per_symbol",
+        # ✅ RM1-EXEC-TP-TRAIL1 — حقول قابلة للتخصيص من الواجهة
+        "tp_trailing_enabled", "partial_tp_levels",
+        "trailing_stop_enabled", "trailing_stop_pct",
+    }
     changes = {k: v for k, v in payload.items() if k in allowed}
     if not changes:
         raise AppError("MALFORMED_REQUEST", "لا حد معروف في الجسم")
@@ -1548,14 +1563,55 @@ async def exec_risk_put(request: Request):
         if q <= 0:
             raise AppError("MALFORMED_REQUEST", "max_quote_per_order يجب أن يكون موجباً")
         changes["max_quote_per_order"] = q
+    if "tp_trailing_enabled" in changes:
+        changes["tp_trailing_enabled"] = bool(changes["tp_trailing_enabled"])
+    if "trailing_stop_enabled" in changes:
+        changes["trailing_stop_enabled"] = bool(changes["trailing_stop_enabled"])
+    if "trailing_stop_pct" in changes:
+        try:
+            tsp = float(changes["trailing_stop_pct"])
+        except (TypeError, ValueError):
+            raise AppError("MALFORMED_REQUEST", "trailing_stop_pct يجب أن يكون رقماً")
+        if tsp < 0.5 or tsp > 50.0:
+            raise AppError("MALFORMED_REQUEST", "trailing_stop_pct يجب أن يكون بين 0.5 و 50.0%")
+        changes["trailing_stop_pct"] = round(tsp, 3)
+    if "partial_tp_levels" in changes:
+        raw_lvls = changes["partial_tp_levels"]
+        if not isinstance(raw_lvls, list):
+            raise AppError("MALFORMED_REQUEST", "partial_tp_levels يجب أن تكون قائمة [{profit_pct, close_pct}]")
+        norm_lvls = []
+        total_close = 0.0
+        for item in raw_lvls:
+            if not isinstance(item, dict):
+                raise AppError("MALFORMED_REQUEST", "كل عنصر في partial_tp_levels يجب أن يكون كائناً")
+            try:
+                pp = float(item.get("profit_pct"))
+                cp = float(item.get("close_pct"))
+            except (TypeError, ValueError):
+                raise AppError("MALFORMED_REQUEST", "profit_pct و close_pct يجب أن يكونا أرقاماً")
+            if pp <= 0 or cp <= 0 or cp > 100:
+                raise AppError("MALFORMED_REQUEST", "profit_pct > 0 و close_pct بين 1 و 100")
+            total_close += cp
+            norm_lvls.append({"profit_pct": round(pp, 3), "close_pct": round(cp, 3)})
+        if total_close > 100.0 + 1e-6:
+            raise AppError("MALFORMED_REQUEST", f"مجموع نسب البيع الجزئي ({total_close:.1f}%) يتجاوز 100%")
+        norm_lvls.sort(key=lambda x: x["profit_pct"])
+        changes["partial_tp_levels"] = norm_lvls
     await exec_engine.update_settings(**changes)
     s = await exec_engine.get_settings()
+    tp_levels = getattr(s, "partial_tp_levels", None)
+    if not isinstance(tp_levels, list) or not tp_levels:
+        tp_levels = [dict(x) for x in DEFAULT_PARTIAL_TP_LEVELS]
     return ok_data({
         "max_quote_per_order": s.max_quote_per_order,
         "max_open_positions": s.max_open_positions,
         "max_positions_per_symbol": int(getattr(s, "max_positions_per_symbol", 1) or 1),
         "daily_loss_limit_pct": s.daily_loss_limit_pct,
         "duplicate_protection": bool(s.duplicate_protection),
+        "tp_trailing_enabled": bool(getattr(s, "tp_trailing_enabled", True)),
+        "partial_tp_levels": tp_levels,
+        "trailing_stop_enabled": bool(getattr(s, "trailing_stop_enabled", True)),
+        "trailing_stop_pct": float(getattr(s, "trailing_stop_pct", 10.0) or 10.0),
         "applies_at": "immediate",
     })
 
@@ -1949,4 +2005,312 @@ async def exec_chart(
             "live_fetch_error": live_fetch_error,
             "supported_tfs": sorted(candle_store.TIMEFRAME_MS.keys()),
         },
+    })
+
+
+# ===========================================================================
+# ✅ EXEC-PERF-SUMMARY1 — شاشة ملخص الأرباح اليومية ولكل صفقة (جنيات + تريلينق)
+# ===========================================================================
+@router.get("/performance/summary")
+async def exec_performance_summary(
+    period: str = Query("today", pattern="^(today|yesterday|7d|30d|all)$"),
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD (اختياري)"),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD (اختياري)"),
+    tz_offset_minutes: int = Query(180, ge=-720, le=840, description="إزاحة التوقيت بالدقائق (180 = مكة UTC+3)"),
+    account_id: Optional[int] = Query(None),
+    symbol: Optional[str] = Query(None),
+):
+    """ملخص الأداء الكامل: جدول الصفقات بكل جنياتها (TP1/TP2/TP3 + التريلينق)
+    والمبلغ النهائي بعد كل صفقة + ملخص اليوم/الفترة بالدولار والنسبة من مجموع
+    رأس المال المُستخدَم + تفصيل يومي."""
+    from datetime import timedelta
+    import httpx
+
+    tz_delta = timedelta(minutes=int(tz_offset_minutes))
+    now_utc = _utcnow()
+    now_local = now_utc + tz_delta
+    today_start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    win_start_utc: Optional[datetime] = None
+    win_end_utc: Optional[datetime] = None
+    if date_from or date_to:
+        try:
+            if date_from:
+                win_start_utc = datetime.strptime(date_from.strip(), "%Y-%m-%d") - tz_delta
+            if date_to:
+                win_end_utc = (datetime.strptime(date_to.strip(), "%Y-%m-%d") + timedelta(days=1)) - tz_delta
+        except ValueError as exc:
+            raise AppError("MALFORMED_REQUEST", f"صيغة تاريخ غير صالحة (المتوقع YYYY-MM-DD): {exc}")
+    elif period == "today":
+        win_start_utc = today_start_local - tz_delta
+    elif period == "yesterday":
+        win_start_utc = (today_start_local - timedelta(days=1)) - tz_delta
+        win_end_utc = today_start_local - tz_delta
+    elif period == "7d":
+        win_start_utc = (today_start_local - timedelta(days=6)) - tz_delta
+    elif period == "30d":
+        win_start_utc = (today_start_local - timedelta(days=29)) - tz_delta
+
+    maker = r70_session_maker()
+    async with maker() as session:
+        pq = select(ExecPosition).order_by(ExecPosition.opened_at.desc())
+        if account_id is not None:
+            pq = pq.where(ExecPosition.account_id == int(account_id))
+        if symbol:
+            pq = pq.where(ExecPosition.symbol == symbol.strip().upper())
+        all_positions = (await session.execute(pq)).scalars().all()
+
+        # تضمين الصفقات التي فُتحت أو أُغلقت ضمن النافذة (أو لا تزال مفتوحة في نطاق اليوم/الحالي)
+        positions = []
+        for p in all_positions:
+            op = p.opened_at
+            cl = p.closed_at
+            if win_start_utc is not None:
+                in_open = op is not None and op >= win_start_utc and (win_end_utc is None or op < win_end_utc)
+                in_close = cl is not None and cl >= win_start_utc and (win_end_utc is None or cl < win_end_utc)
+                if not (in_open or in_close):
+                    continue
+            elif win_end_utc is not None:
+                if op is not None and op >= win_end_utc:
+                    continue
+            positions.append(p)
+
+        syms = {p.symbol for p in positions}
+        trades_by_key: Dict[tuple, List[ExecTrade]] = {}
+        orders_by_id: Dict[int, ExecOrder] = {}
+        if syms:
+            tq = select(ExecTrade).where(ExecTrade.symbol.in_(syms)).order_by(ExecTrade.traded_at.asc())
+            if account_id is not None:
+                tq = tq.where(ExecTrade.account_id == int(account_id))
+            all_tr = (await session.execute(tq)).scalars().all()
+            order_ids = {int(t.order_id) for t in all_tr if t.order_id is not None}
+            if order_ids:
+                oq = select(ExecOrder).where(ExecOrder.id.in_(order_ids))
+                for o in (await session.execute(oq)).scalars().all():
+                    orders_by_id[int(o.id)] = o
+            for t in all_tr:
+                trades_by_key.setdefault((int(t.account_id), str(t.symbol)), []).append(t)
+
+    # جلب أسعار حية للمراكز المفتوحة فقط (طلب عام واحد سريع)
+    open_syms = sorted({p.symbol for p in positions if p.status == "open" and float(p.qty or 0) > 0})
+    live_prices: Dict[str, float] = {}
+    if open_syms:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as hc:
+                for osym in open_syms:
+                    resp = await hc.get("https://api.binance.com/api/v3/ticker/price", params={"symbol": osym})
+                    if resp.status_code == 200:
+                        px = float((resp.json() or {}).get("price") or 0.0)
+                        if px > 0:
+                            live_prices[osym] = px
+        except Exception:  # noqa: BLE001
+            pass
+
+    pos_rows = []
+    daily_map: Dict[str, Dict[str, Any]] = {}
+    tot_invested = 0.0
+    tot_realized = 0.0
+    tot_unrealized = 0.0
+    tot_comm = 0.0
+    gross_win = 0.0
+    gross_loss = 0.0
+    win_cnt = 0
+    loss_cnt = 0
+    open_cnt = 0
+    closed_cnt = 0
+    tp_hits_total = 0
+    trailing_exits_total = 0
+
+    for p in positions:
+        rs = dict(getattr(p, "risk_state", None) or {})
+        op_ms = int((p.opened_at.replace(tzinfo=timezone.utc).timestamp()) * 1000) - 15_000 if p.opened_at else 0
+        cl_ms = (
+            int((p.closed_at.replace(tzinfo=timezone.utc).timestamp()) * 1000) + 15_000
+            if p.closed_at else int(time.time() * 1000) + 60_000
+        )
+        ptrades = [
+            t for t in trades_by_key.get((int(p.account_id), str(p.symbol)), [])
+            if op_ms <= int(t.traded_at or 0) <= cl_ms
+        ]
+        buys = [t for t in ptrades if str(t.side or "").upper() == "BUY"]
+        sells = [t for t in ptrades if str(t.side or "").upper() == "SELL"]
+
+        avg_p = float(p.avg_price or 0.0)
+        rem_qty = float(p.qty or 0.0)
+        buy_qty = sum(float(t.qty or 0.0) for t in buys)
+        initial_qty = float(rs.get("initial_qty") or (buy_qty if buy_qty > 0 else (rem_qty + sum(float(t.qty or 0.0) for t in sells))))
+        invested_usd = sum(float(t.qty or 0.0) * float(t.price or 0.0) for t in buys)
+        if invested_usd <= 0 and initial_qty > 0 and avg_p > 0:
+            invested_usd = initial_qty * avg_p
+
+        comm_usd = 0.0
+        for t in ptrades:
+            fee = float(getattr(t, "fee", 0.0) or 0.0)
+            fee_asset = str(getattr(t, "fee_asset", "") or "").upper()
+            if fee > 0:
+                comm_usd += fee if fee_asset in ("USDT", "USD", "USDC", "FDUSD") else (fee * float(t.price or 0.0))
+
+        exits = []
+        exit_type = "open" if p.status == "open" else "closed"
+        pos_tp_cnt = 0
+        for st in sells:
+            ord_obj = orders_by_id.get(int(st.order_id)) if st.order_id is not None else None
+            src = str(getattr(ord_obj, "source", "") or "sell")
+            sp = getattr(ord_obj, "signal_payload", None) or {}
+            if src == "tp_partial":
+                pp = sp.get("tp_profit_pct")
+                lbl = f"TP +{pp:g}%" if pp is not None else "جني جزئي TP"
+                pos_tp_cnt += 1
+                tp_hits_total += 1
+            elif src == "trailing_stop":
+                tpct = sp.get("trailing_stop_pct") or 10
+                lbl = f"تريلينق -{tpct:g}%"
+                exit_type = "trailing_stop"
+                trailing_exits_total += 1
+            elif src == "signal":
+                lbl = "خروج إشارة ماكد"
+                exit_type = "signal_exit"
+            elif src == "manual_close":
+                lbl = "إغلاق يدوي"
+                exit_type = "manual_close"
+            else:
+                lbl = src
+            exits.append({
+                "trade_id": int(st.id),
+                "order_id": int(st.order_id) if st.order_id is not None else None,
+                "source": src,
+                "label": lbl,
+                "qty": round(float(st.qty or 0.0), 8),
+                "price": float(st.price or 0.0),
+                "proceeds_usd": round(float(st.qty or 0.0) * float(st.price or 0.0), 4),
+                "pnl_usd": round(float(st.pnl or 0.0), 4),
+                "time_ms": int(st.traded_at or 0),
+            })
+
+        realized_usd = float(p.realized_pnl or 0.0)
+        if realized_usd == 0.0 and sells:
+            realized_usd = sum(float(st.pnl or 0.0) for st in sells)
+
+        live_px = live_prices.get(p.symbol) or rs.get("last_price")
+        unrealized_usd = 0.0
+        if p.status == "open" and rem_qty > 0 and avg_p > 0 and live_px:
+            unrealized_usd = (float(live_px) - avg_p) * rem_qty
+
+        total_pnl_usd = realized_usd + unrealized_usd
+        final_value_usd = invested_usd + total_pnl_usd
+        pnl_pct = (total_pnl_usd / invested_usd * 100.0) if invested_usd > 0 else 0.0
+
+        end_dt = p.closed_at or now_utc
+        dur_min = round(max(0.0, (end_dt - p.opened_at).total_seconds() / 60.0), 1) if p.opened_at else 0.0
+
+        tot_invested += invested_usd
+        tot_realized += realized_usd
+        tot_unrealized += unrealized_usd
+        tot_comm += comm_usd
+        if p.status == "open":
+            open_cnt += 1
+        else:
+            closed_cnt += 1
+        if total_pnl_usd > 1e-6:
+            win_cnt += 1
+            gross_win += total_pnl_usd
+        elif total_pnl_usd < -1e-6:
+            loss_cnt += 1
+            gross_loss += abs(total_pnl_usd)
+
+        day_key = ((p.opened_at + tz_delta).strftime("%Y-%m-%d")) if p.opened_at else "unknown"
+        drow = daily_map.setdefault(day_key, {
+            "date": day_key, "positions": 0, "wins": 0, "losses": 0,
+            "invested_usd": 0.0, "realized_pnl_usd": 0.0, "unrealized_pnl_usd": 0.0,
+            "total_pnl_usd": 0.0, "final_value_usd": 0.0,
+        })
+        drow["positions"] += 1
+        if total_pnl_usd > 1e-6:
+            drow["wins"] += 1
+        elif total_pnl_usd < -1e-6:
+            drow["losses"] += 1
+        drow["invested_usd"] += invested_usd
+        drow["realized_pnl_usd"] += realized_usd
+        drow["unrealized_pnl_usd"] += unrealized_usd
+        drow["total_pnl_usd"] += total_pnl_usd
+        drow["final_value_usd"] += final_value_usd
+
+        pos_rows.append({
+            "position_id": int(p.id),
+            "account_id": int(p.account_id),
+            "symbol": p.symbol,
+            "status": p.status,
+            "exit_type": exit_type,
+            "opened_at": _iso(p.opened_at),
+            "closed_at": _iso(p.closed_at),
+            "duration_minutes": dur_min,
+            "entry_price": avg_p,
+            "live_price": float(live_px) if live_px else None,
+            "initial_qty": round(initial_qty, 8),
+            "remaining_qty": round(rem_qty, 8),
+            "invested_usd": round(invested_usd, 4),
+            "final_value_usd": round(final_value_usd, 4),
+            "realized_pnl_usd": round(realized_usd, 4),
+            "unrealized_pnl_usd": round(unrealized_usd, 4),
+            "total_pnl_usd": round(total_pnl_usd, 4),
+            "pnl_pct": round(pnl_pct, 3),
+            "commission_usd": round(comm_usd, 4),
+            "tp_count": pos_tp_cnt,
+            "exits": exits,
+            "risk_state": rs or None,
+        })
+
+    tot_pnl = tot_realized + tot_unrealized
+    tot_final = tot_invested + tot_pnl
+    settled = win_cnt + loss_cnt
+    wr_pct = round((win_cnt / settled * 100.0), 2) if settled > 0 else 0.0
+    pf = round(gross_win / gross_loss, 3) if gross_loss > 1e-9 else (None if gross_win <= 0 else 999.0)
+
+    daily_list = []
+    for dk in sorted(daily_map.keys(), reverse=True):
+        dr = daily_map[dk]
+        inv = dr["invested_usd"]
+        daily_list.append({
+            "date": dk,
+            "positions": dr["positions"],
+            "wins": dr["wins"],
+            "losses": dr["losses"],
+            "invested_usd": round(inv, 4),
+            "final_value_usd": round(dr["final_value_usd"], 4),
+            "realized_pnl_usd": round(dr["realized_pnl_usd"], 4),
+            "unrealized_pnl_usd": round(dr["unrealized_pnl_usd"], 4),
+            "total_pnl_usd": round(dr["total_pnl_usd"], 4),
+            "pnl_pct": round((dr["total_pnl_usd"] / inv * 100.0), 3) if inv > 0 else 0.0,
+        })
+
+    return ok_data({
+        "filter": {
+            "period": period,
+            "date_from": date_from,
+            "date_to": date_to,
+            "tz_offset_minutes": int(tz_offset_minutes),
+            "account_id": account_id,
+            "symbol": symbol.strip().upper() if symbol else None,
+        },
+        "summary": {
+            "total_positions": len(pos_rows),
+            "open_positions": open_cnt,
+            "closed_positions": closed_cnt,
+            "winning_positions": win_cnt,
+            "losing_positions": loss_cnt,
+            "win_rate_pct": wr_pct,
+            "profit_factor": pf,
+            "total_invested_usd": round(tot_invested, 4),
+            "total_final_value_usd": round(tot_final, 4),
+            "realized_pnl_usd": round(tot_realized, 4),
+            "unrealized_pnl_usd": round(tot_unrealized, 4),
+            "total_pnl_usd": round(tot_pnl, 4),
+            "total_pnl_pct": round((tot_pnl / tot_invested * 100.0), 3) if tot_invested > 0 else 0.0,
+            "realized_pnl_pct": round((tot_realized / tot_invested * 100.0), 3) if tot_invested > 0 else 0.0,
+            "total_commission_usd": round(tot_comm, 4),
+            "tp_hits_count": tp_hits_total,
+            "trailing_exits_count": trailing_exits_total,
+        },
+        "daily": daily_list,
+        "positions": pos_rows,
     })

@@ -64,6 +64,29 @@ def _normalize_split_tp_levels(config: "BacktestConfig") -> List[Dict[str, float
     return levels
 
 
+def _tp_step_sl_price(
+    direction: str,
+    entry_price: float,
+    split_tp_levels: List[Dict[str, float]],
+    pending_count: int,
+) -> Optional[float]:
+    """✅ TP-STEP-SL1 — سعر ستوب الدرج المرن لأي عدد من الأهداف المقسمة.
+    - قبل TP1 (hits=0): None
+    - بعد TP1 (hits=1): entry_price (0% حرفياً)
+    - بعد TPk (hits=k >= 2): مستوى الهدف TP(k-1) تلقائياً.
+    """
+    total = len(split_tp_levels)
+    if total == 0 or entry_price <= 0.0:
+        return None
+    hits = total - int(pending_count)
+    if hits <= 0:
+        return None
+    gain_pct = 0.0 if hits == 1 else float(split_tp_levels[min(hits - 2, total - 1)]["gain"])
+    if direction == "LONG":
+        return entry_price * (1.0 + gain_pct / 100.0)
+    return entry_price * (1.0 - gain_pct / 100.0)
+
+
 def _normalize_dca_rebuy_drops(config: "BacktestConfig") -> List[float]:
     """✅ R9-DCA — تطبيع نسب «تعزيزات الشراء عند الهبوط» من التكوين.
 
@@ -759,6 +782,22 @@ class BacktestEngine:
             if bool(params.get("rsi_cross_enabled")):
                 _tf_keys.append(("rsi_cross_fast_timeframe", "1h"))
                 _tf_keys.append(("rsi_cross_slow_timeframe", "1D"))
+            # ✅ MACD-EXIT1 — فريما ماكدي الخروج (4h/1h افتراضياً): نفس
+            # عقد الإحماء الحقيقي — يجلب المحرك شموع HTF حقيقية قبل النافذة
+            # (بذور EMA كاملة) بدل تجميع القاعدة فقط. الفريمات دون اليومية
+            # تُغطى بسقف 30 يوماً (نفس قاعدة rsi_cross_fast) — بلا أي أثر
+            # عند غياب exit_macd_enabled (بت-بت مع كل التكوينات القائمة).
+            if bool(params.get("exit_macd_enabled")):
+                _tf_keys.append(("exit_macd_1_timeframe", "4h"))
+                _tf_keys.append(("exit_macd_2_timeframe", "1h"))
+            # ✅ LMR-ENTRY-MACD1 — فريما ماكدي الدخول الجديدين (4h/1h
+            # افتراضياً): نفس عقد الإحماء الحقيقي — تُدمج مع ماكدي الخروج
+            # تلقائياً عند تطابق الفريمات (دلو واحد لكل فريم فريد بلا
+            # تكرار — wanted يوحد بالتسمية). بلا أي أثر عند غياب
+            # entry_macd_enabled (بت-بت مع كل التكوينات القائمة).
+            if bool(params.get("entry_macd_enabled")):
+                _tf_keys.append(("entry_macd_1_timeframe", "4h"))
+                _tf_keys.append(("entry_macd_2_timeframe", "1h"))
             for key, default_raw in _tf_keys:
                 raw = params.get(key)
                 if raw is None:
@@ -863,6 +902,59 @@ class BacktestEngine:
                 logger.warning(
                     "LMR-GATES: فشل جلب إحماء فريم %s (%s): %s", label, symbol,
                     exc)
+                continue
+        return out
+
+    async def _fetch_macd_matrix_htf_candles(
+        self, symbol: str, config: "BacktestConfig", tfs: List[str],
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """✅ MACD-MATRIX-RULES1 — جلب شموع فريمات الإحماء الحقيقية (1h/4h/1d/3d/1w/1M) لمصفوفة الـ 26 ماكد."""
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        if not tfs or config.start_date is None:
+            return out
+        from datetime import timedelta as _td
+        from app.services.indicators.overlays_mtf_ema import _to_ms
+        _warm_days_map = {
+            "1h": 30,
+            "4h": 60,
+            "1d": 180,
+            "3d": 360,
+            "1w": 730,
+            "1M": 1800,
+        }
+        for tf in tfs:
+            warm_days = _warm_days_map.get(tf, 180)
+            try:
+                fetch_start = config.start_date - _td(days=warm_days)
+                htf_df = await self.data_service.get_historicallastvirsion(
+                    symbol=symbol,
+                    timeframe=tf,
+                    market=config.market,
+                    start_date=fetch_start,
+                    end_date=config.end_date,
+                    use_cache=True,
+                    tz_offset_minutes=int(getattr(config, "tz_offset_minutes", 0) or 0),
+                )
+                if htf_df is None or getattr(htf_df, "empty", True):
+                    continue
+                candles = []
+                has_ts_col = "timestamp" in getattr(htf_df, "columns", [])
+                for idx, row in htf_df.iterrows():
+                    try:
+                        candles.append({
+                            "time": _to_ms(row["timestamp"] if has_ts_col else idx),
+                            "open": float(row["open"]),
+                            "high": float(row["high"]),
+                            "low": float(row["low"]),
+                            "close": float(row["close"]),
+                            "volume": float(row.get("volume") or 0),
+                        })
+                    except Exception:
+                        continue
+                if candles:
+                    out[tf] = candles
+            except Exception as exc:  # noqa: BLE001 — فريم فاشل لا يكسر الجولة
+                logger.warning("MACD-MATRIX: فشل جلب إحماء فريم %s (%s): %s", tf, symbol, exc)
                 continue
         return out
 
@@ -1787,6 +1879,16 @@ class BacktestEngine:
                 except Exception:
                     _gate_cols_arrays[_c] = None
 
+            # ✅ TV-FRACTAL-CLOSE1: تجهيز سلسلة الإغلاق لفحص إغلاق شمعة الإشارة فوق الترند الفركتالي
+            _gate_close_arr = None
+            try:
+                if "close" in full_calculated_data.columns:
+                    _gate_close_arr = pd.to_numeric(
+                        full_calculated_data["close"], errors="coerce"
+                    ).to_numpy(dtype=np.float64)
+            except Exception:
+                _gate_close_arr = None
+
             def _entry_gate_check(
                 side: str, fill_px: float, bar_i: int,
                 fill_at_close: bool = False,
@@ -1871,6 +1973,24 @@ class BacktestEngine:
                         if _g["require"] == "price_above"
                         else (fill_px < _line_v)
                     )
+                    # ✅ TV-FRACTAL-CLOSE1: لاعتماد اختراق الترند الفركتالي العلوي (ind_trf_p*_upper)
+                    # يجب أن تغلق شمعة الإشارة فوق الخط (signal_close > line_v) والسعر فوقه أيضاً!
+                    _close_above_failed = False
+                    if (
+                        _ok
+                        and _g["require"] == "price_above"
+                        and str(_g.get("column", "")).startswith("ind_trf_p")
+                        and str(_g.get("column", "")).endswith("_upper")
+                        and _gate_close_arr is not None
+                        and _arr is not None
+                    ):
+                        _sig_i = bar_i if fill_at_close else max(0, bar_i - 1)
+                        if 0 <= _sig_i < len(_gate_close_arr) and _sig_i < len(_arr):
+                            _sc = float(_gate_close_arr[_sig_i])
+                            _sl = float(_arr[_sig_i])
+                            if np.isnan(_sc) or np.isnan(_sl) or np.isinf(_sl) or not (_sc > _sl):
+                                _ok = False
+                                _close_above_failed = True
                     if not _ok:
                         return {
                             "gate": _g["name"],
@@ -1882,10 +2002,13 @@ class BacktestEngine:
                                 if _line_v else 0.0
                             ),
                             "reason": (
-                                "بوابة الترند-100 عند التنفيذ: سعر الدخول تحت خط "
-                                "الترند-100 — الدخول مرفوض (لا دخول والسعر تحت الخط)"
-                                if _g["require"] == "price_above"
-                                else "بوابة التنفيذ: سعر الدخول فوق الخط المطلوب — الدخول مرفوض"
+                                "TV-FRACTAL-CLOSE1: شمعة الإشارة لم تُغلق فوق خط الترند الفركتالي — الدخول مرفوض"
+                                if _close_above_failed else (
+                                    "بوابة الترند عند التنفيذ: سعر الدخول تحت خط "
+                                    "الترند — الدخول مرفوض (لا دخول والسعر تحت الخط)"
+                                    if _g["require"] == "price_above"
+                                    else "بوابة التنفيذ: سعر الدخول فوق الخط المطلوب — الدخول مرفوض"
+                                )
                             ),
                         }
                 return None
@@ -1992,6 +2115,16 @@ class BacktestEngine:
                     }
                 return None
         else:
+            # ✅ TV-FRACTAL-CLOSE1: تجهيز سلسلة الإغلاق لفحص إغلاق شمعة الإشارة فوق الترند الفركتالي
+            _gate_close_arr = None
+            try:
+                if "close" in full_calculated_data.columns:
+                    _gate_close_arr = pd.to_numeric(
+                        full_calculated_data["close"], errors="coerce"
+                    ).to_numpy(dtype=np.float64)
+            except Exception:
+                _gate_close_arr = None
+
             def _entry_gate_check(
                 side: str, fill_px: float, bar_i: int,
             ) -> Optional[Dict[str, Any]]:
@@ -2088,6 +2221,143 @@ class BacktestEngine:
         # غيابها ⇒ [] ⇒ لا فرق بت-بت مع أي تكوين قائم (لا مفتاح يُبث إطلاقاً).
         split_tp_levels: List[Dict[str, float]] = _normalize_split_tp_levels(config)
         split_tp_active = bool(split_tp_levels)
+        # ✅ TP-STEP-SL1 — ستوب الدرج المرن + تأجيل تفعيل التريلينق بعد الهدف N (اختياريان · افتراضياً معطلان = بت-بت)
+        tp_step_sl_enabled = bool(getattr(config, "tp_step_sl_enabled", False)) and split_tp_active
+        _raw_trail_act_tp = getattr(config, "trailing_activate_after_tp", None)
+        trailing_activate_after_tp: Optional[int] = (
+            int(_raw_trail_act_tp)
+            if (_raw_trail_act_tp is not None and int(_raw_trail_act_tp) >= 1 and split_tp_active)
+            else None
+        )
+        # ✅ PUMP-GUARD1 — منع الشراء عند شمعة صاعدة ≥ N% (من الافتتاح أو من إغلاق السابقة) + قفل 24س (مرن)
+        _raw_pump_max = getattr(config, "max_entry_candle_jump_pct", None)
+        _pump_max_jump_pct: Optional[float] = (
+            float(_raw_pump_max) if (_raw_pump_max is not None and float(_raw_pump_max) > 0.0) else None
+        )
+        _pump_cooldown_hours: float = max(0.0, float(getattr(config, "pump_guard_cooldown_hours", 24.0) or 0.0))
+        _pump_guard_on: bool = _pump_max_jump_pct is not None
+        _pump_blocked: List[float] = [0.0] * len(data)
+        if _pump_guard_on and len(data) > 0:
+            _pg_cd_sec = int(round(_pump_cooldown_hours * 3600.0))
+            _pg_lock_until = -1
+            _pg_last_jump = 0.0
+            _pg_ts_arr = [int(ts.timestamp()) for ts in data.index]
+            for _pk in range(len(data)):
+                _po = float(open_prices[_pk])
+                _pc = float(close_prices[_pk])
+                _j_oc = ((_pc - _po) / _po * 100.0) if _po > 0.0 else 0.0
+                if _pk > 0 and float(close_prices[_pk - 1]) > 0.0:
+                    _ppc = float(close_prices[_pk - 1])
+                    _j_cc = ((_pc - _ppc) / _ppc * 100.0)
+                else:
+                    _j_cc = _j_oc
+                _j_max = max(_j_oc, _j_cc)
+                _pt = _pg_ts_arr[_pk]
+                if _j_max >= _pump_max_jump_pct:
+                    _pg_last_jump = _j_max
+                    _pg_lock_until = (_pt + _pg_cd_sec) if _pg_cd_sec > 0 else _pt
+                    _pump_blocked[_pk] = _pg_last_jump
+                elif _pg_cd_sec > 0 and _pt < _pg_lock_until:
+                    _pump_blocked[_pk] = _pg_last_jump
+
+        # ✅ MACD-MATRIX-RULES1 — مصفوفة الماكدات الـ 26 (التصدير للرسم + شروط الدخول والخروج المرنة)
+        #   افتراضياً معطّلة (False / []) ⇒ لا حساب ولا جلب ولا عمود إضافي (بت-بت 100%).
+        _mm_export_enabled: bool = bool(getattr(config, "macd_matrix_export_enabled", False))
+        _mm_export_keys: List[str] = list(getattr(config, "macd_matrix_export_keys", None) or [])
+        _mm_auto_export: bool = bool(getattr(config, "macd_matrix_auto_export_used", True))
+        _mm_entry_rules: List[Dict[str, Any]] = list(getattr(config, "macd_matrix_entry_rules", None) or [])
+        _mm_entry_mode: str = str(getattr(config, "macd_matrix_entry_mode", "all") or "all")
+        _mm_entry_min_pass: Optional[int] = getattr(config, "macd_matrix_entry_min_pass", None)
+        _mm_exit_rules: List[Dict[str, Any]] = list(getattr(config, "macd_matrix_exit_rules", None) or [])
+        _mm_exit_mode: str = str(getattr(config, "macd_matrix_exit_mode", "all") or "all")
+        _mm_exit_min_pass: Optional[int] = getattr(config, "macd_matrix_exit_min_pass", None)
+        _mm_entry_on: bool = len(_mm_entry_rules) > 0
+        _mm_exit_on: bool = len(_mm_exit_rules) > 0
+        _mm_entry_ok: Optional[List[bool]] = None
+        _mm_exit_hit: Optional[List[bool]] = None
+        _mm_export_series: Dict[str, List[Optional[float]]] = {}
+        if (_mm_export_enabled or _mm_export_keys or _mm_entry_on or _mm_exit_on) and len(data) > 0:
+            from app.services.indicators.macd_matrix_rules import (
+                build_macd_matrix_backtest_summary,
+                evaluate_macd_matrix_rules,
+                extract_used_preset_ids,
+                required_htf_warmup_timeframes,
+                resolve_export_preset_ids,
+            )
+            from app.services.indicators.overlays_macd_matrix_mtf import (
+                macd_matrix_mtf as _compute_macd_matrix_mtf,
+            )
+            _mm_export_ids = resolve_export_preset_ids(
+                export_enabled=_mm_export_enabled,
+                export_keys=_mm_export_keys,
+                entry_rules=_mm_entry_rules,
+                exit_rules=_mm_exit_rules,
+                auto_export_used=_mm_auto_export,
+            )
+            _mm_needed_ids = list(dict.fromkeys(
+                list(_mm_export_ids)
+                + extract_used_preset_ids(_mm_entry_rules)
+                + extract_used_preset_ids(_mm_exit_rules)
+            ))
+            _mm_htf_tfs = required_htf_warmup_timeframes(_mm_needed_ids)
+            _mm_htf_ctx = await self._fetch_macd_matrix_htf_candles(symbol, config, _mm_htf_tfs)
+            _mm_candles = [
+                {
+                    "time": int(ts.timestamp() * 1000),
+                    "open": float(open_prices[k]),
+                    "high": float(high_prices[k]),
+                    "low": float(low_prices[k]),
+                    "close": float(close_prices[k]),
+                    "volume": float(volume_vals[k]),
+                }
+                for k, ts in enumerate(data.index)
+            ]
+            _mm_ov = _compute_macd_matrix_mtf(
+                _mm_candles,
+                presets=_mm_needed_ids,
+                signal_ma_type="sma",
+                htf_contexts=_mm_htf_ctx or None,
+            )
+            _mm_series: Dict[str, List[Optional[float]]] = _mm_ov.get("series") or {}
+            if _mm_entry_on:
+                _mm_entry_ok = evaluate_macd_matrix_rules(
+                    _mm_entry_rules, _mm_series, len(data),
+                    mode=_mm_entry_mode, min_pass=_mm_entry_min_pass,
+                )
+            if _mm_exit_on:
+                _mm_exit_hit = evaluate_macd_matrix_rules(
+                    _mm_exit_rules, _mm_series, len(data),
+                    mode=_mm_exit_mode, min_pass=_mm_exit_min_pass,
+                )
+            # تجهيز سلاسل الماكد المطلوبة للرسم لحقنها مباشرة في VisualCandle.indicators (أخف على الرام ومضمون 100%)
+            if _mm_export_ids:
+                _data_len = len(data)
+                for _pid in _mm_export_ids:
+                    for _fld in ("line", "signal", "hist", "pos", "above_zero"):
+                        _col_k = f"macd_{_pid}_{_fld}"
+                        _arr = _mm_series.get(_col_k)
+                        if isinstance(_arr, list) and len(_arr) == _data_len:
+                            _mm_export_series[_col_k] = _arr
+            # حفظ ميتاداتا مصفوفة الماكدات لكل رمز (تصل إلى chart_data.macd_matrix)
+            try:
+                _mm_d_map = getattr(self, "_macd_matrix_drawings_by_symbol", None)
+                if not isinstance(_mm_d_map, dict):
+                    _mm_d_map = {}
+                    self._macd_matrix_drawings_by_symbol = _mm_d_map
+                _mm_d_map[symbol] = build_macd_matrix_backtest_summary(
+                    export_preset_ids=_mm_export_ids,
+                    entry_rules=_mm_entry_rules,
+                    entry_mode=_mm_entry_mode,
+                    entry_min_pass=_mm_entry_min_pass,
+                    exit_rules=_mm_exit_rules,
+                    exit_mode=_mm_exit_mode,
+                    exit_min_pass=_mm_exit_min_pass,
+                    entry_ok_arr=_mm_entry_ok,
+                    exit_hit_arr=_mm_exit_hit,
+                    warmup_sources={k: len(v) for k, v in (_mm_htf_ctx or {}).items()},
+                )
+            except Exception:
+                pass
         # المستويات المعلقة للمركز الأساسي (نسخة مستقلة لكل صفقة) + الكمية
         # المرجعية الأصلية (النسب تُحسب منها — الربع ربع الكمية الأصلية)
         split_tp_pending: List[Dict[str, float]] = []
@@ -2411,6 +2681,10 @@ class BacktestEngine:
                 [{"gain_percent": float(l["gain"]), "size_percent": float(l["size_pct"])}
                  for l in split_tp_levels] if split_tp_active else None),
             "split_tp_active": bool(split_tp_active),
+            "tp_step_sl_enabled": bool(tp_step_sl_enabled),
+            "trailing_activate_after_tp": trailing_activate_after_tp,
+            "max_entry_candle_jump_pct": _pump_max_jump_pct,
+            "pump_guard_cooldown_hours": (_pump_cooldown_hours if _pump_guard_on else None),
             "split_tp_total_size_percent": (
                 float(sum(l["size_pct"] for l in split_tp_levels))
                 if split_tp_active else None),
@@ -2995,12 +3269,21 @@ class BacktestEngine:
                         target_state = 'SHORT'
                 # الأحوال الأخرى (Hold) تبقى NEUTRAL
             
-            # تنفيذ إغلاق مركز قديم (Signal Reversal أو Exit Signal)
+            # تنفيذ إغلاق مركز قديم (Signal Reversal أو Exit Signal أو MACD Matrix Exit)
             # ✅ إصلاح: لم نعد نعيد تعيين close_price (كان يشوّه بقية حسابات الشمعة).
             # نستخدم متغيراً منفصلاً execution_price مع الحفاظ على دلالات Next-Bar-Open
+            _mm_exit_trig = bool(
+                _mm_exit_on
+                and _mm_exit_hit is not None
+                and current_state != 'NEUTRAL'
+                and i > 0
+                and (i - 1) < len(_mm_exit_hit)
+                and _mm_exit_hit[i - 1]
+            )
             should_close_position = (
                 (target_state != 'NEUTRAL' and current_state != 'NEUTRAL' and current_state != target_state)
                 or exit_signal_triggered
+                or _mm_exit_trig
             )
             # ✅ SMART-EXIT1 — الرئيسي الرابح لا يُغلق بإشارة «الخاسر فقط»
             # (الانعكاس يحتفظ بدلالته الكاملة). الإضافية الخاسرة تُغلق في
@@ -3033,7 +3316,11 @@ class BacktestEngine:
                 exit_reason = (
                     f"Exit Signal: {executed_decision.reason}"
                     if exit_signal_triggered
-                    else f"Signal Reversal: {target_state}"
+                    else (
+                        "MACD Matrix Exit"
+                        if _mm_exit_trig
+                        else f"Signal Reversal: {target_state}"
+                    )
                 )
                 
                 # حفظ البيانات قبل المسح
@@ -3387,6 +3674,46 @@ class BacktestEngine:
                     ),
                 })
                 target_state = 'NEUTRAL'
+            # ✅ PUMP-GUARD1 — منع الشراء إذا كانت شمعة الإشارة أو الـ 24س الأخيرة فيها شمعة بمب ≥ N%
+            if _pump_guard_on and target_state == 'LONG':
+                _pg_sig_idx = max(0, i - 1)
+                _pg_val = _pump_blocked[_pg_sig_idx] if _pg_sig_idx < len(_pump_blocked) else 0.0
+                if _pg_val > 0.0:
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": "long",
+                        "would_be_price": float(open_price),
+                        "position_type": "long",
+                        "decision_reason": (executed_decision.reason if executed_decision else None),
+                        "fill_entry": fill_model_str,
+                        "gate_name": "pump_guard",
+                        "line_value": _pump_max_jump_pct,
+                        "reason": (
+                            f"PUMP-GUARD1: محظور {_pump_cooldown_hours:g}س — "
+                            f"شمعة صاعدة +{_pg_val:.2f}% >= {_pump_max_jump_pct:g}%"
+                        ),
+                    })
+                    target_state = 'NEUTRAL'
+            # ✅ MACD-MATRIX-RULES1 — بوابة شروط الدخول المرنة على الـ 26 ماكد (AND)
+            if _mm_entry_on and _mm_entry_ok is not None and target_state != 'NEUTRAL':
+                _mm_sig_idx = max(0, i - 1)
+                if _mm_sig_idx < len(_mm_entry_ok) and not _mm_entry_ok[_mm_sig_idx]:
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": str(target_state).lower(),
+                        "would_be_price": float(open_price),
+                        "position_type": str(target_state).lower(),
+                        "decision_reason": (executed_decision.reason if executed_decision else None),
+                        "fill_entry": fill_model_str,
+                        "gate_name": "macd_matrix_entry",
+                        "line_value": None,
+                        "reason": f"MACD-MATRIX-RULES1: شروط الماكد ({_mm_entry_mode}) غير مكتملة",
+                    })
+                    target_state = 'NEUTRAL'
             if target_state != 'NEUTRAL' and current_state == 'NEUTRAL' and account_balance > 0:
                 entry_price = open_price
                 entry_time = current_time
@@ -3665,23 +3992,48 @@ class BacktestEngine:
                 #       جزئياً، ثم التيبي الكامل إن كان مفعلاً.
                 # ستوب فقط ⇒ (1)ثم(3): ترتيب اليوم نفسه بت-بت.
                 # تريلينق فقط ⇒ (2)ثم(3): ترتيب اليوم نفسه بت-بت.
+                _main_tp_hits = (len(split_tp_levels) - len(split_tp_pending)) if split_tp_active else 0
+                _main_step_sl = (
+                    _tp_step_sl_price(current_state, entry_price, split_tp_levels, len(split_tp_pending))
+                    if tp_step_sl_enabled else None
+                )
                 if current_state == 'LONG':
-                    if sl_active and low_price <= sl_price:
-                        exit_price = sl_price
-                        exit_reason = "Stop Loss Hit"
+                    _eff_sl = sl_price if sl_active else None
+                    _is_step_sl = False
+                    if _main_step_sl is not None and (_eff_sl is None or _main_step_sl > _eff_sl):
+                        _eff_sl = _main_step_sl
+                        _is_step_sl = True
+                    if _eff_sl is not None and low_price <= _eff_sl:
+                        exit_price = _eff_sl
+                        exit_reason = (
+                            (f"TP Step SL (TP{_main_tp_hits - 1})" if _main_tp_hits >= 2 else "TP Step SL (BE 0%)")
+                            if _is_step_sl else "Stop Loss Hit"
+                        )
                         stop_hit = True
                 elif current_state == 'SHORT':
-                    if sl_active and high_price >= sl_price:
-                        exit_price = sl_price
-                        exit_reason = "Stop Loss Hit"
+                    _eff_sl = sl_price if sl_active else None
+                    _is_step_sl = False
+                    if _main_step_sl is not None and (_eff_sl is None or _main_step_sl < _eff_sl):
+                        _eff_sl = _main_step_sl
+                        _is_step_sl = True
+                    if _eff_sl is not None and high_price >= _eff_sl:
+                        exit_price = _eff_sl
+                        exit_reason = (
+                            (f"TP Step SL (TP{_main_tp_hits - 1})" if _main_tp_hits >= 2 else "TP Step SL (BE 0%)")
+                            if _is_step_sl else "Stop Loss Hit"
+                        )
                         stop_hit = True
                 
                 # ✅ R55 — التريلينق من الجذر: القمة تبدأ من سعر الدخول، كل
                 # قمة شمعة أعلى ترفع السقف (لا ينخفض أبداً)، وهبوط إغلاق
                 # الشمعة بنسبة التريلينق من أعلى قمة يغلق المركز كاملاً
                 # عند سعر ذلك الإغلاق (reason = "Trailing Stop").
-                # ✅ TP3-SLTRAIL1 — يُفحص بعد الستوب (الستوب لمسة داخل
-                # الشمعة تسبق إغلاقها سببيًا — الحماية تتقدم القيادة).
+                # ✅ TP-STEP-SL1 — إذا ضُبط trailing_activate_after_tp (مثلاً 3 بعد TP3)
+                # نحدّث trail_peak دائماً لكن لا يُفعّل خروج التريلينق إلا بعد ضرب الهدف رقم N.
+                _main_trail_armed = (
+                    trailing_activate_after_tp is None
+                    or _main_tp_hits >= trailing_activate_after_tp
+                )
                 if (not stop_hit) and trail_active and trail_frac is not None:
                     if current_state == 'LONG':
                         if high_price > trail_peak:
@@ -3692,7 +4044,7 @@ class BacktestEngine:
                         _trail_line = _trail_stop_level(
                             _trail_mode, trail_peak, entry_price,
                             trail_frac, 'LONG')
-                        if close_price <= _trail_line:
+                        if _main_trail_armed and close_price <= _trail_line:
                             exit_price = close_price
                             exit_reason = "Trailing Stop"
                             trail_hit = True
@@ -3715,7 +4067,7 @@ class BacktestEngine:
                         _trail_line = _trail_stop_level(
                             _trail_mode, trail_peak, entry_price,
                             trail_frac, 'SHORT')
-                        if close_price >= _trail_line:
+                        if _main_trail_armed and close_price >= _trail_line:
                             exit_price = close_price
                             exit_reason = "Trailing Stop"
                             trail_hit = True
@@ -3958,12 +4310,33 @@ class BacktestEngine:
             for _xp in list(extra_positions):
                 _x_exit = None
                 _x_reason = None
+                _x_tp_hits = (
+                    (len(split_tp_levels) - len(_xp.get('splits_pending') or []))
+                    if split_tp_active else 0
+                )
+                _x_step_sl = (
+                    _tp_step_sl_price(
+                        _xp['direction'], _xp['entry_price'],
+                        split_tp_levels, len(_xp.get('splits_pending') or []),
+                    ) if tp_step_sl_enabled else None
+                )
+                _x_trail_armed = (
+                    trailing_activate_after_tp is None
+                    or _x_tp_hits >= trailing_activate_after_tp
+                )
                 if _xp['direction'] == 'LONG':
-                    # ✅ TP3-SLTRAIL1 — الستوب الحامي أولًا (لمسة داخل الشمعة
-                    # تسبق إغلاقها سببيًا — نفس أولوية المركز الأساسي).
-                    if sl_active and low_price <= _xp['sl_price']:
-                        _x_exit = _xp['sl_price']
-                        _x_reason = "Stop Loss Hit (additional position)"
+                    # ✅ TP3-SLTRAIL1 + TP-STEP-SL1 — الستوب الحامي / ستوب الدرج أولًا
+                    _x_eff_sl = _xp['sl_price'] if sl_active else None
+                    _x_is_step = False
+                    if _x_step_sl is not None and (_x_eff_sl is None or _x_step_sl > _x_eff_sl):
+                        _x_eff_sl = _x_step_sl
+                        _x_is_step = True
+                    if _x_eff_sl is not None and low_price <= _x_eff_sl:
+                        _x_exit = _x_eff_sl
+                        _x_reason = (
+                            (f"TP Step SL (TP{_x_tp_hits - 1}) (additional position)" if _x_tp_hits >= 2 else "TP Step SL (BE 0%) (additional position)")
+                            if _x_is_step else "Stop Loss Hit (additional position)"
+                        )
                     if _x_exit is None and trail_active and trail_frac is not None:
                         if high_price > _xp['trail_peak']:
                             _xp['trail_peak'] = high_price
@@ -3971,7 +4344,7 @@ class BacktestEngine:
                         _x_line = _trail_stop_level(
                             _trail_mode, _xp['trail_peak'],
                             _xp['entry_price'], trail_frac, 'LONG')
-                        if close_price <= _x_line:
+                        if _x_trail_armed and close_price <= _x_line:
                             _x_exit = close_price
                             _x_reason = "Trailing Stop (additional position)"
                             if _tr_reclaim_on:
@@ -4001,10 +4374,18 @@ class BacktestEngine:
                         _x_exit = _xp['tp_price']
                         _x_reason = "Take Profit Hit (additional position)"
                 else:  # SHORT
-                    # ✅ TP3-SLTRAIL1 — الستوب الحامي أولًا (نفس الأولوية).
-                    if sl_active and high_price >= _xp['sl_price']:
-                        _x_exit = _xp['sl_price']
-                        _x_reason = "Stop Loss Hit (additional position)"
+                    # ✅ TP3-SLTRAIL1 + TP-STEP-SL1 — الستوب الحامي / ستوب الدرج أولًا
+                    _x_eff_sl = _xp['sl_price'] if sl_active else None
+                    _x_is_step = False
+                    if _x_step_sl is not None and (_x_eff_sl is None or _x_step_sl < _x_eff_sl):
+                        _x_eff_sl = _x_step_sl
+                        _x_is_step = True
+                    if _x_eff_sl is not None and high_price >= _x_eff_sl:
+                        _x_exit = _x_eff_sl
+                        _x_reason = (
+                            (f"TP Step SL (TP{_x_tp_hits - 1}) (additional position)" if _x_tp_hits >= 2 else "TP Step SL (BE 0%) (additional position)")
+                            if _x_is_step else "Stop Loss Hit (additional position)"
+                        )
                     if _x_exit is None and trail_active and trail_frac is not None:
                         if low_price < _xp['trail_peak']:
                             _xp['trail_peak'] = low_price
@@ -4012,7 +4393,7 @@ class BacktestEngine:
                         _x_line = _trail_stop_level(
                             _trail_mode, _xp['trail_peak'],
                             _xp['entry_price'], trail_frac, 'SHORT')
-                        if close_price >= _x_line:
+                        if _x_trail_armed and close_price >= _x_line:
                             _x_exit = close_price
                             _x_reason = "Trailing Stop (additional position)"
                             if _tr_reclaim_on:
@@ -4140,9 +4521,17 @@ class BacktestEngine:
             # الافتراضي حرفياً بلا أي تغيير — هذه الكتلة لا تعمل إلا عند
             # fill_model="signal_close".
             # ==========================================================
-            if config.fill_model == "signal_close" and pending_decision is not None:
+            _mm_exit_trig_sc = bool(
+                config.fill_model == "signal_close"
+                and _mm_exit_on
+                and _mm_exit_hit is not None
+                and current_state != 'NEUTRAL'
+                and i < len(_mm_exit_hit)
+                and _mm_exit_hit[i]
+            )
+            if config.fill_model == "signal_close" and (pending_decision is not None or _mm_exit_trig_sc):
                 decision_sc = pending_decision
-                act_sc = decision_sc.action
+                act_sc = decision_sc.action if decision_sc is not None else DecisionAction.HOLD
                 target_state_sc = 'NEUTRAL'
                 if act_sc == DecisionAction.BUY:
                     target_state_sc = 'LONG'
@@ -4152,9 +4541,11 @@ class BacktestEngine:
                 exit_trig_sc = (
                     current_state != 'NEUTRAL'
                     and (
-                        target_state_sc != current_state
+                        _mm_exit_trig_sc
+                        or target_state_sc != current_state
                         or (
                             act_sc == DecisionAction.HOLD
+                            and decision_sc is not None
                             and isinstance(getattr(decision_sc, "metadata", None), dict)
                             and decision_sc.metadata.get("trigger") == "exit_rule"
                         )
@@ -4178,9 +4569,13 @@ class BacktestEngine:
                     pnl_gross = pnl_close_sc
                     exit_price = execution_price_sc
                     exit_reason = (
-                        f"Exit Signal: {decision_sc.reason}"
-                        if (act_sc == DecisionAction.HOLD or target_state_sc == 'NEUTRAL')
-                        else f"Signal Reversal: {target_state_sc}"
+                        "MACD Matrix Exit"
+                        if (_mm_exit_trig_sc and decision_sc is None)
+                        else (
+                            f"Exit Signal: {decision_sc.reason}"
+                            if (decision_sc is not None and (act_sc == DecisionAction.HOLD or target_state_sc == 'NEUTRAL'))
+                            else ("MACD Matrix Exit" if _mm_exit_trig_sc else f"Signal Reversal: {target_state_sc}")
+                        )
                     )
 
                     closed_trade_id = trade_id
@@ -4317,6 +4712,44 @@ class BacktestEngine:
                         ),
                     })
                     target_state_sc = 'NEUTRAL'
+                # ✅ PUMP-GUARD1 — نفس حارس البمب على مسار signal_close (يشمل الدخول العادي وAuto-Buy)
+                if _pump_guard_on and target_state_sc == 'LONG':
+                    _pg_val_sc = _pump_blocked[i] if i < len(_pump_blocked) else 0.0
+                    if _pg_val_sc > 0.0:
+                        _skipped_store.append({
+                            "timestamp": current_time,
+                            "type": "skipped_entry",
+                            "symbol": symbol,
+                            "direction": "long",
+                            "would_be_price": float(fill_price_sc),
+                            "position_type": "long",
+                            "decision_reason": (decision_sc.reason if decision_sc is not None else None),
+                            "fill_entry": fill_model_str,
+                            "gate_name": "pump_guard",
+                            "line_value": _pump_max_jump_pct,
+                            "reason": (
+                                f"PUMP-GUARD1: محظور {_pump_cooldown_hours:g}س — "
+                                f"شمعة صاعدة +{_pg_val_sc:.2f}% >= {_pump_max_jump_pct:g}%"
+                            ),
+                        })
+                        target_state_sc = 'NEUTRAL'
+                # ✅ MACD-MATRIX-RULES1 — بوابة شروط الدخول المرنة على الـ 26 ماكد (مسار signal_close)
+                if _mm_entry_on and _mm_entry_ok is not None and target_state_sc != 'NEUTRAL':
+                    if i < len(_mm_entry_ok) and not _mm_entry_ok[i]:
+                        _skipped_store.append({
+                            "timestamp": current_time,
+                            "type": "skipped_entry",
+                            "symbol": symbol,
+                            "direction": str(target_state_sc).lower(),
+                            "would_be_price": float(fill_price_sc),
+                            "position_type": str(target_state_sc).lower(),
+                            "decision_reason": (decision_sc.reason if decision_sc is not None else None),
+                            "fill_entry": fill_model_str,
+                            "gate_name": "macd_matrix_entry",
+                            "line_value": None,
+                            "reason": f"MACD-MATRIX-RULES1: شروط الماكد ({_mm_entry_mode}) غير مكتملة",
+                        })
+                        target_state_sc = 'NEUTRAL'
                 if target_state_sc != 'NEUTRAL' and current_state == 'NEUTRAL' and account_balance > 0:  # ✅ R58
                     entry_price = fill_price_sc
                     entry_time = current_time
@@ -4845,6 +5278,11 @@ class BacktestEngine:
                                         _bf_inds[_bc] = _bv
                                 elif _is_cc:
                                     _bf_inds[_bc] = None
+                        if _mm_export_series:
+                            for _mk, _marr in _mm_export_series.items():
+                                _mv = _marr[_bj]
+                                if _mv is not None:
+                                    _bf_inds[_mk] = float(_mv)
                         _bo = float(open_prices[_bj])
                         _bh = float(high_prices[_bj])
                         _bl = float(low_prices[_bj])
@@ -4938,6 +5376,11 @@ class BacktestEngine:
                                     # قيمة غير عددية NaN لأي نوع آخر في عمود عقد → null
                                     indicators[col] = None
 
+                if _mm_export_series:
+                    for _mk, _marr in _mm_export_series.items():
+                        _mv = _marr[i]
+                        if _mv is not None:
+                            indicators[_mk] = float(_mv)
 
                 # حسابات الحقول الإضافية
                 price_change_percent = 0.0
@@ -6119,6 +6562,19 @@ class BacktestEngine:
                     "warmup_policy": _lmr_first.get("warmup_policy"),
                     "by_symbol": _lmr_ok,
                 }
+            # ✅ MACD-MATRIX-RULES1 — تجميع ميتاداتا مصفوفة الـ 26 ماكد لكل رمز
+            _macd_matrix_drawings: Optional[Dict[str, Any]] = None
+            _mm_by_sym = getattr(self, "_macd_matrix_drawings_by_symbol", None) or {}
+            _mm_ok = {s: v for s, v in _mm_by_sym.items() if isinstance(v, dict)}
+            if _mm_ok:
+                _mm_first = next(iter(_mm_ok.values()))
+                _macd_matrix_drawings = {
+                    "spec": _mm_first.get("spec"),
+                    "rules_spec": _mm_first.get("rules_spec"),
+                    "exported_count": _mm_first.get("exported_count"),
+                    "exported_presets": _mm_first.get("exported_presets"),
+                    "by_symbol": _mm_ok,
+                }
             # ✅ TRAIL-RECLAIM-AUTOBUY1 — تجميع بيانات رسم التريلينق لكل رمز
             _tr_d_by_sym = getattr(self, "_tr_reclaim_drawings_by_symbol", None) or {}
             # ✅ EXEC-1M — سياق فريم التنفيذ لكل رمز (أحداث شموع الدقيقة)
@@ -6347,6 +6803,7 @@ class BacktestEngine:
             # + فترات الفتح + الإحماء) — تصل chart_data.lmr_gates للفرونت.
             # None عند استراتيجيات بلا lmr_gates (بت-بت).
             lmr_drawings=_lmr_drawings,
+            macd_matrix_drawings=_macd_matrix_drawings,
             # ★ الأداء العام
             initial_capital=config.initial_capital,
             final_capital=final_capital,

@@ -1,0 +1,110 @@
+{
+ "test": "Gates-off invariance A/B — entry/exit MACD 4h/1h disabled + exit_rules=[] — prove pre-fix vs post-fix code does NOT touch the historical path",
+ "config": "MAY-GATES-OFF.json (from SUBWINDOW-MAY.json)",
+ "window": "2025-05-01 -> 2025-05-31 (BNBUSDT 1m)",
+ "fixed_run": "work/evidence/ABSTAIN-CLOSE1-GATESOFF-FIXED.json (overlays_lmr_gates.py md5 16ef4890833393d5838aab0181652941)",
+ "original_run": "work/evidence/ABSTAIN-CLOSE1-GATESOFF-ORIGINAL.json (pre-fix overlays_lmr_gates.py md5 bb7455ee34990c4a9993b45a9fa11785)",
+ "summary_fixed": {
+  "name": "ABSTAIN-CLOSE1-GATES-OFF [مايو 2025] — البوابة التاريخية بت-بت (اختبار عدم التأثير)",
+  "initial_capital": 300.0,
+  "final_capital": 296.4534329889353,
+  "total_pnl": -3.546567011064724,
+  "total_pnl_percent": -3.546567011064724,
+  "total_trades": 1,
+  "winning_trades": 0,
+  "losing_trades": 1,
+  "win_rate": 0.0,
+  "max_drawdown_percent": 1.1821890036882414,
+  "sharpe_ratio": -16.08765171610477,
+  "execution_time_seconds": 32.86969
+ },
+ "summary_original": {
+  "name": "ABSTAIN-CLOSE1-GATES-OFF [مايو 2025] — البوابة التاريخية بت-بت (اختبار عدم التأثير)",
+  "initial_capital": 300.0,
+  "final_capital": 296.4534329889353,
+  "total_pnl": -3.546567011064724,
+  "total_pnl_percent": -3.546567011064724,
+  "total_trades": 1,
+  "winning_trades": 0,
+  "losing_trades": 1,
+  "win_rate": 0.0,
+  "max_drawdown_percent": 1.1821890036882414,
+  "sharpe_ratio": -16.08765171610477,
+  "execution_time_seconds": 32.86004
+ },
+ "summary_field_equality": {
+  "total_pnl_percent": {
+   "fixed": -3.546567011064724,
+   "original": -3.546567011064724,
+   "equal": true
+  },
+  "total_trades": {
+   "fixed": 1,
+   "original": 1,
+   "equal": true
+  },
+  "win_rate": {
+   "fixed": 0.0,
+   "original": 0.0,
+   "equal": true
+  },
+  "max_drawdown_percent": {
+   "fixed": 1.1821890036882414,
+   "original": 1.1821890036882414,
+   "equal": true
+  },
+  "sharpe_ratio": {
+   "fixed": -16.08765171610477,
+   "original": -16.08765171610477,
+   "equal": true
+  },
+  "final_capital": {
+   "fixed": 296.4534329889353,
+   "original": 296.4534329889353,
+   "equal": true
+  }
+ },
+ "trades_count_equal": true,
+ "trades_field_equality": [
+  {
+   "trade_index": 0,
+   "entry_time": {
+    "fixed": "2025-05-12 11:06:00+00:00",
+    "original": "2025-05-12 11:06:00+00:00",
+    "equal": true
+   },
+   "entry_price": {
+    "fixed": 682.35,
+    "original": 682.35,
+    "equal": true
+   },
+   "exit_time": {
+    "fixed": "2025-05-31 23:58:00+00:00",
+    "original": "2025-05-31 23:58:00+00:00",
+    "equal": true
+   },
+   "exit_price": {
+    "fixed": 658.15,
+    "original": 658.15,
+    "equal": true
+   },
+   "pnl": {
+    "fixed": -3.546567011064709,
+    "original": -3.546567011064709,
+    "equal": true
+   },
+   "exit_reason": {
+    "fixed": "End of Data",
+    "original": "End of Data",
+    "equal": true
+   }
+  }
+ ],
+ "all_trades_fields_equal": true,
+ "incidental_non_compared_diffs": {
+  "trade_id_fixed": "f5eb8479-c80a-4f5f-b109-b6e9a4fae418",
+  "trade_id_original": "2fc10f81-3f8b-4452-b64f-3a5e75401527",
+  "note": "uuid ids and execution_time_seconds differ by design (random uuid / wall-clock); excluded from invariance fields per test spec"
+ },
+ "bitforbit_identical": true
+}

@@ -490,6 +490,7 @@ def zigzag_fib_e2e_trendy_quantum(
     # وفتح بوابة LL بعدد شموع قابل للتخصيص مع اشتراط اللون الأخضر (close > open).
     # الافتراضيات (None / 1 / False) تحفظ السلوك التاريخي بت-بت بلا أي كسر.
     structure_resolution: Any = None,
+    ll_structure_resolution: Any = None,
     ll_break_bars: int = 1,
     ll_break_require_green: bool = False,
 ) -> Dict[str, Any]:
@@ -551,6 +552,33 @@ def zigzag_fib_e2e_trendy_quantum(
     #    كل محور يُقرأ عند شمعة تأكيده confirmed_at_bar — لا استشراف).
     # ------------------------------------------------------------------
     pivots: List[Dict[str, Any]] = base.get("pivots") or []
+
+    # ✅ LL-MTF-ONLY1 — فصل فريم بوابة «تجاوز أدنى قمة (LL)» وحدها (ll_structure_resolution)
+    # مع إبقاء الفيبو وS1/S2/S3 وRSI-HOLD-ZZ1 (base.pivots) على structure_resolution كما هي بت-بت!
+    from app.services.indicators.overlays_zlf_e2e_trendy import _norm_structure_resolution
+    _base_res_norm = _norm_structure_resolution(structure_resolution)
+    _ll_res_norm = _norm_structure_resolution(ll_structure_resolution)
+    if _ll_res_norm is not None and _ll_res_norm != _base_res_norm:
+        _ll_base = zigzag_fib_e2e_trendy(
+            candles,
+            length=length,
+            reverse=reverse,
+            levels=levels,
+            extend_right=extend_right,
+            extend_leg_to_live=extend_leg_to_live,
+            mode=mode,
+            depth=depth,
+            deviation=deviation,
+            backstep=backstep,
+            launch_touch_ticks=launch_touch_ticks,
+            trend_periods=trend_periods,
+            trend_confirm=trend_confirm,
+            trend_gate=trend_gate,
+            structure_resolution=_ll_res_norm,
+        )
+        ll_pivots: List[Dict[str, Any]] = _ll_base.get("pivots") or []
+    else:
+        ll_pivots = pivots
 
     z_last_high: List[Optional[float]] = [None] * N
     z_prev_high: List[Optional[float]] = [None] * N
@@ -634,8 +662,18 @@ def zigzag_fib_e2e_trendy_quantum(
         ll_cur_zone_state = new_state
 
     pi = 0
+    ll_pi = 0
+    ll_last_high: Optional[float] = None
+    ll_last_low: Optional[float] = None
+    ll_last_high_bar: Optional[int] = None
+    ll_last_low_bar: Optional[int] = None
+    ll_prev_high: Optional[float] = None
+    ll_prev_low: Optional[float] = None
+    ll_high_state: Optional[float] = None
+    ll_low_state: Optional[float] = None
+
     for i in range(N):
-        # معالجة كل محور تأكد عند هذه الشمعة (مرتبة بconfirmed_at_bar)
+        # 1) معالجة كل محور تأكد عند هذه الشمعة من الهيكل الأساسي (15m: الفيبو/HH+HL/RSI-HOLD)
         while pi < len(pivots) and int(pivots[pi]["confirmed_at_bar"]) <= i:
             p = pivots[pi]
             pi += 1
@@ -697,19 +735,42 @@ def zigzag_fib_e2e_trendy_quantum(
                     "zone_struct": zone_struct,
                 })
 
-            # ✅ LL-BREAK-GATE1 + LL-PEAK-FIX1 — تحديث حالة بوابة «تجاوز أدنى قمة (LL)» عند المحور المؤكد:
-            # داخل المنطقة الممنوعة: أي قاع زقزاق مؤكد أدنى من أدنى قاع مسجّل (last_low < ll_low_px)
-            # يحدّث خط المقاومة مباشرةً إلى قمة الساق الكاسر (last_high) حتى لو كانت تلك القمة
-            # أعلى من القمة الصغيرة السابقة (high_state == +1).
+        # 2) ✅ LL-BREAK-GATE1 + LL-PEAK-FIX1 + LL-MTF-ONLY1 — معالجة محاور بوابة LL المستقلة:
+        # عند ll_structure_resolution=None، ll_pivots هي نفسها pivots بت-بت (صفر تغيير تاريخي).
+        # وعند ll_structure_resolution="1h"، تُحسب بوابة LL وحدها على زقزاق الساعة بينما يبقى الباقي على 15m!
+        while ll_pi < len(ll_pivots) and int(ll_pivots[ll_pi]["confirmed_at_bar"]) <= i:
+            lp = ll_pivots[ll_pi]
+            ll_pi += 1
+            lprice = clean_float(lp.get("price"))
+            lkind = str(lp.get("kind") or "")
+            lp_bar = int(lp.get("bar") if lp.get("bar") is not None else i)
+            if lprice is None:
+                continue
+            if lkind in ("top", "high"):
+                ll_prev_high = ll_last_high
+                ll_last_high = lprice
+                ll_last_high_bar = lp_bar
+                if ll_prev_high is not None:
+                    ll_high_state = 1.0 if (lprice > ll_prev_high) else -1.0
+            else:
+                ll_prev_low = ll_last_low
+                ll_last_low = lprice
+                ll_last_low_bar = lp_bar
+                if ll_prev_low is not None:
+                    ll_low_state = 1.0 if (lprice > ll_prev_low) else -1.0
+
+            ll_both_up = ll_high_state == 1.0 and ll_low_state == 1.0
+            ll_both_down = ll_high_state == -1.0 and ll_low_state == -1.0
+
             _ll_new_deeper_low = (
                 (not ll_zone_on)
-                and (kind not in ("top", "high"))
-                and (last_high is not None)
-                and (last_low is not None)
+                and (lkind not in ("top", "high"))
+                and (ll_last_high is not None)
+                and (ll_last_low is not None)
                 and (ll_low_px is not None)
-                and (float(last_low) < float(ll_low_px))
+                and (float(ll_last_low) < float(ll_low_px))
             )
-            if (both_down or _ll_new_deeper_low) and last_high is not None and last_low is not None:
+            if (ll_both_down or _ll_new_deeper_low) and ll_last_high is not None and ll_last_low is not None:
                 if ll_zone_on:
                     # تغيّر الاتجاه (LL+LH) → إغلاق البوابة وفتح منطقة ممنوعة جديدة بخط مقاومة جديد
                     if ll_active_line_idx is not None:
@@ -720,10 +781,10 @@ def zigzag_fib_e2e_trendy_quantum(
                     ll_break_streak = 0
                     ll_gate_exit_arr[i] = 1.0
                     ll_gate_armed_arr[i] = 1.0
-                    ll_level = float(last_high)
-                    ll_low_px = float(last_low)
-                    ll_peak_bar = last_high_bar if last_high_bar is not None else i
-                    ll_low_bar = last_low_bar if last_low_bar is not None else i
+                    ll_level = float(ll_last_high)
+                    ll_low_px = float(ll_last_low)
+                    ll_peak_bar = ll_last_high_bar if ll_last_high_bar is not None else i
+                    ll_low_bar = ll_last_low_bar if ll_last_low_bar is not None else i
                     ll_lines.append({
                         "id": len(ll_lines) + 1,
                         "price": clean_float(ll_level),
@@ -747,19 +808,19 @@ def zigzag_fib_e2e_trendy_quantum(
                     ll_active_line_idx = len(ll_lines) - 1
                 else:
                     # داخل منطقة ممنوعة: إذا تشكّل زقزاق كاسر جديد بقاع أدنى → نحدّث خط المقاومة لقمته
-                    if ll_level is None or ll_low_px is None or float(last_low) < float(ll_low_px):
+                    if ll_level is None or ll_low_px is None or float(ll_last_low) < float(ll_low_px):
                         if ll_active_line_idx is not None and ll_lines[ll_active_line_idx]["status"] == "active":
                             ll_lines[ll_active_line_idx]["status"] = "superseded"
                             ll_lines[ll_active_line_idx]["end_bar"] = int(i)
                             ll_lines[ll_active_line_idx]["end_time"] = _bar_time(i)
                             ll_lines[ll_active_line_idx]["extend_to_bar"] = int(i)
                             ll_lines[ll_active_line_idx]["extend_to_time"] = _bar_time(i)
-                        ll_level = float(last_high)
+                        ll_level = float(ll_last_high)
                         ll_break_streak = 0
                         ll_gate_armed_arr[i] = 1.0
-                        ll_low_px = float(last_low)
-                        ll_peak_bar = last_high_bar if last_high_bar is not None else i
-                        ll_low_bar = last_low_bar if last_low_bar is not None else i
+                        ll_low_px = float(ll_last_low)
+                        ll_peak_bar = ll_last_high_bar if ll_last_high_bar is not None else i
+                        ll_low_bar = ll_last_low_bar if ll_last_low_bar is not None else i
                         ll_lines.append({
                             "id": len(ll_lines) + 1,
                             "price": clean_float(ll_level),
@@ -781,7 +842,7 @@ def zigzag_fib_e2e_trendy_quantum(
                             "style": {"color": "#E53935", "dash": "dashed", "width": 2},
                         })
                         ll_active_line_idx = len(ll_lines) - 1
-            elif both_up and (not ll_zone_on) and ll_level is None:
+            elif ll_both_up and (not ll_zone_on) and ll_level is None:
                 # بداية التاريخ قبل أول موجة هابطة LL+LH — السماح بالدخول إن بدأ السوق صاعداً
                 _close_ll_zone(i, "allowed")
                 ll_zone_on = True

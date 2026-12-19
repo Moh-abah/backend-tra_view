@@ -39,7 +39,9 @@ from app.schemas.radar_dto import (
     EngineActionRequest,
     IntervalsUpdateRequest,
     QuoteAssetUpdateRequest,
+    RadarProfileUpdateRequest,
     ScannerModeUpdateRequest,
+    TrailingReclaimRequest,
 )
 
 router = APIRouter(tags=["R70 · محرك الماسح RADAR"])
@@ -59,6 +61,13 @@ def _iso(v) -> Optional[str]:
 
 
 async def _settings() -> RadarSettings:
+    # ✅ RADAR-RM1-2545 — هجرة الأعمدة الجديدة مرة واحدة عند أول قراءة
+    from app.services.r70_db import ensure_radar_schema_once
+
+    try:
+        await ensure_radar_schema_once()
+    except Exception:  # noqa: BLE001 — الهجرة idempotent: لا تمنع العمل
+        pass
     from app.engines.radar_supervisor import radar
 
     return await radar.get_settings()
@@ -73,6 +82,8 @@ async def _update_settings(**changes) -> RadarSettings:
         "gate2_min_seats", "scanner_source", "scanner_scope",
         "scanner_manual_strategy_id", "memory_cap_mb", "budget_self_cap_pct",
         "signals_retention_days",
+        # ✅ RADAR-RM1-2545 — مفتاح وضع الماسح
+        "radar_profile",
     }
     maker = r70_session_maker()
     async with maker() as session:
@@ -149,6 +160,8 @@ async def radar_config():
             "quote_asset": s.quote_asset,
             "cold_interval_minutes": s.cold_interval_minutes,
             "hot_scan_interval_minutes": s.hot_scan_interval_minutes,
+            # ✅ RADAR-RM1-2545 — وضع الماسح الحي (rm1_2545 افتراضياً)
+            "radar_profile": getattr(s, "radar_profile", None) or "legacy_hh_hl_ema",
             "gate1": {
                 "timeframe": s.gate1_timeframe,
                 "zigzag_length": s.gate1_zigzag_length,
@@ -188,7 +201,9 @@ async def radar_config_put(request: Request):
     simple = {"engine_enabled", "quote_asset", "cold_interval_minutes",
               "hot_scan_interval_minutes", "scanner_source", "scanner_scope",
               "scanner_manual_strategy_id", "memory_cap_mb",
-              "budget_self_cap_pct", "signals_retention_days"}
+              "budget_self_cap_pct", "signals_retention_days",
+              # ✅ RADAR-RM1-2545
+              "radar_profile"}
     for k in simple:
         if k in payload:
             changes[k] = payload[k]
@@ -205,6 +220,22 @@ async def radar_config_put(request: Request):
                 changes[f"gate2_{k}"] = g2[k]
     if not changes:
         raise AppError("MALFORMED_REQUEST", "لا مقبض معروف في الجسم")
+    # ✅ RADAR-RM1-2545 — تحقق وضع الماسح + معايرة دورة الحارة
+    if "radar_profile" in changes:
+        prof = str(changes["radar_profile"])
+        if prof not in ("rm1_2545", "legacy_hh_hl_ema"):
+            raise AppError("MALFORMED_REQUEST",
+                           "radar_profile يجب rm1_2545 أو legacy_hh_hl_ema")
+        cur = await _settings()
+        cur_prof = getattr(cur, "radar_profile", None) or "legacy_hh_hl_ema"
+        if prof != cur_prof:
+            # معايرة الفترة الحية مع الوضع (أمر الوثيقة §2.1):
+            # rm1_2545 ⇒ 1 دقيقة · legacy ⇒ 5 دقائق — إن كانت على القيمة
+            # القياسية للوضع الآخر (لا نمس قيمةً كوّنها المالك بنفسه).
+            if prof == "rm1_2545" and int(cur.hot_scan_interval_minutes) == 5:
+                changes["hot_scan_interval_minutes"] = 1
+            elif prof == "legacy_hh_hl_ema" and int(cur.hot_scan_interval_minutes) == 1:
+                changes["hot_scan_interval_minutes"] = 5
     await _update_settings(**changes)
     return await _config_with_applies()
 
@@ -399,7 +430,7 @@ async def radar_quote_put(payload: QuoteAssetUpdateRequest):
 def _cold_row(r: RadarCoinState) -> Dict:
     g1 = r.gate1_info or {}
     g2 = r.gate2_info or {}
-    return {
+    row = {
         "symbol": r.symbol, "bound": bool(r.bound),
         "gate1": {
             "passed": bool(r.gate1_passed),
@@ -423,6 +454,16 @@ def _cold_row(r: RadarCoinState) -> Dict:
         },
         "last_cold_check_at": _iso(r.last_cold_check_at),
     }
+    # ✅ RADAR-RM1-2545 — عقد الواجهة §5: تفاصيل البوابات الست الحية
+    # + حالة بوابة التريلينق — تُعرض كما هي (null في الوضع القديم).
+    gd = getattr(r, "gates_detail", None)
+    trs = getattr(r, "trailing_reclaim_state", None)
+    if gd is not None or trs is not None:
+        row["gates_detail"] = gd or None
+        row["trailing_reclaim_state"] = trs or None
+        if isinstance(gd, dict) and gd.get("profile"):
+            row["radar_profile"] = gd.get("profile")
+    return row
 
 
 @router.get("/cold")
@@ -565,6 +606,9 @@ def _live_signal_row(r: RadarSignal, now: datetime) -> Dict:
         "stale_rule": "شمعة الإشارة + الشمعة التالية فقط (تأخر شمعتين = "
                       "إبطال — R70FIX9)",
         "payload": r.payload or {},
+        # ✅ RADAR-RM1-2545 — لقطة الإشارة + عقد إدارة الصفقة (§5)
+        "signal_snapshot": getattr(r, "signal_snapshot", None),
+        "risk_profile": getattr(r, "risk_profile", None),
     }
 
 
@@ -654,6 +698,9 @@ async def radar_signals_history(
         "signal_candle_time": int(r.signal_candle_time),
         "type": r.type, "price": r.price, "state": r.state,
         "payload": r.payload or {},
+        # ✅ RADAR-RM1-2545 — لقطة الإشارة + عقد إدارة الصفقة (§5)
+        "signal_snapshot": getattr(r, "signal_snapshot", None),
+        "risk_profile": getattr(r, "risk_profile", None),
         "first_seen_at": _iso(r.first_seen_at),
         "last_evaluated_at": _iso(r.last_evaluated_at),
         "age_minutes": max(0, int((now - (r.first_seen_at or now)).total_seconds() // 60)),
@@ -696,6 +743,9 @@ async def radar_signal_marks(
         "signal_candle_time": int(r.signal_candle_time),
         "type": r.type, "price": r.price, "state": r.state,
         "payload": r.payload or {},
+        # ✅ RADAR-RM1-2545 — لقطة الإشارة + عقد إدارة الصفقة (§5)
+        "signal_snapshot": getattr(r, "signal_snapshot", None),
+        "risk_profile": getattr(r, "risk_profile", None),
         "first_seen_at": _iso(r.first_seen_at),
         "last_evaluated_at": _iso(r.last_evaluated_at),
         "age_minutes": max(0, int((now - (r.first_seen_at or now)).total_seconds() // 60)),
@@ -751,6 +801,80 @@ async def radar_shadow(
     start = (page - 1) * page_size
     return ok_data(items[start:start + page_size],
                    build_meta(total, total, page, page_size))
+
+
+# ===========================================================================
+# ✅ RADAR-RM1-2545 — بوابة التريلينق الشرطية (TRAIL-RECLAIM-PERSIST1 §2.8)
+# ===========================================================================
+@router.post("/coins/{symbol}/trailing-reclaim")
+async def radar_trailing_reclaim(symbol: str, payload: TrailingReclaimRequest):
+    """تفعيل/فك/مسح قفل التريلينق على عملة نشطة (يستدعيه المنفّذ/المالك).
+
+    action=lock   : بعد خروج وقف التريلينق 10% — يُفعّل البوابة فوراً:
+                    {active=True, locked=True, ref_price=exit_price,
+                     consec_green=0, ll_level_at_lock=<ll الحالي>,
+                     locked_at_ms=now} — يمنع BUY حتى شمعتين خضراوين
+                    متتاليتين فوق ref_price (وإلغاؤه عند خط LL جديد).
+    action=unlock : فك يدوي (قرار المالك) — يسمح بالدخول فوراً.
+    action=clear  : إلغاء البوابة كلياً (neutral).
+    """
+    from app.engines.radar_supervisor import radar
+    from app.services.radar_gates import rm1_trailing_reclaim_defaults
+
+    sym = symbol.upper()
+    action = str(payload.action or "").strip().lower()
+    if action not in ("lock", "unlock", "clear"):
+        raise AppError("MALFORMED_REQUEST",
+                       "action يجب lock أو unlock أو clear")
+    maker = r70_session_maker()
+    async with maker() as session:
+        row = await session.get(RadarCoinState, sym)
+        if row is None:
+            raise AppError("MALFORMED_REQUEST",
+                           f"العملة {sym} غير موجودة في عالم الماسح")
+        cur = dict(getattr(row, "trailing_reclaim_state", None)
+                   or rm1_trailing_reclaim_defaults())
+        gd = dict(getattr(row, "gates_detail", None) or {})
+        ll_now = ((gd.get("gate1_ll") or {}).get("ll_level"))
+        now = _utcnow()
+        if action == "lock":
+            ref = payload.ref_price
+            if ref is None or float(ref) <= 0:
+                raise AppError("MALFORMED_REQUEST",
+                               "ref_price (سعر الخروج التريلينقي) إلزامي مع lock")
+            new_state = {
+                "active": True, "locked": True,
+                "ref_price": float(ref), "consec_green": 0,
+                "ll_level_at_lock": ll_now,
+                "last_exit_at": _iso(payload.exit_at or now),
+                "locked_at_ms": int(time.time() * 1000),
+                "line_id": payload.line_id,
+                "superseded_by": None,
+            }
+            event = "trailing_lock"
+        elif action == "unlock":
+            new_state = {**cur, "locked": False, "consec_green": 0,
+                         "superseded_by": "manual_unlock",
+                         "unlock_bar_time": int(time.time() * 1000)}
+            event = "trailing_unlock"
+        else:
+            new_state = {**rm1_trailing_reclaim_defaults(),
+                         "superseded_by": "cleared"}
+            event = "trailing_clear"
+        row.trailing_reclaim_state = new_state
+        session.add(RadarShadowLog(
+            symbol=sym, gate="trailing_reclaim",
+            reason=f"RADAR-RM1-2545 {event} (API)",
+            payload={"action": action, "state": new_state},
+        ))
+        await session.commit()
+    # إن كان المحرك يعمل في وضع rm1: القفل يسري من الدورة التالية (§4.10)
+    return ok_data({
+        "symbol": sym, "action": action,
+        "trailing_reclaim_state": new_state,
+        "applies_at": "next_scan",
+        "engine_running": radar._thread is not None and radar._thread.is_alive(),
+    })
 
 
 # ===========================================================================

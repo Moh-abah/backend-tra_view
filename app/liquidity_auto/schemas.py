@@ -97,6 +97,11 @@ class ManualExecuteRequest(BaseModel):
         None, gt=0.0, le=200.0,
         description="تجاوز جني الربح % — بدونه من إعدادات المحرك",
     )
+    tp_roe_pct: Optional[float] = Field(
+        None, ge=0.0, le=1000.0,
+        description="✅ TP-ROE1: تجاوز هدف الربح على الهامش % لهذه الصفقة فقط "
+                    "(السعر = الهدف ÷ الرافعة) — 0/بدونه: من إعدادات المحرك",
+    )
     sl_pct: Optional[float] = Field(
         None, gt=0.0, le=100.0,
         description="تجاوز وقف الخسارة % — بدونه من إعدادات المحرك",
@@ -119,6 +124,13 @@ class ManualExecuteRequest(BaseModel):
         return v
 
 
+class Rm1PartialTpLevel(BaseModel):
+    """✅ RM1-FUTURES-V1: مستوى جني أرباح جزئي واحد (مطابق لـ Spot EXEC)."""
+
+    profit_pct: float = Field(..., gt=0.0, le=500.0, description="نسبة الربح السعري %")
+    close_pct: float = Field(..., gt=0.0, le=100.0, description="نسبة الكمية الأولية المبيعة %")
+
+
 # ---------------------------------------------------------------------------
 # الإعدادات (الباب الرابع §2 + الباب الخامس: config)
 # ---------------------------------------------------------------------------
@@ -133,6 +145,12 @@ class ConfigUpdateRequest(BaseModel):
     long_auto_execute: Optional[bool] = None
     long_tp_pct: Optional[float] = Field(None, gt=0.0, le=200.0)
     long_sl_pct: Optional[float] = Field(None, gt=0.0, le=100.0)
+    long_tp_roe_pct: Optional[float] = Field(
+        None, ge=0.0, le=1000.0,
+        description="✅ TP-ROE1: جني لونق عند ربح هامشي ROE% "
+                    "(حركة السعر = القيمة ÷ رافعة الرمز) — 0 = تعطيل "
+                    "(سعري من long_tp_pct كما كان)",
+    )
     long_timeframe: Optional[str] = None
     long_signal_type: Optional[str] = None
     long_min_vol_ratio: Optional[float] = Field(None, ge=0.0, le=10000.0)
@@ -149,6 +167,10 @@ class ConfigUpdateRequest(BaseModel):
     short_auto_execute: Optional[bool] = None
     short_tp_pct: Optional[float] = Field(None, gt=0.0, le=200.0)
     short_sl_pct: Optional[float] = Field(None, gt=0.0, le=100.0)
+    short_tp_roe_pct: Optional[float] = Field(
+        None, ge=0.0, le=1000.0,
+        description="✅ TP-ROE1: جني شورت عند ربح هامشي ROE% — 0 = تعطيل",
+    )
     short_min_vol_ratio: Optional[float] = Field(None, ge=0.0, le=10000.0)
     short_min_launch_ext_pct: Optional[float] = Field(None, ge=0.0, le=1000.0)
     short_require_no_struct: Optional[bool] = None
@@ -163,9 +185,28 @@ class ConfigUpdateRequest(BaseModel):
     retest_golden_only: Optional[bool] = None
     retest_tp_pct: Optional[float] = Field(None, gt=0.0, le=200.0)
     retest_sl_pct: Optional[float] = Field(None, gt=0.0, le=100.0)
+    retest_tp_roe_pct: Optional[float] = Field(
+        None, ge=0.0, le=1000.0,
+        description="✅ TP-ROE1: جني فيبو عند ربح هامشي ROE% — 0 = تعطيل",
+    )
 
     # ✅ QUIET-POLL-V5.1 — فاصل نداءات المطابقة على بايننس (ثانية)
     reconcile_interval_sec: Optional[int] = Field(None, ge=5, le=300)
+
+    # ✅ RM1-FUTURES-V1 — مصدر التنفيذ الرابع (RADAR-RM1-2545 + جني جزئي + تريلينق)
+    rm1_2545_enabled: Optional[bool] = None
+    rm1_partial_tp_levels: Optional[List[Rm1PartialTpLevel]] = None
+    rm1_trailing_stop_pct: Optional[float] = Field(None, ge=0.5, le=50.0)
+
+    @field_validator("rm1_partial_tp_levels")
+    @classmethod
+    def _rm1_levels_ok(cls, v: Optional[List[Rm1PartialTpLevel]]) -> Optional[List[Rm1PartialTpLevel]]:
+        if v is None:
+            return v
+        total_close = sum(float(x.close_pct) for x in v)
+        if total_close > 100.0 + 1e-6:
+            raise ValueError(f"مجموع نسب الإغلاق الجزئي ({total_close:.2f}%) يتجاوز 100%")
+        return sorted(v, key=lambda x: float(x.profit_pct))
 
     # قوالب الغربال الجاهزة (نفس قوالب الواجهة الحالية — الباب 2.1)
     preset: Optional[str] = Field(

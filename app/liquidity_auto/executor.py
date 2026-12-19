@@ -111,6 +111,7 @@ async def record_skipped(
         status=status,
         tp_pct=candidate.tp_pct,
         sl_pct=candidate.sl_pct,
+        tp_roe_pct=getattr(candidate, "tp_roe_pct", None),
         reason_ar=reason_ar[:400] if reason_ar else None,
         raw_exchange_error=str(raw_error)[:800] if raw_error else None,
         signal_time_ms=candidate.signal_time_ms,
@@ -142,7 +143,7 @@ async def execute_signal(
     # --- خطوة 1: مفعّلية الحساب والمصدر (يفحصها المستدعي قبل النداء) ---
     # (المستدعي: worker._execute_candidate تحقق account.enabled + auto_execute)
 
-    # --- خطوة 2: الرمز في Binance Futures (exchangeInfo) ---
+    # --- خطوة 2: الرمز في Binance Futures (exchangeInfo + مطابقة 1000*/1000000*/X/*BUSDT→*USDT) ---
     try:
         await client.load_exchange_info()
     except Exception as exc:  # noqa: BLE001
@@ -150,19 +151,48 @@ async def execute_signal(
                                      f"تعذّر جلب exchangeInfo: {exc}"[:400], str(exc))
         return ExecutionResult(status="error", trade_id=trade.id, reason_ar=trade.reason_ar)
 
-    forced_reject = force_execution_exclusions(symbol)
-    if forced_reject:
-        trade = await record_skipped(session, candidate, account_id, "skipped_not_futures",
-                                     forced_reject)
-        return ExecutionResult(status="skipped_not_futures", trade_id=trade.id,
-                               reason_ar=forced_reject)
-    if not client.is_futures_symbol(symbol):
+    _orig_symbol = symbol
+    _price_mult = 1.0
+    if hasattr(client, "resolve_futures_symbol"):
+        _resolved_sym, _price_mult = client.resolve_futures_symbol(symbol)
+    else:
+        _resolved_sym = symbol if client.is_futures_symbol(symbol) else None
+
+    if not _resolved_sym:
+        forced_reject = force_execution_exclusions(symbol)
+        _rej_msg = forced_reject or "الرمز غير مدرج في بايننس فيوتشر"
         trade = await record_skipped(
-            session, candidate, account_id, "skipped_not_futures",
-            "الرمز غير مدرج في بايننس فيوتشر",
+            session, candidate, account_id, "skipped_not_futures", _rej_msg,
         )
-        return ExecutionResult(status="skipped_not_futures", trade_id=trade.id,
-                               reason_ar="الرمز غير مدرج في بايننس فيوتشر")
+        return ExecutionResult(status="skipped_not_futures", trade_id=trade.id, reason_ar=_rej_msg)
+
+    symbol = _resolved_sym
+    effective_signal_price = float(candidate.signal_price) * float(_price_mult)
+    if symbol != _orig_symbol:
+        # ✅ FUTURES-SYMBOL-MAP1 — حارس تطابق الأصل (يمنع تضارب سهم مثل STXBUSDT مع عملة STXUSDT مختلفة السعر!)
+        try:
+            _probe_px = await client.get_ticker_price(symbol)
+        except Exception:
+            try:
+                _probe_px = await client.get_mark_price(symbol)
+            except Exception:
+                _probe_px = None
+        if _probe_px is None or effective_signal_price <= 0:
+            _rej_msg = f"تعذّر التحقق من تطابق سعر العقد {symbol} مقابل {_orig_symbol}"
+            trade = await record_skipped(session, candidate, account_id, "skipped_not_futures", _rej_msg)
+            return ExecutionResult(status="skipped_not_futures", trade_id=trade.id, reason_ar=_rej_msg)
+        _ratio_diff = abs(_probe_px - effective_signal_price) / effective_signal_price
+        if _ratio_diff > 0.25:
+            _rej_msg = (
+                f"تضارب رمز — {_orig_symbol} ({effective_signal_price:.6g}) ≠ "
+                f"{symbol} ({_probe_px:.6g}) في فيوتشر بايننس (أصل مختلف)"
+            )
+            trade = await record_skipped(session, candidate, account_id, "skipped_not_futures", _rej_msg)
+            return ExecutionResult(status="skipped_not_futures", trade_id=trade.id, reason_ar=_rej_msg)
+        logger.info(
+            "FUTURES-SYMBOL-MAP1: مطابقة تلقائية %s → %s (×%g · signal=%.6g · futures=%.6g)",
+            _orig_symbol, symbol, _price_mult, effective_signal_price, _probe_px,
+        )
 
     # --- خطوة 3: منع التكرار + الحد الأقصى للمراكز + الرصيد ---
     existing = await storage.find_trade_by_dedup(session, candidate.dedup_key)
@@ -273,7 +303,7 @@ async def execute_signal(
                                          f"تعذّر جلب السعر الحي: {exc}"[:400], str(exc))
             return ExecutionResult(status="error", trade_id=trade.id, reason_ar=trade.reason_ar)
 
-    slippage_pct = abs(live_price - candidate.signal_price) / candidate.signal_price * 100.0
+    slippage_pct = abs(live_price - effective_signal_price) / effective_signal_price * 100.0
     max_slip = float(account.max_slippage_pct or 2.0)
     if slippage_pct > max_slip:
         reason = (
@@ -298,12 +328,13 @@ async def execute_signal(
         timeframe=candidate.timeframe,
         signal_label=candidate.signal_label,
         is_golden_explosion=candidate.is_golden_explosion,
-        signal_price=candidate.signal_price,
+        signal_price=effective_signal_price,
         live_price_at_check=live_price,
         slippage_pct=round(slippage_pct, 4),
         margin_type="CROSSED",
         tp_pct=candidate.tp_pct,
         sl_pct=candidate.sl_pct,
+        tp_roe_pct=getattr(candidate, "tp_roe_pct", None),
         status="open",
         signal_time_ms=candidate.signal_time_ms,
     )
@@ -311,7 +342,7 @@ async def execute_signal(
     await session.commit()  # حجز dedup_key فوراً (سباق مستحيل)
 
     try:
-        await _execute_steps_5_to_8(session, trade, candidate, client, account, live_price)
+        await _execute_steps_5_to_8(session, trade, candidate, client, account, live_price, cfg=cfg)
     except Exception as exc:  # noqa: BLE001
         trade.status = "error"
         trade.reason_ar = f"فشل تنفيذ غير متوقع: {exc}"[:400]
@@ -334,6 +365,7 @@ async def _execute_steps_5_to_8(
     client: BinanceFuturesClient,
     account: storage.LiqAutoAccount,
     live_price: float,
+    cfg: Optional[storage.LiqAutoConfig] = None,
 ) -> None:
     symbol = trade.symbol
     side = trade.side
@@ -440,13 +472,76 @@ async def _execute_steps_5_to_8(
     trade.entry_time_ms = storage.now_ms()
     await session.commit()
 
-    # --- خطوة 8: أمري TP/SL على حركة السعر نفسها (بغض النظر عن الرافعة) ---
+    # ✅ RM1-FUTURES-V1: صفقات مصدر rm1_2545 تُدار بنفس منظومة Spot (EXEC):
+    # جني جزئي (25% @ +5%/+10%/+15% عبر MARKET SELL reduceOnly=true) +
+    # تريلينق ستوب (-10% من القمة peak_price) — بدون TAKE_PROFIT_MARKET واحد
+    # closePosition=true يلغي الجني المقسّم!
+    if str(candidate.source) == "rm1_2545":
+        from datetime import datetime, timezone
+
+        _levels = list(getattr(cfg, "rm1_partial_tp_levels", None) or storage.RM1_DEFAULT_PARTIAL_TP_LEVELS)
+        _trail_pct = float(getattr(cfg, "rm1_trailing_stop_pct", None) or storage.RM1_DEFAULT_TRAILING_STOP_PCT)
+        _first_tp_pct = float(_levels[0]["profit_pct"]) if _levels else 5.0
+        _init_trail_px = float(dec_round_price(fill_price * (1.0 - _trail_pct / 100.0), tick_size))
+        _tp1_px = float(dec_round_price(fill_price * (1.0 + _first_tp_pct / 100.0), tick_size))
+        trade.tp_pct = _first_tp_pct
+        trade.sl_pct = _trail_pct
+        trade.tp_price = _tp1_px
+        trade.sl_price = _init_trail_px
+        trade.risk_state = {
+            "spot_symbol": str(candidate.symbol).upper().strip(),
+            "initial_qty": float(executed_qty),
+            "remaining_qty": float(executed_qty),
+            "peak_price": float(fill_price),
+            "tp_hits": [],
+            "trailing_stop_pct": _trail_pct,
+            "trailing_stop_price": _init_trail_px,
+            "pnl_pct": 0.0,
+            "last_price": float(fill_price),
+            "last_check_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        trade.reason_ar = (
+            f"فتح LONG RM1-2545 — إدارة الجني الجزئي ({len(_levels)} مستويات) "
+            f"+ تريلينق -{_trail_pct:g}% من القمة"
+        )
+        await session.commit()
+        return
+
+    # --- خطوة 8: أمري TP/SL -----------------------------------------------
+    # ✅ TP-ROE1 (طلب المالك 2026-12-11): عند تفعيل tp_roe_pct للصفقة يُحسب
+    # سعر جني الربح من الربح على الهامش لا من حركة السعر:
+    #     ROE% = حركة السعر% × الرافعة  ⇒  حركة السعر% = tp_roe_pct / الرافعة
+    # مضمون لكل رمز مهما كانت رافعته — في وضع MAX كل رمز يأخذ أقصى رافعته
+    # الخاصة (10x..125x) وهذا يوحّد الهدف على الهامش (+50% مثلاً) بدل
+    # تشتته (+49%..+500%). SL يبقى سعرياً كما هو تماماً (لم يُطلب تعديله).
+    # تراجع وقائي: رافعة معدومة أو ناتج غير موجب ⇐ السلوك الأصلي حرفياً.
     close_side = "SELL" if side == "LONG" else "BUY"
-    if side == "LONG":
+    _roe_target = getattr(trade, "tp_roe_pct", None)
+    _tp_from_roe = None
+    if _roe_target is not None and _roe_target > 0:
+        _lev_for_roe = int(leverage) if leverage else 0
+        if _lev_for_roe > 0:
+            _move = float(_roe_target) / float(_lev_for_roe) / 100.0
+            _tp_from_roe = fill_price * (
+                (1.0 + _move) if side == "LONG" else (1.0 - _move)
+            )
+            if _tp_from_roe <= 0:
+                _tp_from_roe = None
+    if _tp_from_roe is not None:
+        tp_price = dec_round_price(_tp_from_roe, tick_size)
+        logger.info(
+            "liquidity_auto TP-ROE1: %s %s — جني عند %.6g%% على الهامش "
+            "(رافعة %dx) ⇒ حركة سعر %.6g%% ⇒ TP=%s",
+            side, symbol, float(_roe_target), int(leverage),
+            (float(_roe_target) / float(int(leverage))), tp_price,
+        )
+    elif side == "LONG":
         tp_price = dec_round_price(fill_price * (1 + trade.tp_pct / 100.0), tick_size)
-        sl_price = dec_round_price(fill_price * (1 - trade.sl_pct / 100.0), tick_size)
     else:
         tp_price = dec_round_price(fill_price * (1 - trade.tp_pct / 100.0), tick_size)
+    if side == "LONG":
+        sl_price = dec_round_price(fill_price * (1 - trade.sl_pct / 100.0), tick_size)
+    else:
         sl_price = dec_round_price(fill_price * (1 + trade.sl_pct / 100.0), tick_size)
 
     trade.tp_price = float(tp_price)
@@ -584,6 +679,109 @@ async def close_trade_manual(
         await session.commit()
         return ExecutionResult(status="error", trade_id=trade.id,
                                reason_ar=f"فشل الإغلاق اليدوي: {exc}"[:400])
+
+
+# ===========================================================================
+# ✅ RM1-FUTURES-EXIT-SYNC1 — إغلاق فوري لصفقة rm1_2545 (سلبية الماكدين / مزامنة السبوت)
+# ===========================================================================
+async def close_rm1_trade_by_exit_sync(
+    session,
+    trade: storage.LiqAutoTrade,
+    client: BinanceFuturesClient,
+    *,
+    exit_kind: str,
+    reason_ar: str,
+    exit_meta: Optional[Dict[str, Any]] = None,
+) -> ExecutionResult:
+    """إغلاق الكمية المتبقية كاملةً لصفقة rm1_2545 في الفيوتشر عبر MARKET reduceOnly=true
+    وتسوية الربح/الخسارة المحققة بدقة (سلبية الماكدين 4h+1h أو مزامنة إغلاق السبوت الآلي)."""
+    if trade.status != "open":
+        return ExecutionResult(status=trade.status, trade_id=trade.id,
+                               reason_ar="الصفقة ليست مفتوحة")
+    from datetime import datetime, timezone
+    from app.liquidity_auto.reconciler import _settle_closed_trade
+
+    symbol = trade.symbol
+    close_side = "SELL" if trade.side == "LONG" else "BUY"
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 1) إلغاء أي أوامر TP/SL معلّقة إن وُجدت
+    for oid_field in ("tp_order_id", "sl_order_id"):
+        oid = getattr(trade, oid_field, None)
+        if oid:
+            try:
+                await client.cancel_close_order(symbol, int(oid))
+            except Exception:  # noqa: BLE001
+                pass
+            setattr(trade, oid_field, None)
+
+    try:
+        await client.load_exchange_info()
+        info = client.symbol_info(symbol) or {}
+        step_size = info.get("step_size", "0.001")
+        hedge = await client.is_hedge_mode()
+        hedge_pside = trade.side if hedge else None
+
+        # 2) قراءة الكمية الحية الفعلية من بايننس فيوتشر (لتجنّب أي فرق بعد الجني الجزئي)
+        rs = dict(trade.risk_state or {})
+        live_qty: Optional[float] = None
+        mark_px: Optional[float] = None
+        try:
+            open_pos = await client.position_risk()
+            for p in open_pos or []:
+                if str(p.get("symbol") or "").upper() != symbol:
+                    continue
+                amt = float(p.get("positionAmt") or 0.0)
+                if abs(amt) <= 0:
+                    continue
+                if trade.side == "LONG" and amt > 0:
+                    live_qty = abs(amt)
+                    mark_px = float(p.get("markPrice") or 0.0) or None
+                    break
+                if trade.side == "SHORT" and amt < 0:
+                    live_qty = abs(amt)
+                    mark_px = float(p.get("markPrice") or 0.0) or None
+                    break
+            if live_qty is None:
+                live_qty = 0.0
+        except Exception:  # noqa: BLE001
+            live_qty = None
+
+        rem_qty = (
+            float(live_qty) if live_qty is not None
+            else float(rs.get("remaining_qty") if rs.get("remaining_qty") is not None else (trade.quantity or 0.0))
+        )
+        qty_str = dec_floor_qty(rem_qty, step_size)
+        avg_px = mark_px
+        if float(qty_str) > 0:
+            res = await client.market_close(symbol, close_side, qty_str, hedge_pside)
+            avg_px = float(res.get("avgPrice") or 0.0) or avg_px
+
+        rs["remaining_qty"] = 0.0
+        rs["exit_sync_kind"] = exit_kind
+        rs["exit_sync_at"] = now_iso
+        if exit_meta:
+            rs["exit_sync_meta"] = dict(exit_meta)
+        trade.risk_state = dict(rs)
+        if avg_px:
+            trade.exit_price = avg_px
+        trade.exit_time_ms = storage.now_ms()
+        await _settle_closed_trade(session, client, trade)
+        net_ok = (trade.realized_pnl_usd or 0.0) >= 0.0
+        trade.status = "hit_tp" if net_ok else "hit_sl"
+        trade.reason_ar = f"{reason_ar} " + ("✅" if net_ok else "🛑")
+        await session.commit()
+        logger.info(
+            "liquidity_auto RM1-EXIT-SYNC: إغلاق %s (%s) @ %s · PnL=%s$ · %s",
+            symbol, exit_kind, avg_px, trade.realized_pnl_usd, trade.reason_ar,
+        )
+        return ExecutionResult(status=trade.status, trade_id=trade.id, reason_ar=trade.reason_ar)
+    except Exception as exc:  # noqa: BLE001
+        trade.raw_exchange_error = str(exc)[:800]
+        await session.commit()
+        logger.warning("liquidity_auto RM1-EXIT-SYNC فشل إغلاق %s (%s): %s", symbol, exit_kind, exc)
+        return ExecutionResult(status="error", trade_id=trade.id,
+                               reason_ar=f"فشل الإغلاق المتزامن ({exit_kind}): {exc}"[:400])
 
 
 async def close_all_positions(

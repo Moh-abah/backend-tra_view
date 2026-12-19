@@ -666,6 +666,74 @@ class BacktestConfig(BaseModel):
     #   الغياب ⇒ None ⇒ peak_pct بت-بت مع كل الحمولات القائمة
     #   (لا مفتاح يُبث إطلاقاً — لا فرق على أي مستخدم حالي).
     trailing_stop_mode: Optional[str] = None
+    # ✅ TP-STEP-SL1 — رفع الستوب لوز تدريجياً عند ضرب الأهداف المقسمة (اختياري · افتراضياً False = بت-بت):
+    #   TP1 → سعر الدخول (0% حرفياً) · TP2 → مستوى TP1 · TP3 → مستوى TP2 · TPk → TP(k-1)
+    #   يُفعَّل الستوب الجديد بدءاً من الشمعة التالية بعد ضرب الهدف، ويعامل كخروج عادي (لا يقفل التريلينق).
+    tp_step_sl_enabled: bool = Field(
+        False,
+        description="TP-STEP-SL1: رفع الستوب تدريجياً عند ضرب الأهداف المقسمة (TP1→0% · TPk→TP(k-1)) بدءاً من الشمعة التالية.",
+    )
+    # ✅ TP-STEP-SL1 — تأجيل تفعيل التريلينق ستوب حتى ضرب الهدف رقم N (مثلاً 3 بعد TP3 · افتراضياً None = بت-بت):
+    trailing_activate_after_tp: Optional[int] = Field(
+        None,
+        ge=1,
+        le=50,
+        description="TP-STEP-SL1: تفعيل التريلينق ستوب بعد ضرب الهدف رقم N فقط (مثلاً 3 = بعد TP3).",
+    )
+    # ✅ PUMP-GUARD1 — منع الدخول عند شمعة بمب صاعدة ≥ N% (مثلاً 15%) + قفل العملة لمدة يوم كامل (24س)
+    #   الافتراضي None = معطّل للاختبارات القديمة (صفر كسر)، ويمكن تمرير 15.0 أو 10.0 أو أي رقم مرن.
+    max_entry_candle_jump_pct: Optional[float] = Field(
+        None,
+        gt=0.0,
+        le=500.0,
+        description="PUMP-GUARD1: رفض الشراء إذا صعدت شمعة الدقيقة الواحدة بنسبة >= هذا الحد (مثلاً 15.0%).",
+    )
+    pump_guard_cooldown_hours: float = Field(
+        24.0,
+        ge=0.0,
+        le=720.0,
+        description="PUMP-GUARD1: مدة حظر الشراء بالساعات بعد شمعة البمب (افتراضياً 24 ساعة = يوم كامل).",
+    )
+    # ✅ MACD-MATRIX-RULES1 — تصدير ورسم مصفوفة الماكدات (26 إعداداً × 13 فريماً) + محرك شروط مرن من الكونفيق
+    #   الافتراضي معطّل (False / []) = صفر بايت إضافي وصفر تأثير على أي باك-تست قائم.
+    macd_matrix_export_enabled: bool = Field(
+        False,
+        description="MACD-MATRIX-RULES1: عند التفعيل (مع قائمة مفاتيح فارغة أو ['all']) يصدّر كل الـ 26 ماكد الحية للرسم في شارت الباك-تست.",
+    )
+    macd_matrix_export_keys: List[str] = Field(
+        default_factory=list,
+        description="MACD-MATRIX-RULES1: قائمة مفاتيح ماكد محددة للتصدير (مثل ['1h_12_26_4', '4h_12_26_4', '1d_12_26_4'] أو ['all']).",
+    )
+    macd_matrix_auto_export_used: bool = Field(
+        True,
+        description="MACD-MATRIX-RULES1: تصدير أي ماكد مذكور في شروط الدخول/الخروج تلقائياً لشارت الباك-تست.",
+    )
+    macd_matrix_entry_rules: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="MACD-MATRIX-RULES1: شروط دخول مرنة على الـ 26 ماكد (is_positive/is_negative/above_zero/below_zero/>/>=/</<=/cross_above/cross_below + confirm_bars).",
+    )
+    macd_matrix_entry_mode: str = Field(
+        "all",
+        description="MACD-MATRIX-RULES1: طريقة دمج شروط الدخول ('all'=AND · 'any'=OR · 'min_pass'=على الأقل N).",
+    )
+    macd_matrix_entry_min_pass: Optional[int] = Field(
+        None,
+        ge=1,
+        description="MACD-MATRIX-RULES1: الحد الأدنى للشروط المتحققة عند macd_matrix_entry_mode='min_pass'.",
+    )
+    macd_matrix_exit_rules: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="MACD-MATRIX-RULES1: شروط خروج مرنة على الـ 26 ماكد (تغلق المركز فوراً OR مع الخروج الحالي).",
+    )
+    macd_matrix_exit_mode: str = Field(
+        "all",
+        description="MACD-MATRIX-RULES1: طريقة دمج شروط الخروج ('all'=AND · 'any'=OR · 'min_pass'=على الأقل N).",
+    )
+    macd_matrix_exit_min_pass: Optional[int] = Field(
+        None,
+        ge=1,
+        description="MACD-MATRIX-RULES1: الحد الأدنى للشروط المتحققة عند macd_matrix_exit_mode='min_pass'.",
+    )
     # ✅ TRAIL-RECLAIM1 — بوابة استرداد شمعة التريلينق (اختياري · افتراضياً False = بت-بت):
     # عند التفعيل: إذا ضرب أي مركز «تريلينق ستوب» تُقفل بوابة الدخول ويُثبّت مستوى
     # قمة شمعة التريلينق (للشراء) أو قاعها (للبيع)، ولا يُسمح بأي دخول جديد (s1/s2/s3)
@@ -1311,6 +1379,8 @@ class BacktestResult(BaseModel):
     # البوابة + مصدر الإحماء لكل رمز) — يصل إلى chart_data.lmr_gates.
     # None عند استراتيجيات بلا lmr_gates (بت-بت مع السابق).
     lmr_drawings: Optional[Dict[str, Any]] = None
+    # ✅ MACD-MATRIX-RULES1 — ميتاداتا مصفوفة الماكدات الـ 26 وقواعدها لكل رمز — يصل إلى chart_data.macd_matrix.
+    macd_matrix_drawings: Optional[Dict[str, Any]] = None
 
     @field_validator('equity_curve', 'drawdown_curve', mode='before')
     @classmethod

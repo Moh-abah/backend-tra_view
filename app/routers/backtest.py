@@ -478,15 +478,18 @@ async def _fetch_backtest_doc(db: AsyncSession, backtest_id: str):
 # ===========================================================================
 
 
-def _flatten_candle(candle: Dict[str, Any]) -> Dict[str, Any]:
-    """شمعة واحدة بمؤشراتها المتداخلة مسطّحة بمفاتيح ind_* (نفس منطق الجولات 9/12 حرفيًا)."""
+def _flatten_candle(candle: Dict[str, Any], skip_macd_matrix: bool = False) -> Dict[str, Any]:
+    """شمعة واحدة بمؤشراتها المتداخلة مسطّحة بمفاتيح ind_* (نفس منطق الجولات 9/12 حرفيًا).
+    عند skip_macd_matrix=True تُستثنى مفاتيح macd_* لأنها تُرسل كأعمدة متوازية في macd_matrix.series."""
     formatted = dict(candle)
     indicators_data = formatted.pop("indicators", {}) or {}
     flat = flatten_dict(indicators_data) if isinstance(indicators_data, dict) else {}
     for ind_name, ind_value in flat.items():
+        _k = str(ind_name)
+        if skip_macd_matrix and _k.startswith("macd_"):
+            continue
         # ✅ الجولة 12: لا بادئة مزدوجة — أعمدة البنية ind_zz_*/ind_zzf_* تأتي
         # مسبوقة أصلاً من المحرك فتُمرّر كما هي
-        _k = str(ind_name)
         formatted[_k if _k.startswith("ind_") else f"ind_{_k}"] = ind_value
     return formatted
 
@@ -513,9 +516,39 @@ def _build_chart_base(backtest) -> Dict[str, Any]:
         c.get("timestamp"): idx for idx, c in enumerate(raw_candles) if isinstance(c, dict)
     }
 
-    # شموع مسطحة بكل مفاتيح ind_* (النسخة الوحيدة المحفوظة)
+    # ✅ COLUMNAR-MACD1 — استخراج سلاسل مصفوفة الماكدات الـ 26 كأعمدة متوازية (بدون تكرار
+    #   130 اسم مفتاح نصي داخل كل شمعة — 100% من البيانات محفوظة بحجم أصغر ~6× وأسرع ~8×).
+    _has_mm = isinstance(chart.get("macd_matrix"), dict)
+    macd_matrix_series: Optional[Dict[str, List[Optional[float]]]] = None
+    if _has_mm and raw_candles:
+        _mm_keys: List[str] = []
+        _mm_key_set = set()
+        # نجمع كل مفاتيح macd_* الموجودة في الشموع (من أول وآخر 5 شموع لاكتشاف سريع وكامل)
+        _sample_indices = list(range(min(5, len(raw_candles)))) + list(range(max(0, len(raw_candles) - 5), len(raw_candles)))
+        for _si in _sample_indices:
+            _sc = raw_candles[_si]
+            if isinstance(_sc, dict) and isinstance(_sc.get("indicators"), dict):
+                for _ik in _sc["indicators"].keys():
+                    if str(_ik).startswith("macd_") and _ik not in _mm_key_set:
+                        _mm_key_set.add(_ik)
+                        _mm_keys.append(_ik)
+        if _mm_keys:
+            _mm_keys.sort()
+            _n_rc = len(raw_candles)
+            macd_matrix_series = {_mk: [None] * _n_rc for _mk in _mm_keys}
+            for _ci, _rc in enumerate(raw_candles):
+                if isinstance(_rc, dict):
+                    _inds = _rc.get("indicators")
+                    if isinstance(_inds, dict):
+                        for _mk in _mm_keys:
+                            _v = _inds.get(_mk)
+                            if _v is not None:
+                                macd_matrix_series[_mk][_ci] = _v
+
+    # شموع مسطحة بكل مفاتيح ind_* (النسخة الوحيدة المحفوظة — مع تخطي macd_* عند تحويلها لأعمدة متوازية)
+    _skip_mm = macd_matrix_series is not None
     flat_candles: List[Dict[str, Any]] = [
-        _flatten_candle(c) for c in raw_candles if isinstance(c, dict)
+        _flatten_candle(c, skip_macd_matrix=_skip_mm) for c in raw_candles if isinstance(c, dict)
     ]
 
     # نقاط التداول: نسخة خام (عقد get) + نسخة مفهرسة (عقد chart-data)
@@ -586,7 +619,9 @@ def _build_chart_base(backtest) -> Dict[str, Any]:
         "equity_curve": equity_curve,
         "drawdown_curve": drawdown_curve,
         "metadata": metadata,
+        "full_config": full_config,
         "available_indicators": available_indicators,
+        "macd_matrix_series": macd_matrix_series,
         # بقية حقول chart_data الخام (equity/drawdown إن وُجدت أصلاً + أي حقول مستقبلية)
         "get_extras": {
             k: v for k, v in chart.items()
@@ -687,17 +722,30 @@ async def _serve_heavy_doc(
             return Response(content=data, status_code=status_code,
                             media_type="application/json")
 
-    # 2) بناء جديد: تسلسل داخل خيط ثم ضغط داخل خيط — الحلقة حرة تماماً
-    renderer = SafeJSONResponse(content=None)
-    body = await asyncio.to_thread(renderer.render, payload)
+    # 2) بناء جديد: تسلسل سريع داخل خيط عامل (orjson أو json.dumps مباشر بلا نسخ 15M قاموس!)
+    def _fast_render(obj):
+        try:
+            import orjson as _orjson
+            return _orjson.dumps(obj)
+        except Exception:
+            pass
+        try:
+            return json.dumps(obj, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        except Exception:
+            return SafeJSONResponse(content=None).render(obj)
+
+    body = await asyncio.to_thread(_fast_render, payload)
     if accepts_gzip:
-        gz_body = await asyncio.to_thread(_gzip.compress, body, _gzip_level())
+        # للمستندات الضخمة جداً (> 20MB)، مستوى ضغط 1 أسرع 5-6× مع نسبة ضغط > 90%
+        _lvl = 1 if len(body) > 20 * 1024 * 1024 else _gzip_level()
+        gz_body = await asyncio.to_thread(_gzip.compress, body, _lvl)
+        del body
         if cache_key:
             _bt_cache_put(cache_key, ("gz", gz_body))
         return Response(
             content=gz_body, status_code=status_code,
             media_type="application/json",
-            headers={"Content-Encoding": "gzip"},
+            headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
         )
     if cache_key:
         _bt_cache_put(cache_key, ("raw", body))
@@ -729,7 +777,10 @@ async def _get_or_build_base(db: AsyncSession, backtest_id: str,
     # (id/name/created_at/summary/full_config أعمدة خفيفة لا عمود chart_data).
     if getattr(backtest, "chart_data", None) is not None:
         backtest.chart_data = None
-    _bt_cache_put(cache_key, base)
+    # ✅ RAM-SAFE1 — لا نُحبس الأساس غير المضغوط (قد يصل لـ 3-7GB) في الكاش للمستندات الضخمة جداً
+    #   نكتفي بكاش البايتات المضغوطة بـ GZip فقط (~15-30MB) ونحرر الرام فوراً!
+    if not (base.get("raw_len", 0) > 30000 and base.get("macd_matrix_series")):
+        _bt_cache_put(cache_key, base)
     return base
 
 
@@ -1434,6 +1485,7 @@ async def get_chart_data(
     db: AsyncSession = Depends(get_db),
     request: Request = None,
     start_index: int = Query(None, ge=0),
+    offset: int = Query(None, ge=0, description="مرادف لـ start_index للتقطيع الدفعي"),
     limit: int = Query(None, ge=1),
     include_indicators: Optional[List[str]] = Query(None),
     # ✅ الجولة 10: مؤشرات البنية — overlays=zigzag,fib,trendline (اختياري)
@@ -1480,16 +1532,160 @@ async def get_chart_data(
         else:
             inc_norm = None if not include_indicators else [str(x) for x in include_indicators]
 
+        # ---- فحص مبكر لكاش البايتات المضغوطة قبل تحميل القاعدة ----
+        eff_start = start_index if start_index is not None else offset
+        _early_ovl = _resolve_overlays_request(overlays, 0) if (isinstance(overlays, str) and overlays.strip()) else None
+        _early_key_src = json.dumps(
+            [backtest_id, eff_start, limit, inc_norm, overlays,
+             zz_length, fib_depth, fib_dev, fib_ret, tl_period, tl_pairs],
+            sort_keys=True, default=str,
+        )
+        _early_resp_key = f"{backtest_id}|resp2|{hashlib.md5(_early_key_src.encode()).hexdigest()}"
+        _cached_resp = _bt_cache_get(_early_resp_key)
+        if _cached_resp is not None:
+            return await _serve_heavy_doc(request, None, cache_key=_early_resp_key)
+
         # ---- الأساس المعالج (يُبنى مرة واحدة لكل باك-تست — داخل خيط عامل) ----
         was_cached = _bt_cache_get(f"{backtest_id}|chart") is not None
         base = await _get_or_build_base(db, backtest_id)
 
+        # ✅ LAZY-MACD-MATRIX1 — ترطيب مصفوفة الماكدات الـ 26 عمودياً عند الطلب للباك-تستات
+        #   المحفوظة بدون تصدير الماكدات (مثل #10003188 وإخوتها) بدون إعادة تشغيل الباك-تست
+        #   وبدون إضافة أي بايت للقرص؛ لا يمس الباك-تستات المصدّرة مسبقاً ولا غير الماكدية.
+        if (
+            not base.get("macd_matrix_series")
+            and not base.get("_macd_matrix_lazy_done")
+            and base.get("flat_candles")
+        ):
+            _lcfg = base.get("full_config") if isinstance(base.get("full_config"), dict) else {}
+            _has_mm_rules = bool(
+                _lcfg.get("macd_matrix_entry_rules")
+                or _lcfg.get("macd_matrix_exit_rules")
+                or _lcfg.get("macd_matrix_export_enabled")
+                or _lcfg.get("macd_matrix_export_keys")
+            )
+            base["_macd_matrix_lazy_done"] = True
+            if _has_mm_rules:
+                try:
+                    from datetime import datetime as _dt, timedelta as _td
+                    from app.services.indicators.macd_matrix_rules import (
+                        ALL_PRESET_IDS as _ALL_MM_PIDS,
+                        build_macd_matrix_backtest_summary as _build_mm_summary,
+                        required_htf_warmup_timeframes as _req_mm_htf_tfs,
+                    )
+                    from app.services.indicators.overlays_macd_matrix_mtf import (
+                        macd_matrix_mtf as _compute_mm_mtf,
+                    )
+                    from app.services.indicators.overlays_mtf_ema import _to_ms as _mm_to_ms
+
+                    _flat_c = base["flat_candles"]
+                    _sym_mm = str((base.get("metadata") or {}).get("symbol") or "").strip()
+                    _mkt_mm = str(_lcfg.get("market") or "crypto")
+                    _tz_mm = int(_lcfg.get("tz_offset_minutes") or 0)
+                    _pids_mm = list(_ALL_MM_PIDS)
+
+                    # جلب شموع الإحماء العليا من كاش قاعدة البيانات فقط لتطابق TradingView 100%
+                    _htf_ctx_mm: Dict[str, List[Dict[str, Any]]] = {}
+                    _first_ts_ms = _mm_to_ms(_flat_c[0].get("timestamp") or _flat_c[0].get("time"))
+                    _last_ts_ms = _mm_to_ms(_flat_c[-1].get("timestamp") or _flat_c[-1].get("time"))
+                    if _sym_mm and _first_ts_ms and _last_ts_ms:
+                        _start_dt = _dt.utcfromtimestamp(_first_ts_ms / 1000.0)
+                        _end_dt = _dt.utcfromtimestamp(_last_ts_ms / 1000.0) + _td(minutes=5)
+                        _warm_days_map = {"1h": 30, "4h": 60, "1d": 180, "3d": 360, "1w": 730, "1M": 1800}
+                        _ds_mm = DataService(db)
+                        for _htf in _req_mm_htf_tfs(_pids_mm):
+                            try:
+                                _w_days = _warm_days_map.get(_htf, 180)
+                                _hdf = await _ds_mm.get_historicallastvirsion(
+                                    symbol=_sym_mm,
+                                    timeframe=_htf,
+                                    market=_mkt_mm,
+                                    start_date=_start_dt - _td(days=_w_days),
+                                    end_date=_end_dt,
+                                    use_cache=True,
+                                    tz_offset_minutes=_tz_mm,
+                                )
+                                if _hdf is not None and not getattr(_hdf, "empty", True):
+                                    _has_ts = "timestamp" in getattr(_hdf, "columns", [])
+                                    _hc: List[Dict[str, Any]] = []
+                                    for _hidx, _hrow in _hdf.iterrows():
+                                        try:
+                                            _hc.append({
+                                                "time": _mm_to_ms(_hrow["timestamp"] if _has_ts else _hidx),
+                                                "open": float(_hrow["open"]),
+                                                "high": float(_hrow["high"]),
+                                                "low": float(_hrow["low"]),
+                                                "close": float(_hrow["close"]),
+                                                "volume": float(_hrow.get("volume") or 0),
+                                            })
+                                        except Exception:
+                                            continue
+                                    if _hc:
+                                        _htf_ctx_mm[_htf] = _hc
+                            except Exception as _hexc:
+                                logger.warning("LAZY-MACD-MATRIX1: warmup %s (%s) skipped: %s", _htf, _sym_mm, _hexc)
+
+                    def _compute_lazy_mm():
+                        _c_list = [
+                            {
+                                "time": _mm_to_ms(c.get("timestamp") or c.get("time")),
+                                "open": float(c.get("open") or 0.0),
+                                "high": float(c.get("high") or 0.0),
+                                "low": float(c.get("low") or 0.0),
+                                "close": float(c.get("close") or 0.0),
+                                "volume": float(c.get("volume") or 0.0),
+                            }
+                            for c in _flat_c
+                        ]
+                        _ov = _compute_mm_mtf(
+                            _c_list,
+                            presets=_pids_mm,
+                            signal_ma_type="sma",
+                            htf_contexts=_htf_ctx_mm or None,
+                        )
+                        _raw_ser = _ov.get("series") or {}
+                        _n = len(_c_list)
+                        _col_ser: Dict[str, List[Optional[float]]] = {}
+                        for _pid in _pids_mm:
+                            for _fld in ("line", "signal", "hist", "pos", "above_zero"):
+                                _ck = f"macd_{_pid}_{_fld}"
+                                _arr = _raw_ser.get(_ck)
+                                if isinstance(_arr, list) and len(_arr) == _n and any(v is not None for v in _arr):
+                                    _col_ser[_ck] = _arr
+                        return _col_ser
+
+                    _lazy_series = await asyncio.to_thread(_compute_lazy_mm)
+                    if _lazy_series:
+                        base["macd_matrix_series"] = _lazy_series
+                        _ex_map = base.setdefault("get_extras", {})
+                        _prev_mm = _ex_map.get("macd_matrix") if isinstance(_ex_map.get("macd_matrix"), dict) else {}
+                        _new_meta = _build_mm_summary(
+                            export_preset_ids=_pids_mm,
+                            entry_rules=_lcfg.get("macd_matrix_entry_rules") or [],
+                            entry_mode=str(_lcfg.get("macd_matrix_entry_mode") or "all"),
+                            entry_min_pass=_lcfg.get("macd_matrix_entry_min_pass"),
+                            exit_rules=_lcfg.get("macd_matrix_exit_rules") or [],
+                            exit_mode=str(_lcfg.get("macd_matrix_exit_mode") or "all"),
+                            exit_min_pass=_lcfg.get("macd_matrix_exit_min_pass"),
+                            entry_ok_arr=None,
+                            exit_hit_arr=None,
+                            warmup_sources={k: len(v) for k, v in _htf_ctx_mm.items()},
+                        )
+                        if _prev_mm.get("entry_ok_bars") is not None:
+                            _new_meta["entry_ok_bars"] = _prev_mm["entry_ok_bars"]
+                        if _prev_mm.get("exit_hit_bars") is not None:
+                            _new_meta["exit_hit_bars"] = _prev_mm["exit_hit_bars"]
+                        _new_meta["hydrated_on_demand"] = True
+                        _ex_map["macd_matrix"] = _new_meta
+                except Exception as _mm_exc:
+                    logger.warning("LAZY-MACD-MATRIX1 failed for %s: %s", backtest_id, _mm_exc)
+
         # ---- تجهيز الاستجابة من الأساس (تقطيع/نسخ خفيف — داخل خيط عامل) ----
         def _slice_and_filter():
             flat_candles = base["flat_candles"]
-            offset = start_index or 0
-            if start_index is not None or limit is not None:
-                window = flat_candles[offset: offset + limit] if limit else flat_candles[offset:]
+            _off = eff_start or 0
+            if eff_start is not None or limit is not None:
+                window = flat_candles[_off: _off + limit] if limit else flat_candles[_off:]
             else:
                 window = flat_candles
 
@@ -1501,15 +1697,25 @@ async def get_chart_data(
                     {k: v for k, v in c.items() if not k.startswith("ind_") or k[4:] in wanted}
                     for c in window
                 ]
-            return window, formatted
 
-        window, formatted_candles = await asyncio.to_thread(_slice_and_filter)
+            # ✅ COLUMNAR-MACD1 — تقطيع سلاسل الماكد المتوازية بنفس نافذة [offset : offset + limit]
+            _mm_s = base.get("macd_matrix_series")
+            _mm_s_sliced = None
+            if isinstance(_mm_s, dict) and _mm_s:
+                if eff_start is not None or limit is not None:
+                    _end = (_off + limit) if limit else None
+                    _mm_s_sliced = {k: arr[_off:_end] for k, arr in _mm_s.items()}
+                else:
+                    _mm_s_sliced = _mm_s
+            return window, formatted, _mm_s_sliced
+
+        window, formatted_candles, _mm_series_sliced = await asyncio.to_thread(_slice_and_filter)
 
         metadata = base["metadata"]
         available_indicators = base["available_indicators"]
         raw_len = base["raw_len"]
 
-        visible_range_start = start_index or 0
+        visible_range_start = eff_start or 0
         visible_range_end = visible_range_start + len(formatted_candles)
 
         # ✅ الجولة 10: مؤشرات البنية — تُحسب مرة واحدة على كامل الشموع (لا النافذة)
@@ -1610,6 +1816,16 @@ async def get_chart_data(
                 else "default"
             )
 
+        _by_sym_map = base.get("chart_data_by_symbol")
+        _extras_map = base.get("get_extras") or {}
+        _mm_payload = None
+        if isinstance(_extras_map.get("macd_matrix"), dict):
+            _mm_payload = dict(_extras_map["macd_matrix"])
+            if _mm_series_sliced is not None:
+                _mm_payload["series_format"] = "columnar"
+                _mm_payload["series_length"] = len(formatted_candles)
+                _mm_payload["series_offset"] = visible_range_start
+                _mm_payload["series"] = _mm_series_sliced
         _payload = {
             "backtest_id": metadata["backtest_id"],
             "metadata": metadata,
@@ -1617,9 +1833,12 @@ async def get_chart_data(
             "drawdown_curve": base["drawdown_curve"],
             "visual_candles": formatted_candles,
             "trade_points": base["trade_points"],
-            # ✅ الجولة 12 (بند 5-ب.3): بيانات كل رمز على حدة (إن وُجد وسم)
-            **({"chart_data_by_symbol": base["chart_data_by_symbol"]}
-               if base.get("chart_data_by_symbol") else {}),
+            # ✅ PERF-NO-DUP1 — لرمز واحد، visual_candles أعلاه هي نفسها 100% من شموع الرمز
+            #   فلا نضاعف الحجم ×2 بتكرارها داخل chart_data_by_symbol (لأكثر من رمز تبقى كما هي).
+            **({"chart_data_by_symbol": _by_sym_map}
+               if (isinstance(_by_sym_map, dict) and len(_by_sym_map) > 1) else {}),
+            **({"macd_matrix": _mm_payload}
+               if _mm_payload is not None else {}),
             **({"overlays": overlays_payload} if overlays_payload is not None else {}),
             "summary": {
                 "total_candles": raw_len,
@@ -1640,13 +1859,12 @@ async def get_chart_data(
         # المتكرر بين المكتبة والشارت (نفس الطلب) يصبح فوريًا — التسلسل +
         # الضغط (70-208MB رد) يحدث مرة واحدة داخل خيط عامل ثم يُخزَّن
         # **مضغوطاً** (7-25MB) فتتسع سعة الكاش عدة أضعاف بنفس الميزانية.
-        _resp_key_src = json.dumps(
-            [backtest_id, start_index, limit, inc_norm, ovl_effective,
-             zz_length, fib_depth, fib_dev, fib_ret, tl_period, tl_pairs],
-            sort_keys=True, default=str,
-        )
-        _resp_key = f"{backtest_id}|resp|{hashlib.md5(_resp_key_src.encode()).hexdigest()}"
-        return await _serve_heavy_doc(request, _payload, cache_key=_resp_key)
+        _resp_out = await _serve_heavy_doc(request, _payload, cache_key=_early_resp_key)
+        if base.get("raw_len", 0) > 30000 and base.get("macd_matrix_series"):
+            import gc as _gc
+            del _payload, base, formatted_candles, window, _mm_series_sliced
+            _gc.collect()
+        return _resp_out
     except HTTPException:
         raise
     except Exception:

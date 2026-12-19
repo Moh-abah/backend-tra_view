@@ -83,7 +83,7 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -102,6 +102,7 @@ from app.liquidity_auto.sieve_engine import (
     is_fresh_event,
     is_stable,
     is_tokenized_stock,
+    normalize_tp_roe,
     sieve_fetch_age_minutes,
 )
 
@@ -283,6 +284,7 @@ class LiquidityAutoWorker:
                 "sieve": {"last_run_ms": None, "last_events": 0, "last_error": None},
                 "retest": {"last_run_ms": None, "last_symbols": 0, "last_snapshots": 0,
                            "last_new_rebreaks": 0, "last_error": None},
+                "rm1_2545": {"last_run_ms": None, "last_signals": 0, "last_error": None},
                 "reconcile": {"last_run_ms": None, "last_closed": 0, "last_error": None,
                               "interval_sec": RECONCILE_DEFAULT_SECONDS},
             },
@@ -458,6 +460,7 @@ class LiquidityAutoWorker:
         tasks = [
             asyncio.create_task(self._sieve_loop()),
             asyncio.create_task(self._retest_loop()),
+            asyncio.create_task(self._rm1_loop()),
             asyncio.create_task(self._reconcile_loop()),
             asyncio.create_task(self._beat_loop()),
         ]
@@ -480,6 +483,7 @@ class LiquidityAutoWorker:
             "sieve_long_evaluated": 0, "sieve_long_qualified": 0,
             "sieve_short_evaluated": 0, "sieve_short_qualified": 0,
             "retest_scans": 0, "retest_new_rebreaks": 0,
+            "rm1_2545_evaluated": 0,
             "executed": 0, "skipped": 0, "errors": 0,
         }
 
@@ -1011,6 +1015,8 @@ class LiquidityAutoWorker:
             signal_time_ms=int(pattern.rebreak_time_ms),
             tp_pct=float(cfg.retest_tp_pct or 15.0),
             sl_pct=float(cfg.retest_sl_pct or 7.0),
+            # ✅ TP-ROE1: هدف ROE من إعدادات الفيبو (NULL = معطل ⇐ سعري 15%)
+            tp_roe_pct=normalize_tp_roe(getattr(cfg, "retest_tp_roe_pct", None)),
             timeframe=tf,
             signal_label="💎 اختبار الفيبو — انفجار ثانٍ مؤكد",
             is_golden_explosion=bool(pattern.is_golden_explosion),
@@ -1030,6 +1036,401 @@ class LiquidityAutoWorker:
             return
         await self._execute_candidate(candidate, session, account, cfg)
         self._bump_today("retest_new_rebreaks")
+
+    # ------------------------------------------------------------------
+    # 🚀 ✅ RM1-FUTURES-V2 — مصدر التنفيذ الرابع المعزول (RADAR-RM1-2545)
+    # قراءة مباشرة Read-Only من جدول radar_signals (آخر 5 دقائق كل 5 ثوانٍ)
+    # مع مسار احتياطي /api/v1/radar/signals/live (data.rows) — صفر لمس للرادار أو Spot
+    # ------------------------------------------------------------------
+    RM1_POLL_SECONDS: float = 5.0
+    RM1_LOOKBACK_MINUTES: int = 5
+
+    # ✅ RM1-FUTURES-EXIT-SYNC1:
+    # مصادر الإغلاق الآلي المسموح بمزامنتها تلقائياً من السبوت (exec_orders) إلى الفيوتشر:
+    #   • "trailing_stop": إغلاق وقف التريلينق الآلي في السبوت
+    #   • "signal":        إغلاق إشارة سلبية الماكدين (4h + 1h) الآلي في السبوت
+    # ⚠️ ملاحظة مقصودة (قرار صاحب القرار 2026-12-18):
+    # الإغلاق اليدوي في السبوت ("manual_close") مُستبعد عمداً ولا يُغلق صفقة الفيوتشر تلقائياً.
+    # لتفعيل مزامنة الإغلاق اليدوي لاحقاً، يكفي إضافة "manual_close" إلى هذه المجموعة فقط.
+    RM1_SPOT_SYNC_ALLOWED_SOURCES = frozenset({"trailing_stop", "signal"})
+
+    async def _rm1_loop(self) -> None:
+        while not self._stop_flag.is_set():
+            try:
+                await self._rm1_once()
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("liquidity_auto: نبضة rm1_2545 فشلت (غير قاتل)")
+                self._set_loop_state("rm1_2545", last_error=str(exc)[:300])
+            await self._sleep_chunks(self.RM1_POLL_SECONDS)
+
+    def _fetch_rm1_signals_from_pg_sync(self, lookback_minutes: int) -> Optional[List[Dict[str, Any]]]:
+        """قراءة مباشرة خفيفة (Read-Only SELECT فقط) من جدول radar_signals في PostgreSQL
+        لالتقاط كل إشارات RADAR-RM1-2545 (entry) خلال آخر N دقيقة حتى لو تحوّلت
+        حالتها إلى invalidated بعد ثوانٍ — أسرع وأوثق من استدعاء HTTP كل 20ث."""
+        db_url = os.environ.get("DATABASE_URL") or ""
+        if not db_url or "postgres" not in db_url.lower():
+            return None
+        try:
+            import psycopg2  # type: ignore
+            pg_url = db_url.replace("+asyncpg", "").replace("+psycopg", "")
+            conn = psycopg2.connect(pg_url, connect_timeout=4)
+            try:
+                conn.set_session(readonly=True, autocommit=True)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT id, symbol, strategy, timeframe, signal_candle_time,
+                               type, price, state, first_seen_at
+                        FROM radar_signals
+                        WHERE UPPER(strategy) = 'RADAR-RM1-2545'
+                          AND LOWER(type) = 'entry'
+                          AND first_seen_at >= (NOW() AT TIME ZONE 'UTC') - (%s * INTERVAL '1 minute')
+                        ORDER BY id ASC
+                        LIMIT 50
+                        """,
+                        (max(1, int(lookback_minutes)),),
+                    )
+                    rows = cur.fetchall()
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    out.append({
+                        "signal_id": int(r[0]),
+                        "symbol": str(r[1] or "").upper().strip(),
+                        "strategy": str(r[2] or ""),
+                        "timeframe": str(r[3] or "1m"),
+                        "signal_candle_time": int(r[4]) if r[4] is not None else 0,
+                        "type": str(r[5] or "entry").lower(),
+                        "price": float(r[6] or 0.0),
+                        "state": str(r[7] or "live").lower(),
+                    })
+                return out
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("liquidity_auto: PG Read-Only fallback to HTTP for rm1_2545: %s", exc)
+            return None
+
+    async def _fetch_rm1_live_signals(self, lookback_minutes: Optional[int] = None) -> List[Dict[str, Any]]:
+        lb = int(lookback_minutes or self.RM1_LOOKBACK_MINUTES)
+        # 1) المسار الأمثل: قراءة مباشرة Read-Only من PostgreSQL (آخر 5 دقائق — لا تضيع إشارات 1m السريعة)
+        pg_rows = await asyncio.to_thread(self._fetch_rm1_signals_from_pg_sync, lb)
+        if pg_rows is not None:
+            return pg_rows
+
+        # 2) مسار احتياطي: HTTP /api/v1/radar/signals/live (يدعم data.rows / signals / items)
+        url = f"{INTERNAL_API_BASE}/api/v1/radar/signals/live"
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as http:
+                resp = await http.get(url)
+                resp.raise_for_status()
+                body = resp.json()
+            data = body.get("data") if isinstance(body, dict) else body
+            if isinstance(data, dict):
+                rows = data.get("rows") or data.get("signals") or data.get("items") or []
+            elif isinstance(data, list):
+                rows = data
+            else:
+                rows = []
+            return [
+                r for r in rows
+                if isinstance(r, dict)
+                and str(r.get("strategy") or "").upper() == "RADAR-RM1-2545"
+                and str(r.get("type") or "").lower() == "entry"
+            ]
+        except Exception as exc:  # noqa: BLE001
+            self._set_loop_state("rm1_2545", last_error=f"read_radar_failed: {exc}"[:250])
+            return []
+
+    @staticmethod
+    def _extract_rm1_spot_candidates(trade: storage.LiqAutoTrade) -> List[str]:
+        """استخراج رموز السبوت المقابلة لصفقة rm1_2545 مفتوحة في الفيوتشر
+        (يدعم spot_symbol المخزّن، ومفتاح dedup_key، والرموز المحوّلة 1000* و*BUSDT/*XUSDT)."""
+        out: List[str] = []
+        rs = getattr(trade, "risk_state", None) or {}
+        sp = str(rs.get("spot_symbol") or "").upper().strip()
+        if sp:
+            out.append(sp)
+        # dedup_key: "rm1_2545:<SPOT_SYMBOL>:LONG:sig_<id>" أو صيغة مشابهة
+        dk = str(getattr(trade, "dedup_key", None) or "")
+        if dk:
+            parts = dk.split(":")
+            for p in parts:
+                up = p.upper().strip()
+                if up.endswith("USDT") and len(up) > 4 and up not in out:
+                    out.append(up)
+        fsym = str(getattr(trade, "symbol", None) or "").upper().strip()
+        if fsym and fsym not in out:
+            out.append(fsym)
+        # عكس تحويل مضاعفات الفيوتشر والأسهم المرمّزة للصفقات المفتوحة قبل التحديث
+        if fsym.startswith("1000000") and len(fsym) > 11:
+            base = fsym[7:]
+            if base not in out:
+                out.append(base)
+        elif fsym.startswith("1000") and len(fsym) > 8:
+            base = fsym[4:]
+            if base not in out:
+                out.append(base)
+        if fsym.endswith("USDT") and len(fsym) > 4:
+            root = fsym[:-4]
+            for suf in ("BUSDT", "XUSDT"):
+                cand = f"{root}{suf}"
+                if cand not in out:
+                    out.append(cand)
+        return out
+
+    def _fetch_rm1_exits_and_spot_closes_sync(
+        self, spot_symbols: List[str], min_entry_ms: int
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        """قراءة Read-Only من PostgreSQL لمساري الخروج المتزامنين (RM1-FUTURES-EXIT-SYNC1):
+          (أ) إشارات خروج الماكدين المباشرة من radar_signals (type='exit')
+          (ب) أوامر إغلاق السبوت الآلية المنفّذة من exec_orders (source IN ('trailing_stop', 'signal'))
+              — مع استبعاد manual_close عمداً حسب قرار المالك."""
+        radar_exits: Dict[str, Dict[str, Any]] = {}
+        spot_closes: Dict[str, Dict[str, Any]] = {}
+        db_url = os.environ.get("DATABASE_URL") or ""
+        if not spot_symbols or not db_url or "postgres" not in db_url.lower():
+            return radar_exits, spot_closes
+        try:
+            import psycopg2  # type: ignore
+            pg_url = db_url.replace("+asyncpg", "").replace("+psycopg", "")
+            conn = psycopg2.connect(pg_url, connect_timeout=4)
+            try:
+                conn.set_session(readonly=True, autocommit=True)
+                since_ms = max(0, int(min_entry_ms) - 10_000)
+                with conn.cursor() as cur:
+                    # المسار (أ): إشارة خروج الماكدين 4h+1h المباشرة من الرادار
+                    cur.execute(
+                        """
+                        SELECT id, symbol, signal_candle_time, price,
+                               EXTRACT(EPOCH FROM first_seen_at) * 1000.0 AS seen_ms,
+                               EXTRACT(EPOCH FROM COALESCE(last_evaluated_at, first_seen_at)) * 1000.0 AS eval_ms
+                        FROM radar_signals
+                        WHERE UPPER(strategy) = 'RADAR-RM1-2545'
+                          AND LOWER(type) = 'exit'
+                          AND UPPER(symbol) = ANY(%s)
+                          AND COALESCE(last_evaluated_at, first_seen_at) >= (TO_TIMESTAMP(%s / 1000.0) AT TIME ZONE 'UTC')
+                        ORDER BY id DESC
+                        """,
+                        (spot_symbols, since_ms),
+                    )
+                    for r in cur.fetchall():
+                        sym = str(r[1] or "").upper().strip()
+                        if sym and sym not in radar_exits:
+                            radar_exits[sym] = {
+                                "signal_id": int(r[0]),
+                                "symbol": sym,
+                                "candle_time": int(r[2] or 0),
+                                "price": float(r[3] or 0.0),
+                                "seen_ms": int(float(r[4] or 0.0)),
+                                "eval_ms": int(float(r[5] or 0.0)),
+                            }
+
+                    # المسار (ب): إغلاق السبوت الآلي (trailing_stop أو signal فقط — manual_close مستبعد عمداً)
+                    allowed_srcs = sorted(self.RM1_SPOT_SYNC_ALLOWED_SOURCES)
+                    cur.execute(
+                        """
+                        SELECT id, symbol, LOWER(source) AS src, avg_fill_price,
+                               EXTRACT(EPOCH FROM created_at) * 1000.0 AS created_ms
+                        FROM exec_orders
+                        WHERE UPPER(side) = 'SELL'
+                          AND LOWER(status) = 'filled'
+                          AND LOWER(source) = ANY(%s)
+                          AND UPPER(symbol) = ANY(%s)
+                          AND created_at >= (TO_TIMESTAMP(%s / 1000.0) AT TIME ZONE 'UTC')
+                        ORDER BY id DESC
+                        """,
+                        (allowed_srcs, spot_symbols, since_ms),
+                    )
+                    for r in cur.fetchall():
+                        sym = str(r[1] or "").upper().strip()
+                        if sym and sym not in spot_closes:
+                            spot_closes[sym] = {
+                                "order_id": int(r[0]),
+                                "symbol": sym,
+                                "source": str(r[2] or ""),
+                                "avg_fill_price": float(r[3] or 0.0),
+                                "created_ms": int(float(r[4] or 0.0)),
+                            }
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("liquidity_auto: فشل فحص مخارج RM1/السبوت (non-fatal): %s", exc)
+        return radar_exits, spot_closes
+
+    async def _sync_rm1_exits_once(self, account, cfg) -> int:
+        """✅ RM1-FUTURES-EXIT-SYNC1 — فحص كل صفقات rm1_2545 المفتوحة في الفيوتشر كل 5 ثوانٍ
+        وإغلاقها فوراً عند:
+          1) صدور إشارة خروج سلبية الماكدين (4h+1h) من الرادار (المسار أ)
+          2) إغلاق الصفقة المقابلة آلياً في السبوت (تريلينق أو سلبية الماكدين — المسار ب)
+        ملاحظة: الإغلاق اليدوي في السبوت (manual_close) مستبعد عمداً ولا يُغلق صفقة الفيوتشر."""
+        from sqlalchemy import select as _sa_select
+
+        maker = storage.session_maker()
+        async with maker() as session:
+            open_trades = (
+                await session.execute(
+                    _sa_select(storage.LiqAutoTrade).where(
+                        storage.LiqAutoTrade.source == "rm1_2545",
+                        storage.LiqAutoTrade.status == "open",
+                    )
+                )
+            ).scalars().all()
+            if not open_trades:
+                return 0
+            trade_metas = [
+                (
+                    int(t.id),
+                    int(t.entry_time_ms or 0),
+                    self._extract_rm1_spot_candidates(t),
+                )
+                for t in open_trades
+            ]
+
+        all_spot_syms = sorted({s for _, _, cands in trade_metas for s in cands})
+        min_entry_ms = min((em for _, em, _ in trade_metas if em > 0), default=storage.now_ms() - 86_400_000)
+        radar_exits, spot_closes = await asyncio.to_thread(
+            self._fetch_rm1_exits_and_spot_closes_sync, all_spot_syms, min_entry_ms
+        )
+        if not radar_exits and not spot_closes:
+            return 0
+
+        to_close: List[Tuple[int, str, str, Dict[str, Any]]] = []
+        for tid, entry_ms, cands in trade_metas:
+            matched = None
+            # أولوية 1: إشارة خروج سلبية الماكدين المباشرة من الرادار (بعد فتح صفقة الفيوتشر)
+            for sp in cands:
+                rx = radar_exits.get(sp)
+                if rx is not None:
+                    rx_ts = max(int(rx.get("seen_ms") or 0), int(rx.get("eval_ms") or 0))
+                    if entry_ms <= 0 or rx_ts >= entry_ms - 5_000:
+                        matched = (
+                            "macd_exit_signal",
+                            f"إغلاق فوري بسلبية الماكدين (4h + 1h) · إشارة #{rx['signal_id']} ({sp})",
+                            rx,
+                        )
+                        break
+            # أولوية 2: مزامنة إغلاق السبوت الآلي (تريلينق أو سلبية الماكدين — بدون manual_close)
+            if matched is None:
+                for sp in cands:
+                    sc = spot_closes.get(sp)
+                    if sc is not None:
+                        sc_ts = int(sc.get("created_ms") or 0)
+                        if entry_ms <= 0 or sc_ts >= entry_ms - 5_000:
+                            src = sc.get("source") or ""
+                            if src == "trailing_stop":
+                                matched = (
+                                    "spot_trailing_sync",
+                                    f"إغلاق متزامن مع السبوت (تريلينق ستوب) · أمر #{sc['order_id']} ({sp})",
+                                    sc,
+                                )
+                            else:
+                                matched = (
+                                    "spot_signal_sync",
+                                    f"إغلاق متزامن مع السبوت (سلبية الماكدين) · أمر #{sc['order_id']} ({sp})",
+                                    sc,
+                                )
+                            break
+            if matched is not None:
+                to_close.append((tid, matched[0], matched[1], matched[2]))
+
+        if not to_close:
+            return 0
+
+        from app.liquidity_auto import executor as _liq_executor
+
+        closed_count = 0
+        client = self._client_for(account)
+        try:
+            for tid, exit_kind, reason_ar, meta in to_close:
+                async with maker() as session:
+                    trade = await session.get(storage.LiqAutoTrade, tid)
+                    if trade is None or trade.status != "open":
+                        continue
+                    res = await _liq_executor.close_rm1_trade_by_exit_sync(
+                        session, trade, client,
+                        exit_kind=exit_kind, reason_ar=reason_ar, exit_meta=meta,
+                    )
+                    if (res.get("status") if isinstance(res, dict) else getattr(res, "status", None)) in ("hit_tp", "hit_sl", "closed_manual"):
+                        closed_count += 1
+        finally:
+            await client.close()
+        return closed_count
+
+    async def _rm1_once(self) -> None:
+        ctx = await self._load_context()
+        if ctx is None:
+            return
+        cfg, account = ctx["cfg"], ctx["account"]
+        if account is None or not account.enabled:
+            return
+        # ✅ RM1-FUTURES-EXIT-SYNC1: مزامنة المخارج (سلبية الماكدين + إغلاق السبوت الآلي)
+        # تعمل دائماً كل 5 ثوانٍ لحماية المراكز المفتوحة حتى لو لم توجد إشارات دخول جديدة!
+        try:
+            await self._sync_rm1_exits_once(account, cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("liquidity_auto: فشل دورة مزامنة مخارج rm1_2545: %s", exc)
+        if not self._engine_active(ctx):
+            return
+        if not bool(getattr(cfg, "rm1_2545_enabled", False)):
+            return  # معطّل: صفر نداءات HTTP وحمل صفري
+
+        signals = await self._fetch_rm1_live_signals()
+        now_ms = storage.now_ms()
+        self._set_loop_state("rm1_2545", last_run_ms=now_ms, last_signals=len(signals), last_error=None)
+        if not signals:
+            return
+
+        levels = list(getattr(cfg, "rm1_partial_tp_levels", None) or storage.RM1_DEFAULT_PARTIAL_TP_LEVELS)
+        first_tp = float(levels[0]["profit_pct"]) if levels else 5.0
+        trail_pct = float(getattr(cfg, "rm1_trailing_stop_pct", None) or storage.RM1_DEFAULT_TRAILING_STOP_PCT)
+
+        maker = storage.session_maker()
+        for sig in signals:
+            sig_id = sig.get("signal_id") or sig.get("id")
+            sym = str(sig.get("symbol") or "").upper().strip()
+            px = float(sig.get("price") or 0.0)
+            candle_ms = int(sig.get("signal_candle_time") or now_ms)
+            if not sig_id or not sym or px <= 0:
+                continue
+            dedup_key = f"rm1_2545:{sym}:LONG:{sig_id}"
+            if dedup_key in self._processed_keys:
+                continue
+            candidate = SignalCandidate(
+                source="rm1_2545",
+                symbol=sym,
+                side="LONG",
+                timeframe=str(sig.get("timeframe") or "1m"),
+                signal_label=f"RM1-2545 #{sig_id}",
+                is_golden_explosion=False,
+                signal_price=px,
+                signal_time_ms=candle_ms,
+                tp_pct=first_tp,
+                sl_pct=trail_pct,
+                dedup_suffix=f"sig_{sig_id}",
+            )
+            # ✅ DEDUP-RESTART-FIX1: التحقق من القاعدة قبل التنفيذ لمنع IntegrityError
+            # بعد إعادة تشغيل الحاوية على إشارة عُولجت مسبقاً خلال نافذة الـ 5 دقائق
+            from sqlalchemy import select as _sa_select
+            async with maker() as session:
+                exists_id = (
+                    await session.execute(
+                        _sa_select(storage.LiqAutoTrade.id).where(
+                            storage.LiqAutoTrade.dedup_key == candidate.dedup_key
+                        ).limit(1)
+                    )
+                ).scalar_one_or_none()
+                if exists_id is not None:
+                    self._processed_keys.add(dedup_key)
+                    continue
+                self._bump_today("rm1_2545_evaluated")
+                try:
+                    await self._execute_candidate(candidate, session, account, cfg)
+                except Exception as exc:  # noqa: BLE001
+                    if "UNIQUE constraint failed" in str(exc) or "duplicate key" in str(exc):
+                        self._processed_keys.add(dedup_key)
+                        continue
+                    logger.exception("liquidity_auto: فشل معالجة إشارة rm1 #%s (%s)", sig_id, sym)
+            self._processed_keys.add(dedup_key)
 
     # ------------------------------------------------------------------
     # 🔄 حلقة المطابقة — تعمل دائماً (حتى مع محرك متوقف) لأمان المراكز
@@ -1055,7 +1456,20 @@ class LiquidityAutoWorker:
             async with maker() as session:
                 cfg = await storage.get_config_row(session)
                 raw = cfg.reconcile_interval_sec
+                # ✅ RM1-FUTURES-V1: عند وجود صفقة rm1_2545 مفتوحة نرفع وتيرة المطابقة إلى ≤ 10ث
+                # لاستجابة فورية للجني الجزئي والتريلينق، وتعود للوضع الهادئ (45ث) عند عدم وجودها!
+                from sqlalchemy import select
+                has_open_rm1 = (
+                    await session.execute(
+                        select(storage.LiqAutoTrade.id).where(
+                            storage.LiqAutoTrade.source == "rm1_2545",
+                            storage.LiqAutoTrade.status == "open",
+                        ).limit(1)
+                    )
+                ).first() is not None
             val = float(raw) if raw else RECONCILE_DEFAULT_SECONDS
+            if has_open_rm1:
+                val = min(val, 10.0)
             return max(RECONCILE_SECONDS, min(RECONCILE_MAX_SECONDS, val))
         except Exception:  # noqa: BLE001
             return RECONCILE_DEFAULT_SECONDS

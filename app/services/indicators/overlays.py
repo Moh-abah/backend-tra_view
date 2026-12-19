@@ -1187,7 +1187,13 @@ OVERLAY_TYPES = ("zigzag", "fib", "trendline", "zzfib",
                  "b9_macd_gates",
                  # ✅ LMR-GATES1 — بوابة MACD الحية (3D فوق 1D) + RSI الحية
                  # فوق 50 — محرك معزول جديد كلياً (أعمدة lmr_*).
-                 "lmr_gates")
+                 "lmr_gates",
+                 # ✅ ADX-MTF1 — مؤشر قوة الاتجاه متعدد الفريمات (Wilder ADX + DI+/DI-)
+                 "adx_mtf",
+                 # ✅ PPDD-OB-GATE1 — بوابة Super OrderBlock Bearish PPDD OB (4h افتراضياً)
+                 "ppdd_ob_gate",
+                 # ✅ MACD-MATRIX-MTF1 — مصفوفة الماكدات الكاملة (26 إعداداً × 13 فريماً · TradingView Live SMA)
+                 "macd_matrix_mtf")
 
 
 def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -1262,7 +1268,7 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                                      "zone_gate", "zone_mode", "zone_exit_resolution",
                                      "zone_exit_length",
                                      "zone_resolution", "zone_length",
-                                     "structure_resolution", "ll_break_bars",
+                                     "structure_resolution", "ll_structure_resolution", "ll_break_bars",
                                      "ll_break_require_green"},
         # ✅ QUANTUMEMA1: الكمومية المتوسطة المتحركة الأسية — نفس معاملات
         # الكمومية حرفياً + قالب EMA (الأطوال الستة/فريم الساعة/المصدر/الإزاحة/
@@ -1291,7 +1297,7 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                                          "zone_resolution", "zone_length",
                                          "struct_reversal_pct",
                                          "ema_break_length", "ema_break_drop_pct",
-                                         "structure_resolution", "ll_break_bars",
+                                         "structure_resolution", "ll_structure_resolution", "ll_break_bars",
                                          "ll_break_require_green"},
         # QMOM1: quantum momentum first — same quantum-EMA params verbatim
         # + the flexible conditions gate template (osc_instances: macd/rsi/mom
@@ -1310,12 +1316,12 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                                               "zone_exit_resolution", "zone_exit_length",
                                               "zone_resolution", "zone_length",
                                               "osc_instances", "osc_conditions",
-                                              "structure_resolution", "ll_break_bars",
+                                              "structure_resolution", "ll_structure_resolution", "ll_break_bars",
                                               "ll_break_require_green"},
         # ✅ MTFEMA1: MTF EMA — معاملات Pine الأربعة + النسخ المتعددة.
         "mtf_ema": {"length", "source", "offset", "resolution", "instances"},
         # ✅ ROUND32: مؤشر الترند المستقل (فراكتالات Pine) — فترات قالبية بأي طول.
-        "trend_fractal": {"periods", "confirm_mode", "resolution"},
+        "trend_fractal": {"periods", "confirm_mode", "resolution", "pivot_mode"},
         # ✅ B9: «ماكد 9B» — نسخ MACD متعددة الفريمات + شجرة شروط قابلة
         # للتركيب (مقارنات قيم عابرة للفريمات) + نافذة تفعيل للإشارة
         # + وضع إسقاط HTF (v4 · LIVE1: confirmed | live).
@@ -1328,6 +1334,7 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                       "macd_lower_timeframe", "macd_lower_fast",
                       "macd_lower_slow", "macd_lower_signal",
                       "macd_require_positive", "macd_require_above_signal",
+                      "macd_signal_ma_type",
                       "rsi_require_above_ma",
                       "rsi_timeframe", "rsi_period", "rsi_ma_length",
                       "rsi_bb_std", "rsi_level",
@@ -1337,10 +1344,41 @@ def _normalize_overlay_params(base: str, raw: Dict[str, Any]) -> Dict[str, Any]:
                       "rsi_cross_slow_timeframe", "rsi_cross_slow_period",
                       "rsi_cross_slow_ma_length", "rsi_cross_slow_bb_std",
                       "rsi_cross_shade_color",
+                      # ✅ RSI-HOLD-ZZ1 — إمساك إشارة RSI الصفراء حتى تكوّن
+                      # زقزاق جديد (معطّل افتراضياً — بت-بت مع التاريخ)
+                      "rsi_cross_hold_until_zz_pivot",
                       "htf_mode", "warmup_days",
-                      "source", "warmup_neutral"},
+                      "source", "warmup_neutral",
+                      # ✅ MACD-EXIT1 — ماكدا الخروج (4h/1h · معطّل افتراضياً)
+                      "exit_macd_enabled",
+                      "exit_macd_1_timeframe", "exit_macd_1_fast",
+                      "exit_macd_1_slow", "exit_macd_1_signal",
+                      "exit_macd_2_timeframe", "exit_macd_2_fast",
+                      "exit_macd_2_slow", "exit_macd_2_signal",
+                      "exit_macd_neg_bars",
+                      # ✅ LMR-ENTRY-MACD1 — ماكدا الدخول الجديدان
+                      # (4h/1h · 12/26/4 · معطّل افتراضياً): الخطان إيجابيان
+                      # معاً (line > 0) ⇐ تُكمَل بقية الفحوص ويكون شراء؛
+                      # سلبيتهما/تعاكسهما يمنع الدخول.
+                      "entry_macd_enabled",
+                      "entry_macd_1_timeframe", "entry_macd_1_fast",
+                      "entry_macd_1_slow", "entry_macd_1_signal",
+                      "entry_macd_2_timeframe", "entry_macd_2_fast",
+                      "entry_macd_2_slow", "entry_macd_2_signal"},
         "zigzag": {"length", "extend_right"},
         "trendline": {"period", "max_pairs"},
+        # ✅ ADX-MTF1 — مؤشر قوة الاتجاه متعدد الفريمات (معزول 100%)
+        "adx_mtf": {"timeframe", "period", "htf_mode", "instances"},
+        # ✅ PPDD-OB-GATE1 — بوابة Super OrderBlock Bearish PPDD OB (معزول 100%)
+        "ppdd_ob_gate": {
+            "timeframe", "pivot_lookup", "level_source",
+            "break_bars", "require_green", "relock_below",
+            "initial_open", "htf_mode",
+        },
+        # ✅ MACD-MATRIX-MTF1 — مصفوفة الماكدات متعددة الفريمات (معزول 100%)
+        "macd_matrix_mtf": {
+            "presets", "timeframes", "signal_ma_type", "htf_contexts",
+        },
     }
     if base in known:
         # zzfib يقبل levels أصلاً كاسم رسمي — لا نحذفه
@@ -1372,6 +1410,9 @@ def compute_overlays(
     # حساب بلا أي بيانات جديدة — نتجاوزها (طلبها الصريح — مع قالب أو بدونه —
     # يحسبها دائماً).
     if _default_all:
+        wanted.discard("adx_mtf")
+        wanted.discard("ppdd_ob_gate")
+        wanted.discard("macd_matrix_mtf")
         for _b in ("zzfib_e2e_trendy_macd", "zzfib_e2e_blazing_macd"):
             _p = params.get(_b) or {}
             if not (_p.get("osc_instances") or _p.get("osc_conditions")):
@@ -1528,6 +1569,78 @@ def compute_overlays(
         # (الشفافية) + lmr_macd_upper/lower_* و lmr_rsi_* (قيم الرسم).
         from app.services.indicators.overlays_lmr_gates import lmr_gates
         lmr_params = _normalize_overlay_params("lmr_gates", params.get("lmr_gates") or {})
-        out["overlays"]["lmr_gates"] = lmr_gates(candles, **lmr_params)
+        # ✅ RSI-HOLD-ZZ1 — ضخ أشرطة تأكيد محاور الزقزاق (confirmed_at_bar)
+        # في سياق lmr_gates قبل حسابها عند تفعيل الإمساك: إشارة RSI الصفراء
+        # تبقى سارية (تظليل + سماح دخول) حتى يتكوّن زقزاق جديد. المصدر:
+        # أول محرك زقزاقي محسوب في نفس الاستدعاء (بنفس أولوية أقسام الرسم
+        # structure_drawings). لا سياق ولا إمساك عند غياب التفعيل — السلوك
+        # التاريخي بت-بت حرفياً.
+        _zz_ctx = False
+        _hold_req = lmr_params.get("rsi_cross_hold_until_zz_pivot")
+        if _hold_req is True or (
+            isinstance(_hold_req, str)
+            and _hold_req.strip().lower() in ("1", "true", "yes", "on")
+        ):
+            from app.services.indicators.overlays_lmr_gates import (
+                _LMR_ZZ_PIVOT_CONTEXT,
+                clear_lmr_zz_pivot_context,
+                set_lmr_zz_pivot_context,
+            )
+            # لو كان المستدعي (مثل راوتر الشارت الحي أو الرادار) قد ضخّ السياق مسبقاً نحترمه
+            _pre_set = _LMR_ZZ_PIVOT_CONTEXT.get("bars") is not None
+            if not _pre_set:
+                for _zz_base in (
+                    "zzfib_e2e_trendy_quantum_ema",
+                    "zzfib_e2e_trendy_quantum_ema_mom",
+                    "zzfib_e2e_trendy_quantum",
+                    "zzfib_e2e_trendy",
+                    "zzfib_e2e",
+                    "zzfib",
+                ):
+                    _zz_ovl = out["overlays"].get(_zz_base)
+                    if not isinstance(_zz_ovl, dict):
+                        continue
+                    _zz_pivots = _zz_ovl.get("pivots") or _zz_ovl.get("legs") or []
+                    _bars = []
+                    for _p in _zz_pivots:
+                        if not isinstance(_p, dict):
+                            continue
+                        _raw_b = _p.get("confirmed_at_bar")
+                        if _raw_b is None:
+                            _raw_b = _p.get("bar")
+                        if _raw_b is None:
+                            continue
+                        try:
+                            _bars.append(int(_raw_b))
+                        except (TypeError, ValueError):
+                            continue
+                    # حتى لو _bars == [] (لا محور جديد داخل نافذة يومين): نضخّ [] ليبقى الإمساك نشطاً بلا تحذير كاذب!
+                    set_lmr_zz_pivot_context(_bars, source=_zz_base)
+                    _zz_ctx = True
+                    break
+            if not _zz_ctx and not _pre_set:
+                logger.warning(
+                    "RSI-HOLD-ZZ1: تفعيل الإمساك بلا محرك زقزاق محسوب في "
+                    "نفس التكوين — lmr_gates يعمل بلا إمساك (لحظي)")
+        try:
+            out["overlays"]["lmr_gates"] = lmr_gates(candles, **lmr_params)
+        finally:
+            if _zz_ctx:
+                clear_lmr_zz_pivot_context()
+
+    if "adx_mtf" in wanted:
+        from app.services.indicators.overlays_adx_mtf import adx_mtf
+        adx_params = _normalize_overlay_params("adx_mtf", params.get("adx_mtf") or {})
+        out["overlays"]["adx_mtf"] = adx_mtf(candles, **adx_params)
+
+    if "ppdd_ob_gate" in wanted:
+        from app.services.indicators.overlays_ppdd_ob import ppdd_ob_gate
+        ppdd_params = _normalize_overlay_params("ppdd_ob_gate", params.get("ppdd_ob_gate") or {})
+        out["overlays"]["ppdd_ob_gate"] = ppdd_ob_gate(candles, **ppdd_params)
+
+    if "macd_matrix_mtf" in wanted:
+        from app.services.indicators.overlays_macd_matrix_mtf import macd_matrix_mtf
+        mm_params = _normalize_overlay_params("macd_matrix_mtf", params.get("macd_matrix_mtf") or {})
+        out["overlays"]["macd_matrix_mtf"] = macd_matrix_mtf(candles, **mm_params)
 
     return out

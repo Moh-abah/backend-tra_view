@@ -583,6 +583,7 @@ def zigzag_fib_e2e_trendy_quantum_ema(
     # ✅ LL-BREAK-GATE1 — وضع بوابة الدخول ("hh_hl" افتراضي | "ll_high_break" بوابة تجاوز أدنى قمة LL)
     zone_mode: Any = "hh_hl",
     structure_resolution: Any = None,
+    ll_structure_resolution: Any = None,
     ll_break_bars: int = 1,
     ll_break_require_green: bool = False,
     ema_stack_mode: Any = None,
@@ -681,6 +682,7 @@ def zigzag_fib_e2e_trendy_quantum_ema(
         # ✅ LL-BREAK-GATE1 — تمرير وضع بوابة الدخول (hh_hl | ll_high_break)
         zone_mode=zone_mode,
         structure_resolution=structure_resolution,
+        ll_structure_resolution=ll_structure_resolution,
         ll_break_bars=ll_break_bars,
         ll_break_require_green=ll_break_require_green,
     )

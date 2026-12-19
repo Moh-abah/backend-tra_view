@@ -109,6 +109,10 @@ class ColdRow(BaseModel):
     gate1: Gate1Info = Field(default_factory=Gate1Info)
     gate2: Gate2Info = Field(default_factory=Gate2Info)
     last_cold_check_at: Optional[IsoDateTime] = None
+    # ✅ RADAR-RM1-2545 — عقد الواجهة §5
+    radar_profile: Optional[str] = None
+    gates_detail: Optional[Dict[str, Any]] = None
+    trailing_reclaim_state: Optional[Dict[str, Any]] = None
 
 
 class LiveSignal(BaseModel):
@@ -122,6 +126,9 @@ class LiveSignal(BaseModel):
     discovered_at: IsoDateTime
     age_minutes: int = 0
     payload: Dict[str, Any] = Field(default_factory=dict)
+    # ✅ RADAR-RM1-2545 — لقطة الإشارة + عقد إدارة الصفقة (عقد الواجهة §5)
+    signal_snapshot: Optional[Dict[str, Any]] = None
+    risk_profile: Optional[Dict[str, Any]] = None
 
 
 class HotRow(ColdRow):
@@ -143,6 +150,9 @@ class SignalRecord(BaseModel):
     price: float
     state: str = Field(..., description="live·invalidated·superseded")
     payload: Dict[str, Any] = Field(default_factory=dict)
+    # ✅ RADAR-RM1-2545 — لقطة الإشارة + عقد إدارة الصفقة (عقد الواجهة §5)
+    signal_snapshot: Optional[Dict[str, Any]] = None
+    risk_profile: Optional[Dict[str, Any]] = None
     first_seen_at: IsoDateTime
     last_evaluated_at: IsoDateTime
 
@@ -312,6 +322,20 @@ class BlacklistImportEntry(BaseModel):
 class BlacklistImportRequest(BaseModel):
     entries: List[BlacklistImportEntry]
     mode: str = Field("merge", description="merge·replace")
+
+
+# ✅ RADAR-RM1-2545 — طلبات الوضع الجديد
+class RadarProfileUpdateRequest(BaseModel):
+    radar_profile: str = Field(..., description="rm1_2545 · legacy_hh_hl_ema")
+
+
+class TrailingReclaimRequest(BaseModel):
+    """تفعيل/فك/مسح بوابة التريلينق على عملة نشطة (TRAIL-RECLAIM-PERSIST1)."""
+    action: str = Field(..., description="lock · unlock · clear")
+    ref_price: Optional[float] = Field(
+        None, description="سعر الخروج التريلينقي (مرجع القفل) — إلزامي مع lock")
+    line_id: Optional[str] = Field(None, description="معرّف خط التريلينق الجديد")
+    exit_at: Optional[IsoDateTime] = Field(None, description="لحظة الخروج التريلينقي")
 
 
 # الأعمدة القابلة للفرز/الفلترة (D14/D15/D17/D21 حرفياً)

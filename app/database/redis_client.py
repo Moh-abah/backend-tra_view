@@ -64,7 +64,10 @@ class RedisClient:
         try:
             if self.redis is None and not await self.connect():
                 return False
-            return bool(await self.redis.ping())
+            client = self.redis
+            if client is None:
+                return False
+            return bool(await client.ping())
         except Exception as exc:  # noqa: BLE001
             logger.warning("Redis ping failed: %s", exc)
             self.redis = None
@@ -75,7 +78,10 @@ class RedisClient:
         try:
             if self.redis is None and not await self.connect():
                 return None
-            data = await self.redis.get(key)
+            client = self.redis
+            if client is None:
+                return None
+            data = await client.get(key)
             return json.loads(data) if data else None
         except Exception as exc:  # noqa: BLE001
             logger.warning("Redis get_cached('%s') failed: %s", key, exc)
@@ -87,7 +93,10 @@ class RedisClient:
         try:
             if self.redis is None and not await self.connect():
                 return False
-            await self.redis.setex(key, expire, json.dumps(value))
+            client = self.redis
+            if client is None:
+                return False
+            await client.setex(key, expire, json.dumps(value, default=str))
             return True
         except Exception as exc:  # noqa: BLE001
             logger.warning("Redis set_cached('%s') failed: %s", key, exc)
@@ -99,7 +108,10 @@ class RedisClient:
         try:
             if self.redis is None and not await self.connect():
                 return False
-            return bool(await self.redis.delete(key))
+            client = self.redis
+            if client is None:
+                return False
+            return bool(await client.delete(key))
         except Exception as exc:  # noqa: BLE001
             logger.warning("Redis delete_cached('%s') failed: %s", key, exc)
             self.redis = None

@@ -1187,8 +1187,16 @@ async def get_backtest_details(
         def _build_payload():
             from app.routers.backtest import _backfill_capital_deployed
 
-            chart_data = dict(base["get_extras"])
-            chart_data["visual_candles"] = base["flat_candles"]
+            # ✅ PERF-NO-DUP1 — عدم تكرار visual_candles و chart_data_by_symbol في /backtest1/get/{id}
+            #   الشموع الكاملة 100% (بما فيها كل الـ 26 ماكد) تُرسل مرة واحدة فقط عبر
+            #   GET /api/v1/backtest/{id}/chart-data مضغوطة بـ GZip.
+            chart_data = {
+                k: v for k, v in base["get_extras"].items()
+                if k not in ("visual_candles", "chart_data_by_symbol")
+            }
+            chart_data["visual_candles"] = []
+            chart_data["visual_candles_count"] = len(base["flat_candles"])
+            chart_data["visual_candles_deferred"] = True
             chart_data["trade_points"] = base["trade_points_raw"]
             return {
                 "success": True,

@@ -1,0 +1,240 @@
+--- pkg-macd-light1/rollback/original/app/services/indicators/overlays_lmr_gates.py	2026-12-12 17:28:16.552582663 +0000
++++ pkg-macd-light1/app/services/indicators/overlays_lmr_gates.py	2026-12-12 17:28:16.550582651 +0000
+@@ -925,6 +925,30 @@
+         cross = ok & (prev <= r_lvl) & (cur > r_lvl)
+         rsi_cross_np[1:] = np.where(cross, 1.0, 0.0)
+ 
++    # ✅ MACD-LIGHT1 — حالة اللون لكل خط ماكد جديد: 1 = الخط فوق خط
++    # إشارته (إيجابي — لون) · 0 = تحته (سلبي — لون آخر) · null = إحماء/
++    # غير جاهز. بغض النظر عن الصفر تماماً — نفس دلالة «الإيجابي/السلبي»
++    # في شرطي الدخول والخروج حرفياً (line مقابل signal).
++    def _pos_state(line: np.ndarray, sig: np.ndarray) -> np.ndarray:
++        _ok = (~np.isnan(line)) & (~np.isnan(sig))
++        return np.where(_ok, (line > sig).astype(float), np.nan)
++
++    en1_pos = _pos_state(en1_line, en1_sig)
++    en2_pos = _pos_state(en2_line, en2_sig)
++    ex1_pos = _pos_state(ex1_line, ex1_sig)
++    ex2_pos = _pos_state(ex2_line, ex2_sig)
++    # ✅ MACD-LIGHT1 — هل ماكدا الخروج هما نفس ماكدي الدخول (نفس الفريمات
++    # والمعاملات)؟ التكوين القياسي (4h/1h 12/26/4 للاثنين) يعني سلسلة
++    # واحدة مشتركة بت-بت — فلا يُرسَل خطا الخروج ولا حالتا لونهما مرة
++    # ثانية (لا تكرار في الاستجابة — خط الدخول هو نفسه خط الخروج).
++    _ex_shares_entry = bool(
++        en_on and ex_on
++        and str(en1_res.get("label")) == str(ex1_res.get("label"))
++        and (en1_f, en1_s, en1_g) == (ex1_f, ex1_s, ex1_g)
++        and str(en2_res.get("label")) == str(ex2_res.get("label"))
++        and (en2_f, en2_s, en2_g) == (ex2_f, ex2_s, ex2_g)
++    )
++
+     # -------------------------------------------------- السلاسل (JSON-آمنة)
+     series: Dict[str, List[Optional[float]]] = {
+         "lmr_gate": [_jsonable(x) for x in gate_np.tolist()],
+@@ -961,35 +985,40 @@
+             "lmr_rsi_slow_bb_lower": [_jsonable(x) for x in rc_slow_bl.tolist()],
+         })
+ 
+-    # ✅ MACD-EXIT1 — سلاسل ماكدي الخروج (خط/إشارة/هيست لكل فريم بتسميته
+-    # الفعلية: lmr_exit_macd_4h_* و lmr_exit_macd_1h_*) + سلاسل الشرط
+-    # الثلاثة: neg (تحت الإشارتين الآن) · neg_run (طول التتابع) · neg_hit
+-    # (المشعلة لقواعد الخروج — دقيقتان متتاليتان افتراضياً).
++    # ✅ MACD-EXIT1 + MACD-LIGHT1 — سلاسل ماكدي الخروج الخفيفة: حالة
++    # السلبية lmr_exit_macd_neg (كلٌّ تحت إشارته الآن — الامتناع والإغلاق)
++    # والمشعلة lmr_exit_macd_neg_hit (ما تقرأه exit_rules — دقيقتان
++    # متتاليتان افتراضياً). لا signal ولا hist ولا neg_run ولا خطوط
++    # مكررة: إن تطابقت معاملات الخروج مع الدخول (التكوين القياسي) فخطا
++    # الخروج هما نفس خطي الدخول بت-بت (lmr_entry_macd_4h/1h_line/pos) —
++    # وعند اختلافها يُرسَل خطا الخروج وحالتا لونهما بجوارهما.
+     if ex_on:
+-        series.update({
+-            f"lmr_exit_macd_{ex1_lbl}_line": [_jsonable(x) for x in ex1_line.tolist()],
+-            f"lmr_exit_macd_{ex1_lbl}_signal": [_jsonable(x) for x in ex1_sig.tolist()],
+-            f"lmr_exit_macd_{ex1_lbl}_hist": [_jsonable(x) for x in ex1_hist.tolist()],
+-            f"lmr_exit_macd_{ex2_lbl}_line": [_jsonable(x) for x in ex2_line.tolist()],
+-            f"lmr_exit_macd_{ex2_lbl}_signal": [_jsonable(x) for x in ex2_sig.tolist()],
+-            f"lmr_exit_macd_{ex2_lbl}_hist": [_jsonable(x) for x in ex2_hist.tolist()],
++        _ex_light: Dict[str, List[Optional[float]]] = {
+             "lmr_exit_macd_neg": [_jsonable(x) for x in ex_neg_np.tolist()],
+-            "lmr_exit_macd_neg_run": [_jsonable(x) for x in ex_run_np.tolist()],
+             "lmr_exit_macd_neg_hit": [_jsonable(x) for x in ex_hit_np.tolist()],
+-        })
++        }
++        if not _ex_shares_entry:
++            _ex_light.update({
++                f"lmr_exit_macd_{ex1_lbl}_line": [_jsonable(x) for x in ex1_line.tolist()],
++                f"lmr_exit_macd_{ex1_lbl}_pos": [_jsonable(x) for x in ex1_pos.tolist()],
++                f"lmr_exit_macd_{ex2_lbl}_line": [_jsonable(x) for x in ex2_line.tolist()],
++                f"lmr_exit_macd_{ex2_lbl}_pos": [_jsonable(x) for x in ex2_pos.tolist()],
++            })
++        series.update(_ex_light)
+ 
+-    # ✅ LMR-ENTRY-MACD1 — سلاسل ماكدي الدخول (خط/إشارة/هيست لكل فريم
+-    # بتسميته الفعلية: lmr_entry_macd_4h_* و lmr_entry_macd_1h_*) + سلسلة
+-    # الشرط lmr_entry_macd_ok (1 = الخطان فوق إشارتيهما معاً الآن — تُكمل بقية
+-    # الفحوص؛ 0 = سلبيان/متعاكسان/غير جاهزين — لا يدخل شراء).
++    # ✅ LMR-ENTRY-MACD1 + MACD-LIGHT1 — سلاسل ماكدي الدخول الخفيفة بأسلوب
++    # ماكدي البوابة (3D/1D) كما طلب صاحب القرار: خط الماكد مع حالته
++    # الملونة فقط — lmr_entry_macd_4h/1h_line (قيم الخط الحية) +
++    # lmr_entry_macd_4h/1h_pos (1 = فوق إشارته إيجابي بلون · 0 = تحته سلبي
++    # بلون آخر · null = إحماء) — لا signal ولا hist (لا تثقيل) + سلسلة
++    # الشرط lmr_entry_macd_ok (1 = الخطان فوق إشارتيهما معاً الآن — تُكمل
++    # بقية الفحوص؛ 0 = سلبيان/متعاكسان/غير جاهزين — لا يدخل شراء).
+     if en_on:
+         series.update({
+             f"lmr_entry_macd_{en1_lbl}_line": [_jsonable(x) for x in en1_line.tolist()],
+-            f"lmr_entry_macd_{en1_lbl}_signal": [_jsonable(x) for x in en1_sig.tolist()],
+-            f"lmr_entry_macd_{en1_lbl}_hist": [_jsonable(x) for x in en1_hist.tolist()],
++            f"lmr_entry_macd_{en1_lbl}_pos": [_jsonable(x) for x in en1_pos.tolist()],
+             f"lmr_entry_macd_{en2_lbl}_line": [_jsonable(x) for x in en2_line.tolist()],
+-            f"lmr_entry_macd_{en2_lbl}_signal": [_jsonable(x) for x in en2_sig.tolist()],
+-            f"lmr_entry_macd_{en2_lbl}_hist": [_jsonable(x) for x in en2_hist.tolist()],
++            f"lmr_entry_macd_{en2_lbl}_pos": [_jsonable(x) for x in en2_pos.tolist()],
+             "lmr_entry_macd_ok": [_jsonable(x) for x in en_ok_np.tolist()],
+         })
+ 
+@@ -1384,8 +1413,21 @@
+         meta["exit_macd_series_labels"] = {
+             "macd_1": ex1_lbl,
+             "macd_2": ex2_lbl,
++            "neg_column": "ind_lmr_exit_macd_neg",
++            "neg_hit_column": "ind_lmr_exit_macd_neg_hit",
+             "line_prefix_1": f"lmr_exit_macd_{ex1_lbl}_",
+             "line_prefix_2": f"lmr_exit_macd_{ex2_lbl}_",
++            # ✅ MACD-LIGHT1 — التكوين القياسي (نفس معاملات الدخول): خطا
++            # الخروج هما نفس خطي الدخول بت-بت — يُرسَلان مرة واحدة بأسماء
++            # الدخول (lmr_entry_macd_4h/1h_line/pos) ولا يُكرران هنا.
++            "shares_entry_series": _ex_shares_entry,
++            "line_columns": (
++                [f"ind_lmr_entry_macd_{en1_lbl}_line", f"ind_lmr_entry_macd_{en1_lbl}_pos",
++                 f"ind_lmr_entry_macd_{en2_lbl}_line", f"ind_lmr_entry_macd_{en2_lbl}_pos"]
++                if _ex_shares_entry else
++                [f"ind_lmr_exit_macd_{ex1_lbl}_line", f"ind_lmr_exit_macd_{ex1_lbl}_pos",
++                 f"ind_lmr_exit_macd_{ex2_lbl}_line", f"ind_lmr_exit_macd_{ex2_lbl}_pos"]
++            ),
+         }
+         meta["params_echo"].update({
+             "exit_macd_enabled": True,
+@@ -1399,6 +1441,47 @@
+             "exit_macd_2_signal": ex2_g,
+             "exit_macd_neg_bars": ex_neg_bars,
+         })
++        # ✅ MACD-LIGHT1 — مواصفات رسم خطي ماكدي الخروج: عند مشاركة السلسلة
++        # مع الدخول (التكوين القياسي — نفس الفريمات والمعاملات) يُرسَم نفس
++        # خطي الدخول أعلاه (لا تكرار في الاستجابة ولا في الرسم)؛ وعند
++        # اختلاف المعاملات يُرسَل خطا الخروج وحالتا لونهما بجوار خطي الدخول.
++        if _ex_shares_entry:
++            meta["exit_macd_lines_shared_with_entry"] = True
++        else:
++            meta["exit_macd_lines"] = [
++                {
++                    "id": f"exit_macd_{ex1_lbl}_line",
++                    "column": f"ind_lmr_exit_macd_{ex1_lbl}_line",
++                    "state_column": f"ind_lmr_exit_macd_{ex1_lbl}_pos",
++                    "label": f"Exit MACD ({ex1_lbl} {ex1_f}/{ex1_s}/{ex1_g}) Live",
++                    "label_ar": f"خط ماكد الخروج {ex1_lbl} ({ex1_f}/{ex1_s}/{ex1_g}) الحي",
++                    "pane": f"macd_{ex1_lbl}",
++                    "color_positive": "#26A69A",
++                    "color_negative": "#EF5350",
++                    "positive_when": "line > signal (فوق خط الإشارة — بغض النظر عن الصفر)",
++                    "positive_state_value": 1.0,
++                    "negative_state_value": 0.0,
++                    "line_width": 2,
++                    "line_style": "solid",
++                    "primary": True,
++                },
++                {
++                    "id": f"exit_macd_{ex2_lbl}_line",
++                    "column": f"ind_lmr_exit_macd_{ex2_lbl}_line",
++                    "state_column": f"ind_lmr_exit_macd_{ex2_lbl}_pos",
++                    "label": f"Exit MACD ({ex2_lbl} {ex2_f}/{ex2_s}/{ex2_g}) Live",
++                    "label_ar": f"خط ماكد الخروج {ex2_lbl} ({ex2_f}/{ex2_s}/{ex2_g}) الحي",
++                    "pane": f"macd_{ex2_lbl}",
++                    "color_positive": "#26A69A",
++                    "color_negative": "#EF5350",
++                    "positive_when": "line > signal (فوق خط الإشارة — بغض النظر عن الصفر)",
++                    "positive_state_value": 1.0,
++                    "negative_state_value": 0.0,
++                    "line_width": 2,
++                    "line_style": "solid",
++                    "primary": True,
++                },
++            ]
+     # ✅ LMR-ENTRY-MACD1 — شفافية ماكدي الدخول في الميتا: نسختان في
+     # instances (بذات عقد ماكدي البوابة/الخروج: htf_bars/الإحماء/أول قيمة
+     # صالحة) + وصف الشرط + العدادات + صدى المعاملات في params_echo —
+@@ -1443,8 +1526,16 @@
+         meta["entry_macd_series_labels"] = {
+             "macd_1": en1_lbl,
+             "macd_2": en2_lbl,
++            "ok_column": "ind_lmr_entry_macd_ok",
+             "line_prefix_1": f"lmr_entry_macd_{en1_lbl}_",
+             "line_prefix_2": f"lmr_entry_macd_{en2_lbl}_",
++            # ✅ MACD-LIGHT1 — عقد الرسم الخفيف: خط + حالة لون فقط لكل فريم
++            # (لا signal ولا hist — اللون من pos: 1 = فوق الإشارة إيجابي ·
++            # 0 = تحتها سلبي · null = إحماء).
++            "line_columns": [
++                f"ind_lmr_entry_macd_{en1_lbl}_line", f"ind_lmr_entry_macd_{en1_lbl}_pos",
++                f"ind_lmr_entry_macd_{en2_lbl}_line", f"ind_lmr_entry_macd_{en2_lbl}_pos",
++            ],
+         }
+         meta["params_echo"].update({
+             "entry_macd_enabled": True,
+@@ -1457,6 +1548,45 @@
+             "entry_macd_2_slow": en2_s,
+             "entry_macd_2_signal": en2_g,
+         })
++        # ✅ MACD-LIGHT1 — مواصفات رسم خطي ماكدي الدخول للفرونت إند:
++        # الخط بلونين حسب علاقته بخط إشارته — إيجابي (فوق الإشارة) بلون
++        # وسلبي (تحتها) بلون آخر — بغض النظر عن الصفر (نفس دلالة pos
++        # حرفياً): عمود الخط column + عمود الحالة state_column
++        # (1 = اللون الإيجابي · 0 = اللون السلبي · null = إحماء — لا يُرسم).
++        meta["entry_macd_lines"] = [
++            {
++                "id": f"entry_macd_{en1_lbl}_line",
++                "column": f"ind_lmr_entry_macd_{en1_lbl}_line",
++                "state_column": f"ind_lmr_entry_macd_{en1_lbl}_pos",
++                "label": f"MACD ({en1_lbl} {en1_f}/{en1_s}/{en1_g}) Live",
++                "label_ar": f"خط ماكد {en1_lbl} ({en1_f}/{en1_s}/{en1_g}) الحي",
++                "pane": f"macd_{en1_lbl}",
++                "color_positive": "#26A69A",
++                "color_negative": "#EF5350",
++                "positive_when": "line > signal (فوق خط الإشارة — بغض النظر عن الصفر)",
++                "positive_state_value": 1.0,
++                "negative_state_value": 0.0,
++                "line_width": 2,
++                "line_style": "solid",
++                "primary": True,
++            },
++            {
++                "id": f"entry_macd_{en2_lbl}_line",
++                "column": f"ind_lmr_entry_macd_{en2_lbl}_line",
++                "state_column": f"ind_lmr_entry_macd_{en2_lbl}_pos",
++                "label": f"MACD ({en2_lbl} {en2_f}/{en2_s}/{en2_g}) Live",
++                "label_ar": f"خط ماكد {en2_lbl} ({en2_f}/{en2_s}/{en2_g}) الحي",
++                "pane": f"macd_{en2_lbl}",
++                "color_positive": "#26A69A",
++                "color_negative": "#EF5350",
++                "positive_when": "line > signal (فوق خط الإشارة — بغض النظر عن الصفر)",
++                "positive_state_value": 1.0,
++                "negative_state_value": 0.0,
++                "line_width": 2,
++                "line_style": "solid",
++                "primary": True,
++            },
++        ]
+     return {
+         "name": "LMR Gates — بوابة MACD الحية (3D فوق 1D) + RSI الحية فوق 50",
+         "engine": LMR_GATES_ENGINE_NAME,
+@@ -1476,7 +1606,10 @@
+                  "(سياق محرك الباك-تست · warmup_days) والإحماء فشل-إغلاق. "
+                  "العمود الأساسي: ind_lmr_gate (بوابة) · الشفافية "
+                  "ind_lmr_macd_ok/ind_lmr_rsi_ok/ind_lmr_rsi_cross_up · قيم "
+-                 "الرسم ind_lmr_macd_upper/lower_* و ind_lmr_rsi_*.",
++                 "الرسم ind_lmr_macd_upper/lower_* و ind_lmr_rsi_*. ماكدا "
++                 "الدخول/الخروج (4h/1h) عند تفعيلهما بعقد MACD-LIGHT1 الخفيف: "
++                 "الخط + حالة اللون (line/pos) فقط لكل فريم — لا signal ولا "
++                 "hist ولا تكرار خروج≈دخول (راجع entry_macd_lines في الميتا).",
+     }
+ 
+ 

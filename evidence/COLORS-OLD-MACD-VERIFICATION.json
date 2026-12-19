@@ -1,0 +1,12 @@
+{
+ "test": "ألوان الماكدين القديمين 3D/1D — التحقق من بيانات السيرفر الحية (مسبار مايو 10002535)",
+ "source": "GET /api/v1/backtest1/get/84f23354-c7df-4cdb-99ef-c780e38432fe — visual_candles[].ind_lmr_macd_upper/lower_*",
+ "checks": {
+  "pairs_checked": 8000,
+  "hist_equals_line_minus_signal_within_1e-9_and_sign_agrees": 8000,
+  "mismatches": 0,
+  "line_above_signal_positive_count": 3426,
+  "line_below_signal_negative_count": 4574
+ },
+ "conclusion": "hist = line − signal بدقة كاملة وإشارته تطابق (خط > إشارة) في كل الأزواج — أي أن التلوين القياسي للقديمين (أخضر عند hist>0 وأحمر عند hist<0) هو حرفياً: إيجابي (فوق الإشارة) لون وسلبي (تحتها) لون آخر — وهو نفسه ما توفره أعمدة pos الجديدة للمكدين الجديدين مباشرة."
+}

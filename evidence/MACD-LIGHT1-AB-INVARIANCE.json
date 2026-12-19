@@ -1,0 +1,33 @@
+{
+ "test": "MACD-LIGHT1 A/B — النسخة المنشورة (ABSTAIN-CLOSE1) مقابل LIGHT على نفس البيانات (seed=11 · 9000 شمعة)",
+ "params": "standard 4h/1h 12/26/4 entry+exit enabled",
+ "results": {
+  "disabled_historical_series_bitexact": true,
+  "disabled_new_series_absent": true,
+  "enabled_logic_series_bitexact": true,
+  "pos_4h_equals_line_gt_signal": true,
+  "pos_1h_equals_line_gt_signal": true,
+  "pos_4h_stats": {
+   "non_null": 2174,
+   "positive": 721,
+   "negative": 1453
+  },
+  "heavy_keys_removed": true,
+  "old_related_series_count": 16,
+  "new_related_series_count": 7,
+  "meta_shares_entry_series": true,
+  "meta_entry_macd_lines_colors": [
+   [
+    "entry_macd_4h_line",
+    "#26A69A",
+    "#EF5350"
+   ],
+   [
+    "entry_macd_1h_line",
+    "#26A69A",
+    "#EF5350"
+   ]
+  ],
+  "meta_exit_lines_shared_flag": true
+ }
+}

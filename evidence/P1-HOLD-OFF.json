@@ -1,0 +1,273 @@
+{
+ "summary": {
+  "name": "RSI-HOLD-ZZ1-A-OFF [BNB P1 2021-02-01 → 2021-05-17 · نافذة 10002536] — تحقق بت-بت بلا إمساك",
+  "initial_capital": 300.0,
+  "final_capital": 321.96381835702334,
+  "total_pnl": 21.963818357023342,
+  "total_pnl_percent": 21.963818357023342,
+  "total_trades": 6,
+  "winning_trades": 3,
+  "losing_trades": 3,
+  "win_rate": 50.0,
+  "max_drawdown_percent": 2.359066628655568,
+  "sharpe_ratio": 3.7499139973920492,
+  "execution_time_seconds": 104.036727
+ },
+ "trades": [
+  {
+   "id": "8c207259-cf1b-45f2-9952-c451f13135ff",
+   "side": "",
+   "entry_time": "2021-02-17 14:18:00+00:00",
+   "entry_price": 148.0,
+   "exit_time": "2021-02-19 06:14:00+00:00",
+   "exit_price": 253.2199,
+   "pnl": 25.27363175675676,
+   "pnl_pct": 25.27363175675676,
+   "exit_reason": "Trailing Stop (+3 جني مقسم)"
+  },
+  {
+   "id": "f41f9a40-1da4-4e44-927b-6628a8bc59a2",
+   "side": "",
+   "entry_time": "2021-03-11 14:14:00+00:00",
+   "entry_price": 314.1163,
+   "exit_time": "2021-03-11 19:17:00+00:00",
+   "exit_price": 290.6717,
+   "pnl": -7.463668711238492,
+   "pnl_pct": -7.463668711238491,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26/4) سلبيان معاً دقيقتين متتاليتين (ind_lmr_exit_macd_neg_hit)"
+  },
+  {
+   "id": "852ccadb-1e73-4967-9f41-c37bdc99369e",
+   "side": "",
+   "entry_time": "2021-04-01 08:18:00+00:00",
+   "entry_price": 319.3421,
+   "exit_time": "2021-04-02 18:51:00+00:00",
+   "exit_price": 332.9614,
+   "pnl": 5.8823997055195685,
+   "pnl_pct": 5.8823997055195685,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26/4) سلبيان معاً دقيقتين متتاليتين (ind_lmr_exit_macd_neg_hit) (+2 جني مقسم)"
+  },
+  {
+   "id": "96bb6542-2a7e-445d-81d7-41abaf9877f5",
+   "side": "",
+   "entry_time": "2021-04-05 13:51:00+00:00",
+   "entry_price": 372.2311,
+   "exit_time": "2021-04-07 09:10:00+00:00",
+   "exit_price": 389.356,
+   "pnl": 6.050304837505514,
+   "pnl_pct": 6.0503048375055135,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26/4) سلبيان معاً دقيقتين متتاليتين (ind_lmr_exit_macd_neg_hit) (+2 جني مقسم)"
+  },
+  {
+   "id": "37499334-e272-43a7-aeac-a333e8cb3651",
+   "side": "",
+   "entry_time": "2021-05-03 11:49:00+00:00",
+   "entry_price": 652.9,
+   "exit_time": "2021-05-04 02:53:00+00:00",
+   "exit_price": 631.31,
+   "pnl": -3.306785112574672,
+   "pnl_pct": -3.306785112574672,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26/4) سلبيان معاً دقيقتين متتاليتين (ind_lmr_exit_macd_neg_hit)"
+  },
+  {
+   "id": "c23fae53-ce09-4ccd-84c0-5f1fd121a05f",
+   "side": "",
+   "entry_time": "2021-05-10 06:26:00+00:00",
+   "entry_price": 688.72,
+   "exit_time": "2021-05-10 14:05:00+00:00",
+   "exit_price": 657.92,
+   "pnl": -4.472064118945299,
+   "pnl_pct": -4.472064118945299,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26/4) سلبيان معاً دقيقتين متتاليتين (ind_lmr_exit_macd_neg_hit)"
+  }
+ ],
+ "lmr_gates_section": {
+  "rsi_cross_enabled": true,
+  "zones_count": 262,
+  "zones_total_bars": 5772,
+  "zones_sample_head": [
+   {
+    "start_bar": 388,
+    "end_bar": 388,
+    "start_iso": "2021-02-01T06:28:00Z",
+    "end_iso": "2021-02-01T06:28:00Z",
+    "bars": 1
+   },
+   {
+    "start_bar": 391,
+    "end_bar": 391,
+    "start_iso": "2021-02-01T06:31:00Z",
+    "end_iso": "2021-02-01T06:31:00Z",
+    "bars": 1
+   },
+   {
+    "start_bar": 400,
+    "end_bar": 401,
+    "start_iso": "2021-02-01T06:40:00Z",
+    "end_iso": "2021-02-01T06:41:00Z",
+    "bars": 2
+   },
+   {
+    "start_bar": 526,
+    "end_bar": 529,
+    "start_iso": "2021-02-01T08:46:00Z",
+    "end_iso": "2021-02-01T08:49:00Z",
+    "bars": 4
+   },
+   {
+    "start_bar": 535,
+    "end_bar": 754,
+    "start_iso": "2021-02-01T08:55:00Z",
+    "end_iso": "2021-02-01T12:34:00Z",
+    "bars": 220
+   },
+   {
+    "start_bar": 756,
+    "end_bar": 781,
+    "start_iso": "2021-02-01T12:36:00Z",
+    "end_iso": "2021-02-01T13:01:00Z",
+    "bars": 26
+   },
+   {
+    "start_bar": 794,
+    "end_bar": 794,
+    "start_iso": "2021-02-01T13:14:00Z",
+    "end_iso": "2021-02-01T13:14:00Z",
+    "bars": 1
+   },
+   {
+    "start_bar": 810,
+    "end_bar": 849,
+    "start_iso": "2021-02-01T13:30:00Z",
+    "end_iso": "2021-02-01T14:09:00Z",
+    "bars": 40
+   },
+   {
+    "start_bar": 870,
+    "end_bar": 871,
+    "start_iso": "2021-02-01T14:30:00Z",
+    "end_iso": "2021-02-01T14:31:00Z",
+    "bars": 2
+   },
+   {
+    "start_bar": 873,
+    "end_bar": 932,
+    "start_iso": "2021-02-01T14:33:00Z",
+    "end_iso": "2021-02-01T15:32:00Z",
+    "bars": 60
+   },
+   {
+    "start_bar": 934,
+    "end_bar": 936,
+    "start_iso": "2021-02-01T15:34:00Z",
+    "end_iso": "2021-02-01T15:36:00Z",
+    "bars": 3
+   },
+   {
+    "start_bar": 938,
+    "end_bar": 938,
+    "start_iso": "2021-02-01T15:38:00Z",
+    "end_iso": "2021-02-01T15:38:00Z",
+    "bars": 1
+   },
+   {
+    "start_bar": 941,
+    "end_bar": 941,
+    "start_iso": "2021-02-01T15:41:00Z",
+    "end_iso": "2021-02-01T15:41:00Z",
+    "bars": 1
+   },
+   {
+    "start_bar": 23818,
+    "end_bar": 23818,
+    "start_iso": "2021-02-17T14:17:00Z",
+    "end_iso": "2021-02-17T14:17:00Z",
+    "bars": 1
+   },
+   {
+    "start_bar": 23824,
+    "end_bar": 23826,
+    "start_iso": "2021-02-17T14:23:00Z",
+    "end_iso": "2021-02-17T14:25:00Z",
+    "bars": 3
+   },
+   {
+    "start_bar": 23860,
+    "end_bar": 23860,
+    "start_iso": "2021-02-17T14:59:00Z",
+    "end_iso": "2021-02-17T14:59:00Z",
+    "bars": 1
+   },
+   {
+    "start_bar": 23870,
+    "end_bar": 23870,
+    "start_iso": "2021-02-17T15:09:00Z",
+    "end_iso": "2021-02-17T15:09:00Z",
+    "bars": 1
+   },
+   {
+    "start_bar": 23947,
+    "end_bar": 23997,
+    "start_iso": "2021-02-17T16:26:00Z",
+    "end_iso": "2021-02-17T17:16:00Z",
+    "bars": 51
+   },
+   {
+    "start_bar": 24143,
+    "end_bar": 24160,
+    "start_iso": "2021-02-17T19:42:00Z",
+    "end_iso": "2021-02-17T19:59:00Z",
+    "bars": 18
+   },
+   {
+    "start_bar": 24162,
+    "end_bar": 24174,
+    "start_iso": "2021-02-17T20:01:00Z",
+    "end_iso": "2021-02-17T20:13:00Z",
+    "bars": 13
+   }
+  ],
+  "rsi_cross_hold": null,
+  "counts": {
+   "gate_bars": 1317,
+   "macd_ok_bars": 63518,
+   "rsi_ok_bars": 33668,
+   "rsi_cross_ups": 175,
+   "gate_intervals": 96,
+   "rsi_cross_ok_bars": 20728,
+   "rsi_cross_shaded_zones": 262,
+   "rsi_cross_up_events": 518,
+   "rsi_cross_down_events": 517,
+   "exit_macd_neg_bars": 45441,
+   "exit_macd_neg_hit_bars": 44567,
+   "entry_macd_ok_bars": 41370
+  },
+  "params_echo": null,
+  "conditions": {
+   "macd_ok": "MACD(3D 5/11/4).line > MACD(1D 12/26/4).line — حي",
+   "rsi_ok": "RSI(1D 10/14/2) > 50 — اختراق صعودي باقٍ فوق المستوى — حي",
+   "rsi_cross_ok": "RSI(1H 14/14/2) > RSI(1D 10/14/2) — حي (دخول + خروج فوري عند الكسر)",
+   "exit_macd": "خط MACD(4h 12/26/4) تحت خط إشارته ∧ خط MACD(1h 12/26/4) تحت خط إشارته (بغض النظر عن الصفر — نمط ماكدي البوابة) لمدة 2 شمعة متتالية — حي (LIVE1) ⇒ lmr_exit_macd_neg_hit=1 (خروج)",
+   "entry_macd": "خط MACD(4h 12/26/4) فوق خط إشارته ∧ خط MACD(1h 12/26/4) فوق خط إشارته (بغض النظر عن الصفر — نمط ماكدي البوابة) — حي (LIVE1) ⇒ lmr_entry_macd_ok=1 (تُكمَل بقية الفحوص والشروط الباقية ويكون شراء؛ السلبية أو التعاكس أو عدم الجاهزية يمنع الدخول)"
+  }
+ },
+ "structure": {
+  "structure_mtf": {
+   "enabled": true,
+   "requested_resolution": "15m",
+   "resolution": "15m",
+   "htf_bars": 10137,
+   "base_bars": 152036
+  },
+  "pivots_total": 0,
+  "pivots_probe_window": []
+ },
+ "column_sample_around_reference": {
+  "reference": "2021-04-05T16:50:00Z (إشارة صاحب القرار)",
+  "meta": {
+   "source": "lmr_gates",
+   "available": []
+  },
+  "rows": []
+ }
+}

@@ -70,6 +70,12 @@ class RadarSettings(Base):
     quote_asset = Column(String(8), nullable=False, default="USDT")
     cold_interval_minutes = Column(Integer, nullable=False, default=60)
     hot_scan_interval_minutes = Column(Integer, nullable=False, default=5)
+    # ✅ RADAR-RM1-2545 — مفتاح وضع الماسح:
+    #   rm1_2545 (الافتراضي الجديد): القمع السداسي (LL 15m + EMA 60m +
+    #     RSI-Hold + MACD 3D/1D + MACD 4h/1h + p200 1m + تريلينق + خروج 4h/1h)
+    #   legacy_hh_hl_ema (القديم — موقوف افتراضياً، غير محذوف):
+    #     evaluate_gate1 (HH ∧ HL) + evaluate_gate2 (رصة 50>100>200>350>500)
+    radar_profile = Column(String(32), nullable=False, default="rm1_2545")
     # البوابة 1 — الزقزاج على فريم المسح (§4.4)
     gate1_timeframe = Column(String(8), nullable=False, default="15m")
     gate1_zigzag_length = Column(Integer, nullable=False, default=226)
@@ -110,6 +116,14 @@ class RadarCoinState(Base):
     exited_hot_at = Column(DateTime, nullable=True)
     last_hot_scan_at = Column(DateTime, nullable=True)
     last_signal = Column(JSON, nullable=True)  # آخر إشارة حية للعملة (للعرض بجوارها)
+    # ✅ RADAR-RM1-2545 — تفاصيل البوابات الست الحية (عقد الواجهة §5)
+    # {gate1_ll, gate2_ema_price, gate3_rsi_hold, gate4_macd_3d_1d,
+    #  gate5_macd_4h_1h, gate6_trf_p200, trailing_reclaim, exit_macd_4h_1h}
+    gates_detail = Column(JSON, nullable=True)
+    # ✅ RADAR-RM1-2545 — حالة بوابة التريلينق (TRAIL-RECLAIM-PERSIST1 §2.8)
+    # {active, locked, ref_price, consec_green, ll_level_at_lock,
+    #  last_exit_at, locked_at_ms, line_id, superseded_by}
+    trailing_reclaim_state = Column(JSON, nullable=True)
     updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
 
 
@@ -152,6 +166,10 @@ class RadarSignal(Base):
     price = Column(Float, nullable=False)
     state = Column(String(16), nullable=False, default="live")  # live·invalidated·superseded
     payload = Column(JSON, nullable=True)
+    # ✅ RADAR-RM1-2545 — لقطة الإشارة الكاملة عند البث (عقد الواجهة §5)
+    signal_snapshot = Column(JSON, nullable=True)
+    # ✅ RADAR-RM1-2545 — عقد إدارة الصفقة المرفق (TP 25%@5/10/15 + تريلينق 10%)
+    risk_profile = Column(JSON, nullable=True)
     first_seen_at = Column(DateTime, nullable=False, default=_utcnow)
     last_evaluated_at = Column(DateTime, nullable=False, default=_utcnow)
     ended_at = Column(DateTime, nullable=True)

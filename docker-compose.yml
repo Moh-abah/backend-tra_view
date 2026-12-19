@@ -169,7 +169,7 @@ services:
     command: >
       sh -c "exec celery -A app.celery_app worker --loglevel=info
       --concurrency=${CELERY_WORKER_CONCURRENCY:-2}
-      --max-tasks-per-child=8"
+      --max-tasks-per-child=1"
     env_file:
       - .env
     environment:

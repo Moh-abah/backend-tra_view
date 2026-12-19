@@ -1,0 +1,41 @@
+[
+ {
+  "window": "2021-01-01 → 2021-06-30",
+  "bars": 261476,
+  "gate_open_off": 2321,
+  "gate_open_on": 2321,
+  "blocked_by_new": 0,
+  "entry_pair_positive": 116512,
+  "pair_stats": {
+   "4h_line>0": 161314,
+   "4h_line<0": 100162,
+   "1h_line>0": 148494,
+   "1h_line<0": 112982,
+   "both_negative": 68180,
+   "mixed": 76784
+  },
+  "blocked_by_month": {},
+  "blocked_intervals": 0
+ },
+ {
+  "window": "2021-07-01 → 2021-12-31",
+  "bars": 266009,
+  "gate_open_off": 6626,
+  "gate_open_on": 6267,
+  "blocked_by_new": 359,
+  "entry_pair_positive": 113990,
+  "pair_stats": {
+   "4h_line>0": 161716,
+   "4h_line<0": 104293,
+   "1h_line>0": 146450,
+   "1h_line<0": 119559,
+   "both_negative": 71833,
+   "mixed": 80186
+  },
+  "blocked_by_month": {
+   "2021-10-01": 357,
+   "2021-12-01": 2
+  },
+  "blocked_intervals": 10
+ }
+]

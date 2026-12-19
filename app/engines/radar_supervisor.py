@@ -36,7 +36,23 @@ from app.models.store_models import Candle, MarketSymbol
 from app.services import blacklist_service, candle_store
 from app.services.r70_boot_lock import EngineBootGuard, RADAR_ENGINE_LOCK_KEY
 from app.services.market_catalog import _is_technically_clean
-from app.services.radar_gates import evaluate_gate1, evaluate_gate2
+from app.services.radar_gates import (  # ✅ RADAR-RM1-2545
+    LEGACY_PROFILE,
+    RM1_EMA_BASE,
+    RM1_EMA_MODE,
+    RM1_LMR_PARAMS,
+    RM1_LL_PARAMS,
+    RM1_PROFILE,
+    RM1_RISK_PROFILE,
+    RM1_STRATEGY_LABEL,
+    RM1_TIMEFRAME,
+    evaluate_gate1,
+    evaluate_gate2,
+    evaluate_rm1_gate1_ll,
+    evaluate_rm1_gate2_ema_price,
+    evaluate_rm1_hot_funnel,
+    rm1_trailing_reclaim_defaults,
+)
 from app.services.r70_db import r70_session_maker
 from app.services.signal_freshness import (
     SIGNAL_MAX_CANDLE_LAG,
@@ -45,7 +61,34 @@ from app.services.signal_freshness import (
 
 logger = logging.getLogger(__name__)
 
-VERSION = "r70-radar-1.3.0"
+VERSION = "r70-radar-1.7.0-rm1-2545"
+
+# ✅ LIVE-SYNC1 (2026-11-27) — بوابة سيولة الماسح الحية:
+# أدنى حجم تسعير (دولار/٢٤س) لقبول بث إشارة حية — من شموع حلقة فريم
+# المسح نفسها (بلا طلبات إضافية). عطّلها بـ 0. الافتراضي 100k$.
+import os as _os
+
+try:
+    R70_RADAR_MIN_QUOTE_VOL_24H = float(
+        _os.environ.get("R70_RADAR_MIN_QUOTE_VOL_24H", "100000") or 0)
+except (TypeError, ValueError):
+    R70_RADAR_MIN_QUOTE_VOL_24H = 100000.0
+
+# ✅ STABLECOIN-BAN1: حظر دائم للعملات المستقرة والعملات الورقية المربوطة ($1/EUR)
+# حتى لا تدخل الحارة أبداً ولا تهدر مراكز أو عمولات (مثل USDCUSDT وRWUSDUSDT وUUSDT).
+_STABLECOIN_BAN_BASES: Set[str] = {
+    "USDC", "FDUSD", "TUSD", "USDP", "BUSD", "DAI", "USDD", "USDE",
+    "RWUSD", "RLUSD", "BFUSD", "XUSD", "USD1", "PYUSD", "GUSD", "USDJ",
+    "FRAXUSD", "EURI", "EUR", "AEUR", "GBP", "AUD", "TRY", "BRL",
+    "ARS", "PLN", "RON", "ZAR", "UAH", "U",
+}
+
+
+def _is_banned_stablecoin(symbol: str, quote: str = "USDT") -> bool:
+    s = str(symbol or "").upper().strip()
+    q = str(quote or "USDT").upper().strip()
+    base = s[:-len(q)] if (q and s.endswith(q) and len(s) > len(q)) else s
+    return base in _STABLECOIN_BAN_BASES
 
 
 def _utcnow() -> datetime:
@@ -75,13 +118,17 @@ _STRATEGY_FAMILY_MAP = [
 
 
 def extract_live_strategy(config_snapshot: Dict[str, Any]) -> Dict[str, Any]:
-    """من config_snapshot الربط → {strategy, timeframe, param_overrides}.
+    """من config_snapshot الربط → مواصفات الفحص الحي (§4.6 — بلا إعادة كتابة).
 
-    الغلاف النقي حول دالة الفحص الحي القائمة (§4.6 — بلا إعادة كتابة).
+    ✅ LIVE-SYNC1: تعيد التكوين الكامل حرفياً (strategy_config) + العائلة
+    (source_family) — الوضع الحرفي (verbatim) في live_strategy_service يبني
+    نافذته من التكوين الكامل بدل العائلة المختزلة (أمر المالك 2026-11-27:
+    «يجب أن تكون الإشارات مطابقة بت-بت حرفياً»).
     """
     cfg = config_snapshot or {}
     timeframe = str(cfg.get("timeframe") or "15m")
-    indicators = ((cfg.get("strategy_config") or {}).get("indicators")) or []
+    strategy_config = cfg.get("strategy_config") or {}
+    indicators = (strategy_config.get("indicators")) or []
     ind_name = ""
     params: Dict[str, Any] = {}
     for ind in indicators:
@@ -106,8 +153,13 @@ def extract_live_strategy(config_snapshot: Dict[str, Any]) -> Dict[str, Any]:
         for k in ("trend_periods", "trend_confirm", "trend_gate"):
             if params.get(k) is not None:
                 overrides[k] = params[k]
-    return {"strategy": strategy, "timeframe": timeframe,
-            "param_overrides": overrides or None}
+    return {
+        "strategy": strategy, "timeframe": timeframe,
+        "param_overrides": overrides or None,
+        # ✅ LIVE-SYNC1 — التكوين الكامل حرفياً + العائلة (الوضع الحرفي)
+        "strategy_config": strategy_config,
+        "source_family": strategy,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -157,7 +209,16 @@ class RadarSupervisor:
         # ميزانية جلب الماسح (سقف ذاتي ~40% — محرك بايننس خاص بالماسح)
         from app.services.fetch_engines import BinanceEngine
 
-        self._fetcher = BinanceEngine(rpm=90)
+        # ✅ HOT-DEDICATED-FETCHER1: بوابة جلب مستقلة للمسح الحار (360 rpm)
+        # منفصلة تماماً عن بوابة الدورة الباردة (240 rpm) — المجموع 20% فقط من حد بايننس
+        # حتى لا تقف العملات الحارة في طابور الـ 500 عملة باردة أبداً!
+        self._fetcher = BinanceEngine(rpm=240)
+        # ✅ HOT-SNIPER-TURBO2: بوابة جلب الحار 1500 rpm (25% فقط من سقف بايننس 6000 weight/min)
+        self._hot_fetcher = BinanceEngine(rpm=1500)
+        # ✅ GATE1-RAM-CACHE1: كاش نافذة بوابة 1 (5000 شمعة 15m) بالرام + إلحاق تدريجي لشمعة واحدة كل 15د
+        self._gate1_window_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        # ✅ NO-OLDER-RING-MEM1: ذاكرة سلبية 6س للعملات الحديثة (بلا تاريخ أقدم) تمنع إعادة سحب 1d/3d/4h/1h كل دقيقة!
+        self._ring_no_older_until: Dict[Tuple[str, str], float] = {}
         # إحصاءات
         self.staleness_ms: Optional[int] = None
         # ✅ R70FIX2 — ملاحظة النشاط الجارية (تشخيص الكلب) + حارس دوران الإحياء
@@ -174,21 +235,77 @@ class RadarSupervisor:
         self._cycle_net0: int = 0
         self.cache_rows_estimate: int = -1
         self._cache_write_failures: int = 0
+        # ✅ GATE1-WINDOW — الذاكرة السلبية لرأس نافذة بوابة ١ (6 ساعات):
+        # «الرمز لا يملك تاريخاً أقدم» حقيقة تُتعلّم مرة — لا يُعاد سؤال
+        # بايننس عنها كل دورة. ⚠️ درس GATE1-WINDOW: الغياب ≠ قِدَم — لا
+        # get(sym, 0.0) أبداً (كان يتخطى الفالباك أول 6 ساعات بعد الإقلاع).
+        self._gate1_no_history_until: Dict[str, float] = {}
+        self.cycle_stats["gate1_read_errors"] = 0
+        self._gate1_min_used: int = 10 ** 9
+        # ✅ RADAR-RM1-2545 — صدى الوضع لـ health (بلا استعلام إضافي)
+        self._last_profile_echo: str = LEGACY_PROFILE
+        # ✅ GATE1-WINDOW — الذاكرة السلبية لرأس نافذة بوابة ١ (6 ساعات):
+        # «الرمز لا يملك تاريخاً أقدم» حقيقة تُتعلّم مرة — لا يُعاد سؤال
+        # بايننس عنها كل دورة. ⚠️ درس GATE1-WINDOW: الغياب ≠ قِدَم — لا
+        # get(sym, 0.0) (كان يتخطى الفالباك أول 6 ساعات بعد الإقلاع).
+        self._gate1_no_history_until: Dict[str, float] = {}
+        self.cycle_stats["gate1_read_errors"] = 0
+        self._gate1_min_used: int = 10 ** 9
         # ✅ R70FIX1 — حارس إقلاع عابر للعمليات (محرك واحد عبر كل عمال uvicorn)
         self._boot_guard = EngineBootGuard("radar", RADAR_ENGINE_LOCK_KEY)
 
     # ------------------------------------------------------------------
     # إدارة الخيط والكلب
     # ------------------------------------------------------------------
+    async def _ensure_schema_boot(self) -> None:
+        try:
+            from app.services.r70_db import ensure_radar_schema_once
+
+            await ensure_radar_schema_once()
+        except Exception:  # noqa: BLE001
+            pass
+
     def start(self) -> bool:
+        # ✅ RADAR-RM1-2545 — هجرة الأعمدة الجديدة قبل أول قراءة إعدادات
+        try:
+            import asyncio as _aio
+
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None and loop.is_running():
+                loop.create_task(self._ensure_schema_boot())
+            else:
+                _aio.run(self._ensure_schema_boot())
+        except Exception:  # noqa: BLE001 — الهجرة idempotent: لا تمنع الإقلاع
+            pass
         if self._thread is not None and self._thread.is_alive():
             return False
-        # ✅ R70FIX1 — محرك واحد فقط عبر كل العمال؛ الآخر API فقط (لا ازدواج مسح)
+        # ✅ R70-AUTO-TAKEOVER1 — محرك واحد فقط عبر كل العمال؛ والعامل الآخر يفعّل مراقب
+        # استحواذ ذاتي كل 5ث (نفس liquidity_auto) بحيث لو تعثّر أو أُعيد تشغيل العامل الأول
+        # يستلم هذا العامل الماسح تلقائياً خلال ثوانٍ دون أي توقف أبداً!
+        if not hasattr(self, "_standby_stop"):
+            self._standby_stop = threading.Event()
+        if not hasattr(self, "_standby_thread"):
+            self._standby_thread = None
         if not self._boot_guard.try_acquire():
+            self._standby_stop.clear()
+            if self._standby_thread is None or not self._standby_thread.is_alive():
+                self._standby_thread = threading.Thread(
+                    target=self._standby_takeover_loop,
+                    name="r70-radar-standby",
+                    daemon=True,
+                )
+                self._standby_thread.start()
             logger.info(
-                "🛰️ R70 محرك الماسح يعمل في عامل آخر — هذا العامل API فقط (لا ازدواج)"
+                "🛰️ R70 محرك الماسح يعمل في عامل آخر — تفعيل مراقب الاستحواذ الذاتي (يقلع تلقائياً عند تحرر القفل)"
             )
             return True
+        self._launch_supervisor_threads()
+        return True
+
+    def _launch_supervisor_threads(self) -> None:
         self._stop_flag.clear()
         self.running = True
         if self.started_at is None:
@@ -203,10 +320,25 @@ class RadarSupervisor:
             )
             self._watchdog.start()
         logger.info("🛰️ R70 محرك الماسح أقلع (خيط مشرف + كلب مراقبة)")
-        return True
+
+    def _standby_takeover_loop(self) -> None:
+        while not self._standby_stop.wait(5.0):
+            if self._thread is not None and self._thread.is_alive():
+                return
+            try:
+                if self._boot_guard.try_acquire():
+                    logger.warning(
+                        "🛰️ R70 الاستحواذ الذاتي نجح — تحرر القفل وأقلع محرك الماسح هنا تلقائياً!"
+                    )
+                    self._launch_supervisor_threads()
+                    return
+            except Exception:  # noqa: BLE001
+                logger.debug("r70-radar-standby check failed", exc_info=True)
 
     def stop(self) -> bool:
         self.running = False
+        if hasattr(self, "_standby_stop"):
+            self._standby_stop.set()
         try:
             self._boot_guard.release()
         except Exception:  # noqa: BLE001
@@ -482,12 +614,248 @@ class RadarSupervisor:
     #: طول حلقة الإطار الأعلى (EMA 500 + هامش)
     HTF_RING_SIZE = 700
 
+    # ✅ GATE1-WINDOW (2026-11-29) — نافذة بوابة ١ الكبرى: آلة LuxAlgo لا
+    # تسجل محوراً إلا عند انقلاب النظام والعملة الصاعدة تبقى بنظام واحد
+    # آلاف الشموع — 1400 شمعة أعطت 155/500 null بلا سبب. الحل: نافذة
+    # كبيرة تُبنى بدمج بلا تكرار (حلقة الماسح ← متجر الإنتاج قراءة فقط
+    # ← كاش الماسح ← بايننس للرأس الناقص فقط) — قابلة للضبط بلا نشر.
+    GATE1_WINDOW_CANDLES = 5000
+    GATE1_WINDOW_ENV = "R70_RADAR_GATE1_WINDOW"
+    GATE1_WINDOW_NEG_MEM_SEC = 6 * 3600.0
+
+    def _gate1_window_target(self) -> int:
+        """حجم نافذة بوابة ١ الفعلي — env ضمن 1400..15000 (قرار تشغيلي)."""
+        try:
+            v = int(float(_os.environ.get(self.GATE1_WINDOW_ENV) or self.GATE1_WINDOW_CANDLES))
+        except (TypeError, ValueError):
+            v = self.GATE1_WINDOW_CANDLES
+        return max(1400, min(15000, v))
+
+    async def _gate1_window(
+        self, symbol: str, s: RadarSettings, fetcher=None, *, use_ram_cache: bool = False
+    ) -> Dict[str, Any]:
+        """✅ GATE1-WINDOW — نافذة شموع كبرى لبوابة ١ بلا تكرار ولا نامية.
+
+        الدمج (الأحدث يكسب): حلقة الماسح ← متجر الإنتاج (قراءة فقط §4.9)
+        ← كاش الماسح ← بايننس للرأس الناقص فقط (يُخزّن بالكاش فوراً).
+        حارس المغلقة فقط: open_time > now-step تُستبعد (لا repaint — نفس
+        عقد live). فشل أي مصدر = عدّاد gate1_read_errors (لا ابتلاع صامت)
+        — والرمز الذي أثبت بايننس أنه بلا تاريخ أقدم يُتخطى في الفالباك
+        6 ساعات (ذاكرة سلبية: الغياب ≠ قِدَم).
+        """
+        tf = s.gate1_timeframe
+        step = candle_store.tf_ms(tf)
+        target = self._gate1_window_target()
+        now_ms = int(time.time() * 1000)
+        closed_until = now_ms - step  # حارس المغلقة فقط
+        closed_bucket = (closed_until // step) * step
+        from_ms = closed_until - target * step
+
+        # ✅ GATE1-RAM-CACHE2 — سرعة فائقة للماسح الحار فقط (لا يُطردها _cold_cycle ولا تكسرها فجوات الأسهم!)
+        _cache_key = (symbol, tf)
+        _cached = self._gate1_window_cache.get(_cache_key) if use_ram_cache else None
+        if _cached is not None:
+            if _cached.get("closed_bucket") == closed_bucket and _cached.get("target") == target:
+                return _cached["result"]
+            # إلحاق تدريجي للشمعة/الشموع المغلقة الجديدة من حلقة الماسح بدون قراءة 5000 صف من DB
+            # (يعمل أيضاً مع الأسهم المرمّزة *BUSDT التي تتوقف خارج ساعات التداول لأكثر من ساعة!)
+            _ring_inc = self._rings.get((symbol, tf))
+            _prev_last = int(_cached.get("last_open") or 0)
+            if _ring_inc is not None and _ring_inc.candles and _prev_last > 0:
+                _new_closed = [
+                    dict(c) for c in _ring_inc.candles
+                    if _prev_last < int(c.get("open_time") or 0) <= closed_until
+                ]
+                if _new_closed:
+                    _prev_list = _cached["result"]["candles"]
+                    _comb = (_prev_list + _new_closed)[-target:]
+                    _res_inc = {
+                        "candles": _comb,
+                        "window_candles": target,
+                        "candles_used": len(_comb),
+                        "sources": list(_cached["result"].get("sources") or ["scanner_ring"]),
+                        "read_errors": 0,
+                    }
+                    self._gate1_window_cache[_cache_key] = {
+                        "closed_bucket": closed_bucket,
+                        "target": target,
+                        "last_open": int(_comb[-1]["open_time"]),
+                        "result": _res_inc,
+                    }
+                    return _res_inc
+                # لم تُغلق شمعة جديدة في الحلقة بعد (مثلاً سوق الأسهم مغلق) — نُعيد الكاش الحالي فوراً!
+                _cached["closed_bucket"] = closed_bucket
+                return _cached["result"]
+
+        sources: List[str] = []
+        read_errors = 0
+        merged: Dict[int, Dict] = {}
+        # (1) حلقة الماسح (الأحدث)
+        try:
+            ring = self._rings.get((symbol, tf))
+            if ring is not None and ring.candles:
+                for c in ring.candles:
+                    t = int(c.get("open_time") or 0)
+                    if from_ms <= t <= closed_until:
+                        merged[t] = dict(c)
+                if merged:
+                    sources.append("scanner_ring")
+        except Exception:  # noqa: BLE001
+            read_errors += 1
+        # (2) متجر الإنتاج (قراءة فقط §4.9)
+        try:
+            rows = await candle_store.read_range(symbol, tf, from_ms, closed_until)
+            added_store = 0
+            for c in rows or []:
+                t = int(c.get("open_time") or 0)
+                if from_ms <= t <= closed_until and t not in merged:
+                    merged[t] = {"open_time": t, "open": float(c["open"]),
+                                 "high": float(c["high"]),
+                                 "low": float(c["low"]),
+                                 "close": float(c["close"]),
+                                 "volume": float(c.get("volume") or 0.0)}
+                    added_store += 1
+            if added_store:
+                sources.append("prod_store")
+        except Exception:  # noqa: BLE001
+            read_errors += 1
+        # (3) كاش الماسح الخاص
+        try:
+            cache_rows = await self._read_cache_range(
+                symbol, tf, from_ms, closed_until)
+            added_cache = 0
+            for c in cache_rows or []:
+                t = int(c.get("open_time") or 0)
+                if t not in merged:
+                    merged[t] = dict(c)
+                    added_cache += 1
+            if added_cache:
+                sources.append("radar_cache")
+        except Exception:  # noqa: BLE001
+            read_errors += 1
+        # (4) بايننس للرأس الناقص فقط (+ تخزين بالكاش + ذاكرة سلبية 6س)
+        need_head = bool(not merged) or (
+            min(merged) - from_ms > 2 * step if merged else True)
+        if need_head:
+            mono = time.monotonic()
+            until = self._gate1_no_history_until.get(symbol)
+            if until is None or mono >= until:
+                try:
+                    _fx = fetcher or self._fetcher
+                    fetched = await _fx.fetch_range(
+                        symbol, tf, from_ms, closed_until)
+                    new_ones = []
+                    for c in fetched or []:
+                        t = int(c.get("open_time") or 0)
+                        if from_ms <= t <= closed_until and t not in merged:
+                            merged[t] = dict(c)
+                            new_ones.append(c)
+                    if new_ones:
+                        sources.append("binance_head")
+                        await self._write_cache_batch(symbol, tf, new_ones)
+                    if 0 < len(merged) < target * 0.6:
+                        # رأس قصير رغم طلب النافذة كاملة ⇒ لا تاريخ أقدم
+                        self._gate1_no_history_until[symbol] = (
+                            mono + self.GATE1_WINDOW_NEG_MEM_SEC)
+                except Exception:  # noqa: BLE001
+                    read_errors += 1
+        # (5) ✅ GATE1-TAIL-FRESH1 (إصلاح فادح — سبب تفويت ARKUSDT +225%!):
+        # الفحص (4) كان يفحص الرأس القديم فقط (min(merged)) ويتجاهل الذيل
+        # الحديث (max(merged))، فكانت العملات الباردة تُفحص بشموع قديمة من
+        # الكاش بسعر قديم رغم انفجارها! الآن: إذا كانت أحدث شمعة مغلقة ناقصة
+        # (closed_until - max(merged) >= step) نجلب الذيل الناقص فوراً من بايننس
+        # ونحدّث الحلقة والكاش.
+        need_tail = (not merged) or ((closed_until - max(merged)) >= step)
+        if need_tail:
+            tail_from = (max(merged) + step) if merged else from_ms
+            try:
+                _fx = fetcher or self._fetcher
+                fetched_tail = await _fx.fetch_range(
+                    symbol, tf, tail_from, closed_until)
+                tail_new = []
+                for c in fetched_tail or []:
+                    t = int(c.get("open_time") or 0)
+                    if from_ms <= t <= closed_until and t not in merged:
+                        merged[t] = dict(c)
+                        tail_new.append(c)
+                if tail_new:
+                    sources.append("binance_tail")
+                    await self._write_cache_batch(symbol, tf, tail_new)
+                    try:
+                        ring = self._rings.get((symbol, tf))
+                        if ring is not None:
+                            seen = ring.last_open
+                            for c in sorted(
+                                tail_new,
+                                key=lambda x: int(x.get("open_time") or 0),
+                            ):
+                                ct = int(c.get("open_time") or 0)
+                                if seen is None or ct > seen:
+                                    ring.candles.append(c)
+                                    ring.last_open = ct
+                                    seen = ct
+                    except Exception:  # noqa: BLE001
+                        pass
+            except Exception:  # noqa: BLE001
+                read_errors += 1
+        if read_errors:
+            self.cycle_stats["gate1_read_errors"] = (
+                self.cycle_stats.get("gate1_read_errors", 0) + read_errors)
+        ordered = [merged[t] for t in sorted(merged)]
+        if ordered:
+            self._gate1_min_used = min(self._gate1_min_used, len(ordered))
+        _res_full = {
+            "candles": ordered,
+            "window_candles": target,
+            "candles_used": len(ordered),
+            "sources": sources,
+            "read_errors": read_errors,
+            "short_history": bool(0 < len(ordered) < target * 0.6),
+        }
+        if ordered and use_ram_cache:
+            # حد أقصى 250 عملة حارة في كاش الرام (محمي من طرد الدورة الباردة _cold_cycle!)
+            if len(self._gate1_window_cache) >= 250 and _cache_key not in self._gate1_window_cache:
+                try:
+                    self._gate1_window_cache.pop(next(iter(self._gate1_window_cache)))
+                except Exception:
+                    pass
+            self._gate1_window_cache[_cache_key] = {
+                "closed_bucket": closed_bucket,
+                "target": target,
+                "last_open": int(ordered[-1]["open_time"]),
+                "result": _res_full,
+            }
+        return _res_full
+
     def _ring_size_for(self, timeframe: str, settings) -> int:
         return (self.SCAN_RING_SIZE if timeframe == settings.gate1_timeframe
                 else self.HTF_RING_SIZE)
 
+    # ------------------------------------------------------------------
+    # ✅ RADAR-RM1-2545 — وضع الماسح + أحجام حلقات الوضع الجديد
+    # ------------------------------------------------------------------
+    _last_profile_echo: str = LEGACY_PROFILE
+
+    def _profile_of(self, s) -> str:
+        """وضع الماسح من الإعدادات (rm1_2545 افتراضياً بعد الهجرة)."""
+        prof = str(getattr(s, "radar_profile", None) or LEGACY_PROFILE)
+        prof = prof if prof in (RM1_PROFILE, LEGACY_PROFILE) else LEGACY_PROFILE
+        self._last_profile_echo = prof
+        return prof
+
+    #: حلقات الوضع الجديد: 1m (p200 يحتاج ~1200) · 1h=800 (EMA200+RSI) ·
+    #: 4h=220 · 1d=200 (إحماء 180 يوماً) · 3d=80 (إحماء 240 يوماً)
+    # ✅ HOT-SNIPER-TURBO2: 3500 شمعة 1m (= 58.3 ساعة — تضمن تكوّن p200 100% + PumpGuard 24س + LL 1m + LMR)
+    RM1_RING_SIZES = {"1m": 3500, "1h": 800, "4h": 220, "1d": 200, "3d": 80}
+
+    def _ring_size_for_rm1(self, timeframe: str, s) -> int:
+        if timeframe == s.gate1_timeframe:
+            return self.SCAN_RING_SIZE  # 15m — النافذة الكبرى تكمّلها _gate1_window
+        return self.RM1_RING_SIZES.get(timeframe, self.HTF_RING_SIZE)
+
     async def _ensure_ring(self, symbol: str, timeframe: str,
-                           min_candles: Optional[int] = None) -> _CandleRing:
+                           min_candles: Optional[int] = None,
+                           fetcher=None) -> _CandleRing:
         self._touch(f"ring:{symbol}:{timeframe}")
         s = await self.get_settings()
         size = self._ring_size_for(timeframe, s)
@@ -537,7 +905,8 @@ class RadarSupervisor:
                     now_ms - max(min_candles, size) * step
                 )
                 if start_ms <= now_ms - step:
-                    fetched = await self._fetcher.fetch_range(
+                    _fx = fetcher or self._fetcher
+                    fetched = await _fx.fetch_range(
                         symbol, timeframe, start_ms, now_ms - step
                     )
                     new_ones: List[Dict] = []
@@ -550,6 +919,9 @@ class RadarSupervisor:
                     # ✅ R70FIX2 — خزّن الجديد في كاش الماسح (استئناف الإقلاع)
                     if new_ones:
                         await self._write_cache_batch(symbol, timeframe, new_ones)
+                    elif ring.candles and timeframe == "15m":
+                        # سهم/عملة متوقفة التداول مؤقتاً — لا نُعيد ضرب بايننس كل دقيقة (هدنة 3 دقائق)
+                        ring.last_fetch_mono = time.monotonic() + 180.0
                     # ✅ R70FIX3 — محاسبة الجلب: كامل (بارد) أم فارق (استئناف)
                     if self._cycle_open:
                         if had_candles:
@@ -648,17 +1020,23 @@ class RadarSupervisor:
                 if dialect_name == "postgresql":
                     from sqlalchemy.dialects.postgresql import insert as d_insert
 
-                    stmt = d_insert(RadarCandleCache).values(rows)
-                    stmt = stmt.on_conflict_do_nothing(
-                        index_elements=list(conflict))
-                    await session.execute(stmt)
+                    # ✅ PG-CHUNK-32K1: asyncpg يرفض > 32,767 معاملاً في استعلام واحد
+                    # (5000 شمعة × 9 أعمدة = 45,000!) — التجزئة على 1000 صف = 9,000 معامل فقط.
+                    for i in range(0, len(rows), 1000):
+                        chunk = rows[i:i + 1000]
+                        stmt = d_insert(RadarCandleCache).values(chunk)
+                        stmt = stmt.on_conflict_do_nothing(
+                            index_elements=list(conflict))
+                        await session.execute(stmt)
                 elif dialect_name == "sqlite":
                     from sqlalchemy.dialects.sqlite import insert as d_insert
 
-                    stmt = d_insert(RadarCandleCache).values(rows)
-                    stmt = stmt.on_conflict_do_nothing(
-                        index_elements=list(conflict))
-                    await session.execute(stmt)
+                    for i in range(0, len(rows), 1000):
+                        chunk = rows[i:i + 1000]
+                        stmt = d_insert(RadarCandleCache).values(chunk)
+                        stmt = stmt.on_conflict_do_nothing(
+                            index_elements=list(conflict))
+                        await session.execute(stmt)
                 else:
                     times = sorted({r["open_time"] for r in rows})
                     existing = set((await session.execute(
@@ -686,8 +1064,11 @@ class RadarSupervisor:
                 logger.debug("radar cache write %s %s failed (non-fatal)",
                              symbol, timeframe)
 
-    async def _trim_candle_cache(self, days: int = 45) -> None:
+    async def _trim_candle_cache(self, days: int = 60) -> None:
         """تقليم كاش الماسح: الأقدم من N يوماً يُحذف (حجم محدود دائماً).
+
+        ✅ GATE1-WINDOW — 45 → 60 يوماً: نافذة 5000×15m ≈ 52 يوماً يجب أن
+        تبقى مغطاة وإلا أُعيد جلب الرأس من بايننس كل دورة باردة.
 
         ✅ R70FIX3 — بعد التقليم يُحدَّث cache_rows_estimate (يُعرض في health)
         ويُسجّل حجم الكاش النهائي في السجل — رؤية كاملة بلا تخمين.
@@ -732,7 +1113,13 @@ class RadarSupervisor:
                     continue
                 await self._cold_cycle(s)
                 self._last_cold_cycle = _utcnow()
-                await asyncio.sleep(max(60, int(s.cold_interval_minutes) * 60))
+                # ✅ COLD-CONTINUOUS-5M1: في وضع rm1_2545 لا ننام 60 دقيقة بين الدورات!
+                # السقف 5 دقائق فقط (بين إغلاقات 15m الجلب = 0 طلب، وعند إغلاق 15m
+                # يُحدَّث كامل الـ 512 عملة خلال ~1.7 دقيقة بـ GATE1-TAIL-FRESH1).
+                _cold_min = int(s.cold_interval_minutes)
+                if self._profile_of(s) == RM1_PROFILE and _cold_min > 5:
+                    _cold_min = 5
+                await asyncio.sleep(max(60, _cold_min * 60))
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
@@ -740,6 +1127,9 @@ class RadarSupervisor:
                 await asyncio.sleep(60.0)
 
     async def _cold_cycle(self, s: RadarSettings) -> None:
+        # ✅ RADAR-RM1-2545 — مفتاح الوضع: القمع السداسي أو الوضع القديم
+        if self._profile_of(s) == RM1_PROFILE:
+            return await self._cold_cycle_rm1(s)
         t0 = time.monotonic()
         # ✅ R70FIX3 — محاسبة دورة نظيفة: جلب كامل/فوارق/إصابات كاش/طلبات شبكة
         # تُصفَّر هنا وتُعرض في سجل الإكمال وفي health — الثبات مرئي رقمياً.
@@ -760,7 +1150,7 @@ class RadarSupervisor:
             )).scalars().all()
         universe: List[str] = []
         for r in rows:
-            if r.base.upper() in bl:
+            if r.base.upper() in bl or r.base.upper() in _STABLECOIN_BAN_BASES:
                 continue
             clean, _ = _is_technically_clean(r.base, r.quote, r.status)
             if clean:
@@ -806,11 +1196,28 @@ class RadarSupervisor:
             if state is None:
                 continue
             self._touch(f"cold:{sym}")
-            g1ring = await self._ensure_ring(sym, s.gate1_timeframe)
+            # ✅ GATE1-WINDOW — تقييم بوابة ١ على النافذة الكبرى (لا حلقة
+            # 1400): المحاور الحديثة مستقلة عن بداية النافذة (مثبت بت-بت
+            # على 3000/5000/8000/11520/15000) — والعملة الصاعدة تبقى بنظام
+            # واحد آلاف الشموع فتحتاج انقلابات نظام مغطاة.
+            g1w = await self._gate1_window(sym, s)
             g2ring = await self._ensure_ring(sym, s.gate2_htf_timeframe)
             g1 = evaluate_gate1(
-                list(g1ring.candles), gate1_len, s.gate1_tolerance_pct
+                g1w["candles"], gate1_len, s.gate1_tolerance_pct
             )
+            # خرائط السبب بمفردات المالك (ok | hh_hl_failed |
+            # insufficient_pivots | no_candles) + تشخيص النافذة
+            _g1_reason_map = {
+                "hh_and_hl": "ok",
+                "lower_low": "hh_hl_failed", "lower_high": "hh_hl_failed",
+                "lower_low_and_lower_high": "hh_hl_failed",
+                "structure_not_confirmed": "hh_hl_failed",
+                "insufficient_pivots": "insufficient_pivots",
+            }
+            g1["reason"] = _g1_reason_map.get(str(g1.get("reason")), "no_candles")
+            g1["candles_used"] = g1w["candles_used"]
+            g1["window_candles"] = g1w["window_candles"]
+            g1["sources"] = g1w["sources"]
             g2 = evaluate_gate2(
                 list(g2ring.candles), ema_periods,
                 s.gate2_ordering, s.gate2_min_seats,
@@ -824,6 +1231,11 @@ class RadarSupervisor:
                 "last_high": g1["last_high"], "prev_high": g1["prev_high"],
                 "last_low": g1["last_low"], "prev_low": g1["prev_low"],
                 "checked_at": _iso(now), "reason": g1["reason"],
+                # ✅ GATE1-WINDOW — تشخيص النافذة (يظهر في /cold و/hot)
+                "candles_used": g1.get("candles_used"),
+                "window_candles": g1.get("window_candles"),
+                "pivots_count": g1.get("pivots_count"),
+                "sources": g1.get("sources"),
             }
             g2_info = {
                 "ema_values": g2["ema_values"],
@@ -881,6 +1293,952 @@ class RadarSupervisor:
         self._cycle_open = False
         # ✅ R70FIX2 — تقليم كاش الماسح بعد كل دورة (حجم محدود دائماً)
         await self._trim_candle_cache()
+
+    # ------------------------------------------------------------------
+    # ✅ RADAR-RM1-2545 — الدورة الباردة للقمع السداسي (LL 15m + EMA 60m)
+    # ------------------------------------------------------------------
+    async def _ensure_ring_rm1(self, symbol: str, timeframe: str,
+                                min_candles: Optional[int] = None,
+                                fetcher=None) -> "_CandleRing":
+        """حلقة الوضع الجديد بأحجام rm1 (1m=1600 · 1h=800 · ...) — نفس
+        آلية التمديد الحي والكاش، بحجم يناسب إحماء كل مؤشر.""" 
+        self._touch(f"ring:{symbol}:{timeframe}")
+        s = await self.get_settings()
+        key = (symbol, timeframe)
+        ring = self._rings.get(key)
+        size = self._ring_size_for_rm1(timeframe, s)
+        if ring is None:
+            ring = _CandleRing(maxlen=size)
+            self._rings[key] = ring
+        elif ring.candles.maxlen != size:
+            fresh = _CandleRing(maxlen=size)
+            fresh.candles.extend(list(ring.candles)[-size:])
+            fresh.last_open = ring.last_open
+            fresh.last_fetch_mono = ring.last_fetch_mono
+            self._rings[key] = ring = fresh
+        # تمديد حي (نفس منطق _ensure_ring لكن بحجم rm1)
+        step = candle_store.tf_ms(timeframe)
+        now_ms = int(time.time() * 1000)
+        need = int(min_candles or size)
+        _no_older_exp = self._ring_no_older_until.get(key)
+        _known_short = (_no_older_exp is not None and time.monotonic() < _no_older_exp)
+        underfilled = (len(ring.candles) < min(need, size) - 50) and not _known_short
+        # ✅ HOT-SNIPER-TURBO1 — كاش ذكي للفريمات الكبرى (4h=5د · 1d/3d=15د) لأن السعر الحي
+        #   _hot_live_close يُحدّث الشمعة الجارية لحظياً داخل evaluate_rm1_hot_funnel (توفير ~75% من REST)
+        _min_refetch_sec = 5.0
+        if not underfilled and ring.candles:
+            if timeframe == "4h":
+                _min_refetch_sec = 300.0
+            elif timeframe in ("1d", "3d"):
+                _min_refetch_sec = 900.0
+            elif timeframe == "1h":
+                _min_refetch_sec = 60.0
+        stale = (
+            not ring.candles
+            or underfilled
+            or (ring.last_open is not None and now_ms - ring.last_open > 2 * step)
+        )
+        if stale and (time.monotonic() - ring.last_fetch_mono) > _min_refetch_sec:
+            ring.last_fetch_mono = time.monotonic()
+            try:
+                if not ring.candles or underfilled:
+                    from_ms = now_ms - need * step
+                    candles = []
+                    try:
+                        candles = await candle_store.read_range(
+                            symbol, timeframe, from_ms, now_ms)
+                    except Exception:  # noqa: BLE001
+                        candles = []
+                    merged = {c["open_time"]: c for c in candles}
+                    for c in await self._read_cache_range(
+                            symbol, timeframe, from_ms, now_ms):
+                        merged.setdefault(c["open_time"], c)
+                    for c in list(ring.candles):
+                        merged.setdefault(c["open_time"], c)
+                    # لو ما زال أقل من المطلوب (مثلاً 1m لترند p200) نجلب الفجوة الأقدم من بايننس
+                    if len(merged) < min(need, size) - 50:
+                        _oldest_have = min(merged) if merged else (now_ms - step)
+                        if from_ms < _oldest_have - step:
+                            _fx = fetcher or self._fetcher
+                            _backfill = await _fx.fetch_range(
+                                symbol, timeframe, from_ms, _oldest_have - step)
+                            if _backfill:
+                                await self._write_cache_batch(symbol, timeframe, _backfill)
+                                for c in _backfill:
+                                    merged.setdefault(c["open_time"], c)
+                            # ✅ NO-OLDER-RING-MEM1: إذا بقي العدد أقل من المطلوب بعد سؤال بايننس ⇒ عملة حديثة (ذاكرة 6س)
+                            if len(merged) < min(need, size) - 50:
+                                self._ring_no_older_until[key] = time.monotonic() + 21600.0
+                    if merged:
+                        ordered = [merged[t] for t in sorted(merged)]
+                        ring.candles.clear()
+                        ring.candles.extend(ordered)
+                        ring.last_open = ordered[-1]["open_time"]
+                start_ms = (ring.last_open + step) if ring.last_open is not None else (
+                    now_ms - need * step)
+                if start_ms <= now_ms - step:
+                    _fx = fetcher or self._fetcher
+                    fetched = await _fx.fetch_range(
+                        symbol, timeframe, start_ms, now_ms - step)
+                    new_ones = []
+                    seen = ring.last_open
+                    for c in fetched:
+                        if seen is None or c["open_time"] > seen:
+                            ring.candles.append(c)
+                            ring.last_open = c["open_time"]
+                            new_ones.append(c)
+                    if new_ones:
+                        await self._write_cache_batch(symbol, timeframe, new_ones)
+                        if self._cycle_open:
+                            self.cycle_stats["delta"] += 1
+                            self.cycle_stats["net_new"] += len(new_ones)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("radar rm1 ring %s %s: %s", symbol, timeframe, exc)
+        return ring
+
+    async def _cold_cycle_rm1(self, s: RadarSettings) -> None:
+        """القسم البارد rm1_2545: بوابتان سريعتان فقط لكل السوق النظيف.
+
+        البوابة 1: تجاوز قمة أدنى قاع LL (زقزاق 15m · طول 100 · شمعتان
+        خضراوان · LL-RELOCK1) — على نافذة GATE1-WINDOW الكبرى.
+        البوابة 2: close الحي فوق EMA 50/100/200 على 60m بلا أي ترتيب
+        (hierarchical · base=999). اجتياز البوابتين معاً ⇒ ترقية HOT؛
+        كسر أيٍّ منهما ⇒ طرد فوري (broke_ll_gate / broke_ema_price_gate /
+        broke_both). أي عملة تفشل تبقى COLD بلا أي جلب RSI/MACD/1m.
+        """
+        t0 = time.monotonic()
+        self.cycle_stats = {"full": 0, "delta": 0, "cache_hits": 0,
+                            "net_new": 0, "gate1_read_errors": 0}
+        self._cycle_net0 = int(self._fetcher.chunks_fetched)
+        self._cycle_open = True
+        from app.services import market_catalog
+
+        await market_catalog.startup_refresh()
+        bl = await blacklist_service.active_bases()
+        maker = r70_session_maker()
+        async with maker() as session:
+            rows = (await session.execute(
+                select(MarketSymbol).where(MarketSymbol.quote == s.quote_asset)
+            )).scalars().all()
+        universe: List[str] = []
+        for r in rows:
+            if r.base.upper() in bl or r.base.upper() in _STABLECOIN_BAN_BASES:
+                continue
+            clean, _ = _is_technically_clean(r.base, r.quote, r.status)
+            if clean:
+                universe.append(r.symbol)
+        await self.sync_bindings()
+        bound_map = await self._bound_map()
+        async with maker() as session:
+            existing = {r.symbol: r for r in (await session.execute(
+                select(RadarCoinState)
+            )).scalars().all()}
+        for sym in universe:
+            state = existing.get(sym)
+            if state is None:
+                state = RadarCoinState(symbol=sym, section="cold",
+                                       bound=sym in bound_map)
+                async with maker() as session:
+                    session.add(state)
+                    try:
+                        await session.commit()
+                    except Exception:  # noqa: BLE001
+                        await session.rollback()
+                existing[sym] = state
+            elif state.bound != (sym in bound_map):
+                async with maker() as session:
+                    row = await session.get(RadarCoinState, sym)
+                    if row is not None:
+                        row.bound = sym in bound_map
+                        await session.commit()
+        checked = passed = 0
+        for sym in universe:
+            if self._stop_flag.is_set():
+                break
+            state = existing.get(sym)
+            if state is None:
+                continue
+            self._touch(f"cold:{sym}")
+            # البوابة 1 — LL 15m على النافذة الكبرى + ترقية فورية عند السعر الحي >= ll_level (LL-BREAK-1M-FIX1)
+            g1w = await self._gate1_window(sym, s)
+            _r1m_last = self.ring_read(sym, "1m", limit=1)
+            live_close = (
+                (_r1m_last[-1].get("close") if _r1m_last else None)
+                or (g1w["candles"][-1].get("close") if g1w["candles"] else None)
+            )
+            g1 = await asyncio.to_thread(
+                evaluate_rm1_gate1_ll, g1w["candles"],
+                live_close=live_close, allow_live_break_promote=True, **RM1_LL_PARAMS)
+            g1["window_candles"] = g1w["window_candles"]
+            g1["candles_used"] = g1w["candles_used"]
+            g1["sources"] = g1w["sources"]
+            # ✅ COLD-SKIP-G2: توفير ~90% من طلبات الدورة الباردة — أي عملة باردة
+            # تفشل في البوابة 1 (LL 15m) لا حاجة لجلب 750 شمعة 1h لها ولا فحص EMA!
+            # (العملات التي كانت في الحارة HOT تُفحص لتحديد سبب الطرد الدقيق broke_both/broke_ll_gate).
+            if not g1["passed"] and state.section != "hot":
+                g2 = {
+                    "passed": False, "close": live_close,
+                    "ema_50": None, "ema_100": None, "ema_200": None,
+                    "reason": "skipped_gate1_failed", "ema_values": [],
+                }
+            else:
+                # البوابة 2 — السعر فوق EMA 50/100/200 على 60m (بلا ترتيب — خيط خلفي)
+                try:
+                    g2ring = await self._ensure_ring_rm1(sym, "1h", min_candles=750)
+                    c1h = list(g2ring.candles)
+                except Exception:  # noqa: BLE001
+                    c1h = []
+                g2 = await asyncio.to_thread(
+                    evaluate_rm1_gate2_ema_price, c1h, live_close=live_close)
+            await asyncio.sleep(0)
+            checked += 1
+            both = bool(g1["passed"] and g2["passed"])
+            if both:
+                passed += 1
+            now = _utcnow()
+            gates_detail = {
+                "profile": RM1_PROFILE,
+                "checked_at": _iso(now),
+                "gate1_ll": {k: g1.get(k) for k in (
+                    "passed", "zone_on", "ll_level", "close", "reason",
+                    "window_candles", "candles_used")},
+                "gate2_ema_price": {k: g2.get(k) for k in (
+                    "passed", "close", "ema_50", "ema_100", "ema_200",
+                    "reason")},
+            }
+            g1_info = {
+                "zone_on": g1.get("zone_on"), "ll_level": g1.get("ll_level"),
+                "close": g1.get("close"), "checked_at": _iso(now),
+                "reason": g1.get("reason"),
+                "candles_used": g1.get("candles_used"),
+                "window_candles": g1.get("window_candles"),
+                "pivots_count": len(g1.get("pivots_confirmed_bars") or []),
+                "sources": g1.get("sources"),
+            }
+            g2_info = {
+                "ema_values": g2.get("ema_values"),
+                "checked_at": _iso(now), "reason": g2.get("reason"),
+            }
+            async with maker() as session:
+                row = await session.get(RadarCoinState, sym)
+                if row is None:
+                    continue
+                was_hot = row.section == "hot"
+                row.gate1_passed = bool(g1["passed"])
+                row.gate2_passed = bool(g2["passed"])
+                row.gate1_info = g1_info
+                row.gate2_info = g2_info
+                # ✅ COLD-PRESERVE-HOT-GATES1: عند بقاء العملة في HOT ندمج G1/G2 فقط
+                # دون مسح نتائج G3..G8 والتريلينق المحسوبة في نبضة HOT (يمنع وميض — وتصفير _prev_all_ok).
+                if was_hot and both:
+                    _merged_gd = dict(getattr(row, "gates_detail", None) or {})
+                    _merged_gd.update(gates_detail)
+                    row.gates_detail = _merged_gd
+                else:
+                    row.gates_detail = gates_detail
+                row.last_cold_check_at = now
+                row.last_gate_eval_at = now
+                if not was_hot and both:
+                    row.section = "hot"
+                    row.entered_hot_at = now
+                    row.exited_hot_at = None
+                    session.add(RadarHotLog(
+                        symbol=sym, event="entered_hot",
+                        reason="عبور بوابتي rm1_2545: تجاوز قمة أدنى قاع "
+                               "LL 15m + السعر فوق EMA 50/100/200 على 60m "
+                               "(بلا ترتيب)",
+                        gates_snapshot={"gate1": bool(g1["passed"]),
+                                        "gate2": bool(g2["passed"])},
+                    ))
+                elif was_hot and not both:
+                    reason = (
+                        "broke_both" if (not g1["passed"] and not g2["passed"])
+                        else ("broke_ll_gate" if not g1["passed"]
+                              else "broke_ema_price_gate"))
+                    why_ar = {
+                        "broke_ll_gate":
+                            "كسر بوابة ١ rm1: إغلاق تحت ll_level (LL-RELOCK1)",
+                        "broke_ema_price_gate":
+                            "كسر بوابة ٢ rm1: السعر تحت EMA 50/100/200 على 60m",
+                        "broke_both":
+                            "كسر بوابتي rm1 معاً (LL + EMA)",
+                    }[reason]
+                    row.section = "cold"
+                    row.exited_hot_at = now
+                    session.add(RadarHotLog(
+                        symbol=sym, event="exited_hot", reason=why_ar,
+                        gates_snapshot={"gate1": bool(g1["passed"]),
+                                        "gate2": bool(g2["passed"])},
+                    ))
+                await session.commit()
+            if checked % 100 == 0:
+                logger.info(
+                    "🛰️ R70 دورة باردة rm1 جارية: %d/%d · مؤهل %d · %.0fs",
+                    checked, len(universe), passed, time.monotonic() - t0)
+        logger.info(
+            "🛰️ R70 دورة باردة rm1 اكتملت: %d عملة · مؤهل %d · حار %d · "
+            "%.1fs · بوابة١ [نافذة %d]: أقل استخدام %d · أخطاء قراءة %d",
+            checked, passed,
+            sum(1 for r in existing.values() if r.section == "hot"),
+            time.monotonic() - t0, self._gate1_window_target(),
+            self._gate1_min_used if self._gate1_min_used < 10 ** 9 else 0,
+            self.cycle_stats.get("gate1_read_errors", 0),
+        )
+        self._cycle_open = False
+        await self._trim_candle_cache()
+
+    # ------------------------------------------------------------------
+    # ✅ FAST-PROMOTE-TICKER1 — راصد الاختراق اللحظي (كل 60 ثانية لجميع الـ 512 عملة)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _fetch_binance_live_prices_sync() -> Dict[str, float]:
+        """طلب واحد فقط (وزن 4 · ~0.15ث) يعيد السعر الحي لكل عملات بايننس."""
+        import json as _json
+        import urllib.request as _ureq
+
+        req = _ureq.Request(
+            "https://api.binance.com/api/v3/ticker/price",
+            headers={"User-Agent": "TR-Radar/1.7"},
+        )
+        with _ureq.urlopen(req, timeout=8.0) as resp:
+            raw = _json.loads(resp.read().decode("utf-8"))
+        out: Dict[str, float] = {}
+        for item in raw or []:
+            sym = item.get("symbol")
+            px = item.get("price")
+            if sym and px is not None:
+                try:
+                    out[str(sym)] = float(px)
+                except (TypeError, ValueError):
+                    pass
+        return out
+
+    async def _fast_promote_rm1_from_ticker(
+        self, s: RadarSettings, states: List[RadarCoinState]
+    ) -> Tuple[Dict[str, float], List[str]]:
+        """ترقية فورية COLD → HOT خلال < 60 ثانية فور اختراق LL أو EMA!
+
+        بدل انتظار الدورة الباردة: بطلب واحد (weight=4) نقارن السعر الحي
+        لجميع العملات الباردة مقابل ll_level وEMA 50/100/200 المخزّنة،
+        وأي عملة اخترقت للتو تُفحص فوراً (بوابة 1 ذيل طازج + بوابة 2 EMA)
+        وتُرقّى للحارة في نفس نبضة الدقيقة لتُمسح على القمع 3→6 فوراً!
+        """
+        try:
+            live_prices = await asyncio.to_thread(
+                self._fetch_binance_live_prices_sync
+            )
+        except Exception:  # noqa: BLE001
+            return {}, []
+        if not live_prices:
+            return {}, []
+
+        candidates: List[Tuple[RadarCoinState, float, float]] = []
+        for r in states:
+            if r.section == "hot":
+                continue
+            if _is_banned_stablecoin(r.symbol, getattr(s, "quote_asset", "USDT")):
+                continue
+            live_px = live_prices.get(r.symbol)
+            if not live_px or live_px <= 0:
+                continue
+            g1_info = getattr(r, "gate1_info", None) or {}
+            gd = getattr(r, "gates_detail", None) or {}
+            ll_raw = g1_info.get("ll_level")
+            if ll_raw is None:
+                ll_raw = (gd.get("gate1_ll") or {}).get("ll_level")
+            try:
+                ll_val = float(ll_raw) if ll_raw is not None else None
+            except (TypeError, ValueError):
+                ll_val = None
+
+            if not r.gate1_passed:
+                # عملة باردة كانت تحت LL والآن سعرها الحي فوق LL!
+                if ll_val is not None and ll_val > 0 and live_px > ll_val:
+                    pct_above = (live_px - ll_val) / ll_val
+                    candidates.append((r, live_px, pct_above))
+            else:
+                # عملة باردة اجتازت LL 15m وتنتظر اختراق EMA 50/100/200 1h
+                # (تشمل أي عملة طُردت لتوّها من الحارة قبل تصفير gate2_passed)
+                g2d = gd.get("gate2_ema_price") or {}
+                emas = []
+                for k in ("ema_50", "ema_100", "ema_200"):
+                    v = g2d.get(k)
+                    if v is not None:
+                        try:
+                            fv = float(v)
+                            if fv > 0:
+                                emas.append(fv)
+                        except (TypeError, ValueError):
+                            pass
+                ema_max = max(emas) if emas else None
+                if ema_max is None or live_px > ema_max:
+                    pct_above = ((live_px - ema_max) / ema_max) if ema_max else 0.01
+                    candidates.append((r, live_px, pct_above))
+
+        if not candidates:
+            return live_prices, []
+
+        # أولوية للأقوى اختراقاً وبسقف 30 عملة/نبضة حتى لا تتأخر النبضة الحارة
+        candidates.sort(key=lambda x: -x[2])
+        candidates = candidates[:30]
+        maker = r70_session_maker()
+        promoted: List[str] = []
+        p_sem = asyncio.Semaphore(5)
+
+        async def _check_cand(r: RadarCoinState, live_px: float) -> None:
+            if self._stop_flag.is_set():
+                return
+            sym = r.symbol
+            async with p_sem:
+                if self._stop_flag.is_set():
+                    return
+                self._touch(f"fast_promote:{sym}")
+                try:
+                    g1w = await self._gate1_window(sym, s, fetcher=self._hot_fetcher)
+                    g1 = await asyncio.to_thread(
+                        evaluate_rm1_gate1_ll, g1w["candles"],
+                        live_close=live_px, allow_live_break_promote=True, **RM1_LL_PARAMS
+                    )
+                    g1["window_candles"] = g1w["window_candles"]
+                    g1["candles_used"] = g1w["candles_used"]
+                    g1["sources"] = g1w["sources"]
+                    if g1["passed"]:
+                        g2ring = await self._ensure_ring_rm1(
+                            sym, "1h", min_candles=750, fetcher=self._hot_fetcher
+                        )
+                        c1h = list(g2ring.candles)
+                        g2 = await asyncio.to_thread(
+                            evaluate_rm1_gate2_ema_price, c1h, live_close=live_px
+                        )
+                    else:
+                        g2 = {
+                            "passed": False, "close": live_px,
+                            "ema_50": None, "ema_100": None, "ema_200": None,
+                            "reason": "skipped_gate1_failed", "ema_values": [],
+                        }
+                    both = bool(g1["passed"] and g2["passed"])
+                    now = _utcnow()
+                    gates_detail = {
+                        "profile": RM1_PROFILE,
+                        "checked_at": _iso(now),
+                        "gate1_ll": {k: g1.get(k) for k in (
+                            "passed", "zone_on", "ll_level", "close", "reason",
+                            "window_candles", "candles_used")},
+                        "gate2_ema_price": {k: g2.get(k) for k in (
+                            "passed", "close", "ema_50", "ema_100", "ema_200",
+                            "reason")},
+                    }
+                    g1_info = {
+                        "zone_on": g1.get("zone_on"), "ll_level": g1.get("ll_level"),
+                        "close": g1.get("close"), "checked_at": _iso(now),
+                        "reason": g1.get("reason"),
+                        "candles_used": g1.get("candles_used"),
+                        "window_candles": g1.get("window_candles"),
+                        "pivots_count": len(g1.get("pivots_confirmed_bars") or []),
+                        "sources": g1.get("sources"),
+                    }
+                    g2_info = {
+                        "ema_values": g2.get("ema_values"),
+                        "checked_at": _iso(now), "reason": g2.get("reason"),
+                    }
+                    async with maker() as session:
+                        row = await session.get(RadarCoinState, sym)
+                        if row is None:
+                            return
+                        row.gate1_passed = bool(g1["passed"])
+                        row.gate2_passed = bool(g2["passed"])
+                        row.gate1_info = g1_info
+                        row.gate2_info = g2_info
+                        if row.section == "hot" and both:
+                            _merged_gd = dict(getattr(row, "gates_detail", None) or {})
+                            _merged_gd.update(gates_detail)
+                            row.gates_detail = _merged_gd
+                        else:
+                            row.gates_detail = gates_detail
+                        row.last_cold_check_at = now
+                        row.last_gate_eval_at = now
+                        if row.section != "hot" and both:
+                            row.section = "hot"
+                            row.entered_hot_at = now
+                            row.exited_hot_at = None
+                            session.add(RadarHotLog(
+                                symbol=sym, event="entered_hot",
+                                reason="ترقية لحظية (FAST-PROMOTE): عبور LL 15m "
+                                       "+ السعر الحي فوق EMA 50/100/200 على 60m",
+                                gates_snapshot={"gate1": True, "gate2": True},
+                            ))
+                            promoted.append(sym)
+                        await session.commit()
+                    # تحديث النسخة بالذاكرة لتُمسح فوراً في نفس النبضة
+                    r.gate1_passed = bool(g1["passed"])
+                    r.gate2_passed = bool(g2["passed"])
+                    r.gate1_info = g1_info
+                    r.gate2_info = g2_info
+                    r.gates_detail = gates_detail
+                    if both:
+                        r.section = "hot"
+                except Exception:  # noqa: BLE001
+                    logger.debug("fast_promote %s failed", sym, exc_info=True)
+
+        await asyncio.gather(*(_check_cand(r, px) for r, px, _ in candidates))
+        if promoted:
+            logger.info(
+                "⚡ R70 ترقية لحظية فورية COLD→HOT (%d عملة من %d مرشح): %s",
+                len(promoted), len(candidates), ", ".join(promoted[:10]),
+            )
+        return live_prices, promoted
+
+    # ------------------------------------------------------------------
+    # ✅ RADAR-RM1-2545 — نبضة الحارة الحية (القمع السداسي كل دقيقة)
+    # ------------------------------------------------------------------
+    async def _hot_scan_rm1(self, s: RadarSettings) -> None:
+        """فحص حي كل دقيقة: القمع 3→4→5→6 + تريلينق + بث BUY/SELL.
+
+        الأهداف: عملات الحارة + العملات ذات قفل تريلينق نشط + العملات
+        ذات إشارات حية (استمرارية الخروج §3أ). الطرد الفوري عند كسر
+        البوابة 1 أو 2 (eager) — وعدم الطرد عند فشل 3–6 (تبقى بالحارة).
+        """
+        t0 = time.monotonic()
+        maker = r70_session_maker()
+        async with maker() as session:
+            states = (await session.execute(
+                select(RadarCoinState))).scalars().all()
+        # ✅ FAST-PROMOTE-TICKER1 + HOT-LIVE-TICKER-PX1: رصد فوري كل 60 ثانية
+        # لجميع الـ 512 عملة وإعادة استخدام السعر الحي اللحظي داخل القمع الحار
+        _ticker_live_prices: Dict[str, float] = {}
+        try:
+            _ticker_live_prices, _ = await self._fast_promote_rm1_from_ticker(s, states)
+        except Exception:  # noqa: BLE001
+            logger.debug("fast_promote_rm1_from_ticker failed", exc_info=True)
+        hot_syms = [
+            r.symbol for r in states
+            if r.section == "hot"
+            and not _is_banned_stablecoin(r.symbol, getattr(s, "quote_asset", "USDT"))
+        ]
+        tr_active = {
+            r.symbol for r in states
+            if (getattr(r, "trailing_reclaim_state", None) or {}).get("active")
+        }
+        async with maker() as session:
+            live_rows = (await session.execute(
+                select(RadarSignal.symbol, RadarSignal.type).where(RadarSignal.state == "live")
+            )).fetchall()
+        live_entry_syms = {r[0] for r in live_rows if str(r[1] or "").lower() == "entry"}
+        # قراءة الصفقات المفتوحة (قراءة فقط — لا لمس لملفات EXEC) لضمان بث SELL لأي صفقة مفتوحة فعلياً
+        open_pos_syms: Set[str] = set()
+        try:
+            from sqlalchemy import text as _sa_text
+            async with maker() as session:
+                _pr = (await session.execute(
+                    _sa_text("SELECT DISTINCT symbol FROM exec_positions WHERE status = 'open'")
+                )).fetchall()
+                open_pos_syms = {str(r[0]) for r in _pr if r and r[0]}
+        except Exception:  # noqa: BLE001
+            open_pos_syms = set()
+        exit_eligible_syms = live_entry_syms | open_pos_syms
+        targets = sorted(set(hot_syms) | tr_active | exit_eligible_syms)
+        state_by_sym = {r.symbol: r for r in states}
+        counters = {"buys": 0, "sells": 0, "evicted": 0, "timeouts": 0}
+        # ✅ HOT-SNIPER-TURBO1 — تقسيم ذكي إلى طبقتين + توازي Semaphore(12) + مهلة حماية 12ث/عملة:
+        #   • Tier-1 (القناص الفوري): العملات التي gate4_macd_3d_1d إيجابي فيها + المراكز المفتوحة
+        #     + قفل التريلينق + المرقّاة حديثاً خلال آخر 10 دقائق ← تُفحص أولاً خلال 2-6 ثوانٍ!
+        #   • Tier-2: بقية عملات الحارة تُفحص مباشرةً بعدها داخل نفس الدقيقة.
+        _now_dt = _utcnow()
+        tier1_targets: List[str] = []
+        tier2_targets: List[str] = []
+        for _sym in targets:
+            _r = state_by_sym.get(_sym)
+            _gd = (getattr(_r, "gates_detail", None) or {}) if _r is not None else {}
+            _g4_ok = bool((_gd.get("gate4_macd_3d_1d") or {}).get("passed") is True)
+            _g5_ok = bool((_gd.get("gate5_macd_4h_1h") or {}).get("passed") is True)
+            _ent_at = getattr(_r, "entered_hot_at", None) if _r is not None else None
+            _just_promoted = False
+            if _ent_at is not None:
+                try:
+                    _e_cmp = _ent_at.replace(tzinfo=None) if getattr(_ent_at, "tzinfo", None) else _ent_at
+                    _n_cmp = _now_dt.replace(tzinfo=None) if getattr(_now_dt, "tzinfo", None) else _now_dt
+                    _just_promoted = (_n_cmp - _e_cmp).total_seconds() <= 300.0
+                except Exception:
+                    _just_promoted = False
+            # Tier-1 القناص الفائق: العملات الجاهزة (3D/1D + 4h/1h إيجابية) + المراكز المفتوحة + التريلينق + المرقّاة للتو
+            if (_g4_ok and _g5_ok) or (_sym in exit_eligible_syms) or (_sym in tr_active) or _just_promoted:
+                tier1_targets.append(_sym)
+            else:
+                tier2_targets.append(_sym)
+
+        _hot_conc = 16
+        sem = asyncio.Semaphore(_hot_conc)
+
+        async def _scan_one(sym: str) -> None:
+            if self._stop_flag.is_set():
+                return
+            row = state_by_sym.get(sym)
+            if row is None:
+                return
+            async with sem:
+                if self._stop_flag.is_set():
+                    return
+                self._touch(f"hot:{sym}")
+                try:
+                    # ✅ HOT-SNIPER-TURBO1: مهلة ذكية (45ث عند الإحماء البارد الأول حتى تكتمل الحلقات في الرام، و15ث بعد الإحماء)
+                    _rings_warm = bool(
+                        self._rings.get((sym, "1h"))
+                        and self._rings.get((sym, "4h"))
+                        and self._rings.get((sym, "1d"))
+                        and self._rings.get((sym, "3d"))
+                    )
+                    _fetch_timeout = 15.0 if _rings_warm else 45.0
+
+                    async def _fetch_all_rings():
+                        await self._ensure_ring(sym, s.gate1_timeframe, fetcher=self._hot_fetcher)
+                        _g1w = await self._gate1_window(
+                            sym, s, fetcher=self._hot_fetcher, use_ram_cache=True
+                        )
+                        _c1h_r, _c4h_r, _c1d_r, _c3d_r = await asyncio.gather(
+                            self._ensure_ring_rm1(sym, "1h", min_candles=750, fetcher=self._hot_fetcher),
+                            self._ensure_ring_rm1(sym, "4h", min_candles=190, fetcher=self._hot_fetcher),
+                            self._ensure_ring_rm1(sym, "1d", min_candles=185, fetcher=self._hot_fetcher),
+                            self._ensure_ring_rm1(sym, "3d", min_candles=70, fetcher=self._hot_fetcher),
+                        )
+                        return _g1w, _c1h_r, _c4h_r, _c1d_r, _c3d_r
+
+                    g1w, c1h_r, c4h_r, c1d_r, c3d_r = await asyncio.wait_for(
+                        _fetch_all_rings(), timeout=_fetch_timeout
+                    )
+                    r15 = g1w["candles"]
+                    c1h = list(c1h_r.candles)
+                    c4h = list(c4h_r.candles)
+                    c1d = list(c1d_r.candles)
+                    c3d = list(c3d_r.candles)
+                except asyncio.TimeoutError:
+                    counters["timeouts"] += 1
+                    logger.warning("⚡ HOT-SNIPER: مهلة %.0fث انتهت لـ %s (تخطي سريع لحماية سرعة الدورة)", _fetch_timeout, sym)
+                    return
+                except Exception:  # noqa: BLE001
+                    logger.warning("🛰️ R70 rm1 حلقات %s تعذرت (تُعاد المحاولة)",
+                                   sym, exc_info=True)
+                    return
+
+                async def _f1m(sym=sym):
+                    _1m_warm = bool(self._rings.get((sym, "1m")))
+                    ring = await asyncio.wait_for(
+                        self._ensure_ring_rm1(
+                            sym, "1m", min_candles=3500, fetcher=self._hot_fetcher
+                        ),
+                        timeout=(15.0 if _1m_warm else 45.0),
+                    )
+                    return list(ring.candles)[-3500:]
+
+                tr_state = dict(getattr(row, "trailing_reclaim_state", None)
+                                or rm1_trailing_reclaim_defaults())
+                _r1m_hot = self.ring_read(sym, "1m", limit=1)
+                _t1m = int((_r1m_hot[-1].get("open_time") or 0)) if _r1m_hot else 0
+                _t15 = int((r15[-1].get("open_time") or 0)) if r15 else 0
+                # ✅ HOT-LIVE-TICKER-PX1: السعر الحي اللحظي من بايننس (< 1ث) أولاً
+                # حتى لا تُطرد عملة مُرقّاة حديثاً بسعر شمعة 15m قديمة قبل تعبئة حلقة 1m!
+                _tk_px = _ticker_live_prices.get(sym)
+                if _tk_px is not None and _tk_px > 0:
+                    _hot_live_close = _tk_px
+                elif _r1m_hot and _t1m >= _t15:
+                    _hot_live_close = _r1m_hot[-1].get("close")
+                else:
+                    _hot_live_close = r15[-1].get("close") if r15 else None
+                _need_exit_watch = bool(sym in exit_eligible_syms)
+                try:
+                    fres = await evaluate_rm1_hot_funnel(
+                        sym, r15, c1h, c4h, c1d, c3d, _f1m, tr_state,
+                        live_close=_hot_live_close,
+                        exit_watch=_need_exit_watch)
+                except Exception:  # noqa: BLE001
+                    logger.exception("🛰️ R70 rm1 قمع %s فشل (تُعاد المحاولة)", sym)
+                    return
+                gd = dict(fres.get("gates_detail") or {})
+                gd["profile"] = RM1_PROFILE
+                now = _utcnow()
+                # الطرد الفوري HOT → COLD (كسر 1 أو 2 فقط — §4) مع عدم تفويت إشارة الخروج SELL!
+                lane = fres.get("lane") or {}
+                if row.section == "hot" and lane.get("evict"):
+                    why_ar = {
+                        "broke_ll_gate":
+                            "كسر بوابة ١ rm1 أثناء الفحص الحي: إغلاق تحت ll_level",
+                        "broke_ema_price_gate":
+                            "كسر بوابة ٢ rm1 أثناء الفحص الحي: السعر تحت EMA 50/100/200",
+                        "broke_both": "كسر بوابتي rm1 معاً أثناء الفحص الحي",
+                    }[lane["evict"]]
+                    async with maker() as session:
+                        r2 = await session.get(RadarCoinState, sym)
+                        if r2 is not None:
+                            r2.section = "cold"
+                            r2.gate1_passed = bool(lane.get("gate1_passed"))
+                            r2.gate2_passed = bool(lane.get("gate2_passed"))
+                            r2.exited_hot_at = now
+                            r2.gates_detail = gd
+                            r2.trailing_reclaim_state = fres.get(
+                                "trailing_state") or tr_state
+                            r2.last_hot_scan_at = now
+                            session.add(RadarHotLog(
+                                symbol=sym, event="exited_hot", reason=why_ar,
+                                gates_snapshot={
+                                    "gate1": bool(lane.get("gate1_passed")),
+                                    "gate2": bool(lane.get("gate2_passed"))},
+                            ))
+                            await session.commit()
+                    counters["evicted"] += 1
+                    # ✅ CRITICAL FIX: بث إشارة الخروج SELL فقط للعملات ذات دخول حي/صفقة مفتوحة حتى لو تزامنت مع الطرد!
+                    if _need_exit_watch and fres.get("sell_signal"):
+                        counters["sells"] += await self._rm1_broadcast(sym, "exit", fres)
+                    await asyncio.sleep(0)
+                    return
+                # ثبات الحالة (فشل 3–6 لا يطرد — تبقى بالحارة §4)
+                async with maker() as session:
+                    r2 = await session.get(RadarCoinState, sym)
+                    if r2 is not None:
+                        r2.gates_detail = gd
+                        # ✅ RACE-FIX1: لا نمسح قفل تريلينق أحدث كتبه exec_supervisor أثناء طيران النبضة!
+                        _db_tr = getattr(r2, "trailing_reclaim_state", None) or {}
+                        _new_tr = fres.get("trailing_state") or tr_state
+                        _db_exit = int(_db_tr.get("last_exit_at") or 0)
+                        _old_exit = int((tr_state or {}).get("last_exit_at") or 0)
+                        if not (_db_tr.get("active") and _db_exit > _old_exit):
+                            r2.trailing_reclaim_state = _new_tr
+                        r2.last_hot_scan_at = now
+                        await session.commit()
+                # بث الإشارات (C8 dedup بشمعة الميلاد/بداية الاندفاع)
+                # ✅ قفل أمان مزدوج: لا تُبث إشارة شراء BUY لعملة لها صفقة مفتوحة فعلياً في exec_positions!
+                # ✅ FRESH-TRANSITION1: لو تحوّلت العملة للتو من غير مكتملة → 6/6 + تريلينق في هذه النبضة،
+                # نضبط buy_candle_time على last_1m_time حتى لا يرفضها R70FIX9 كمتقادمة لأن الماكد سبق LL/EMA!
+                # ✅ ولا تُبث إشارة خروج SELL أبداً لعملة ليس لها دخول حي أو صفقة مفتوحة!
+                if fres.get("buy_signal") and (sym not in open_pos_syms):
+                    _prev_gd = getattr(row, "gates_detail", None) or {}
+                    _prev_all_ok = all(
+                        (_prev_gd.get(g) or {}).get("passed") is True
+                        for g in ("gate1_ll", "gate2_ema_price", "gate3_rsi_hold",
+                                  "gate4_macd_3d_1d", "gate5_macd_4h_1h", "gate6_trf_p200",
+                                  "gate7_adx_4h", "gate8_ppdd_4h", "trailing_reclaim")
+                    ) and ((_prev_gd.get("gate9_pump_guard") or {}).get("passed", True) is True)
+                    if not _prev_all_ok and fres.get("last_1m_time"):
+                        # ✅ FRESH-TRANSITION-NOW1: إذا وُلدت الإشارة للتو بعد نبضة استغرقت 50–100ث
+                        # نختمها ببداية الدقيقة الحالية على الأقل حتى لا يُبطلها R70FIX9 بعد ثانيتين
+                        # قبل أن يلتقطها محرك التنفيذ EXEC (حادثة NOTUSDT #120)!
+                        _cur_min_ms = (int(time.time() * 1000) // 60_000) * 60_000
+                        _fresh_ct = max(int(fres["last_1m_time"]), _cur_min_ms)
+                        fres["buy_candle_time"] = _fresh_ct
+                        if isinstance(fres.get("signal_snapshot"), dict):
+                            fres["signal_snapshot"]["candle_time"] = _fresh_ct
+                    counters["buys"] += await self._rm1_broadcast(sym, "entry", fres)
+                if _need_exit_watch and fres.get("sell_signal"):
+                    counters["sells"] += await self._rm1_broadcast(sym, "exit", fres)
+
+        _t_tier1_start = time.monotonic()
+        if tier1_targets:
+            await asyncio.gather(*(_scan_one(sym) for sym in tier1_targets))
+        _tier1_sec = round(time.monotonic() - _t_tier1_start, 2)
+        if tier2_targets:
+            await asyncio.gather(*(_scan_one(sym) for sym in tier2_targets))
+        _total_sec = round(time.monotonic() - t0, 2)
+
+        # ✅ HOT-SNIPER-WATCHDOG1 — مراقب التأخير الذاتي
+        _prev_slow = int(self.cycle_stats.get("sniper_slow_alerts", 0) or 0)
+        _is_slow = (_tier1_sec > 15.0) or (_total_sec > 45.0)
+        if _is_slow:
+            _prev_slow += 1
+            logger.warning(
+                "⚠️ HOT-SNIPER-WATCHDOG: دورة بطيئة! tier1=%.2fs (%d عملة) · الإجمالي=%.2fs (%d عملة) · timeouts=%d",
+                _tier1_sec, len(tier1_targets), _total_sec, len(targets), counters["timeouts"],
+            )
+        self.cycle_stats["sniper_latency"] = {
+            "spec": "HOT-SNIPER-TURBO1",
+            "concurrency": _hot_conc,
+            "tier1_count": len(tier1_targets),
+            "tier2_count": len(tier2_targets),
+            "last_tier1_sec": _tier1_sec,
+            "last_total_sec": _total_sec,
+            "last_timeouts": counters["timeouts"],
+            "slow_alerts": _prev_slow,
+            "status": "slow" if _is_slow else "turbo_ok",
+            "measured_at": _iso(_utcnow()),
+        }
+        self.cycle_stats["sniper_slow_alerts"] = _prev_slow
+
+        logger.info(
+            "⚡ HOT-SNIPER rm1: %d هدف (T1=%d في %.1fs · T2=%d · إجمالي %.1fs) · BUY %d · SELL %d · طرد %d · timeout %d",
+            len(targets), len(tier1_targets), _tier1_sec, len(tier2_targets), _total_sec,
+            counters["buys"], counters["sells"], counters["evicted"], counters["timeouts"],
+        )
+
+    async def _rm1_broadcast(self, symbol: str, kind: str,
+                             fres: Dict[str, Any]) -> int:
+        """بث إشارة rm1 (BUY/SELL) — C8 dedup + سيولة LIVE-SYNC1 + إشعار.
+
+        شمعة الإشارة: ميلاد التتابع الأخضر (BUY) أو بداية الاندفاع السلبي
+        (SELL) — نفس الاندفاع يحدّث الصف الحي ولا يبث مجدداً.
+        """
+        snap = dict(fres.get("signal_snapshot") or {})
+        candle_time = int(fres.get(
+            "buy_candle_time" if kind == "entry" else "sell_candle_time") or 0)
+        price = float(snap.get("price") or 0.0)
+        if not candle_time or price <= 0:
+            return 0
+        maker = r70_session_maker()
+        now = _utcnow()
+        # ✅ LIVE-SYNC1 — بوابة السيولة تُطبّق على الدخول (entry) فقط — ممنوع كتم إشارة الخروج (exit)!
+        if kind == "entry" and R70_RADAR_MIN_QUOTE_VOL_24H > 0:
+            try:
+                cutoff = int(time.time() * 1000) - 86_400_000
+                qv = 0.0
+                for c in self.ring_read(symbol, "15m", limit=2000):
+                    if (c.get("open_time") or 0) >= cutoff:
+                        qv += float(c.get("close") or 0.0) * float(
+                            c.get("volume") or 0.0)
+            except Exception:  # noqa: BLE001
+                qv = -1.0
+            if 0 <= qv < R70_RADAR_MIN_QUOTE_VOL_24H:
+                async with maker() as session:
+                    session.add(RadarShadowLog(
+                        symbol=symbol, gate="liquidity",
+                        reason=(f"إشارة rm1 مكتمومة: سيولة 24س "
+                                f"{qv:,.0f}$ < "
+                                f"{R70_RADAR_MIN_QUOTE_VOL_24H:,.0f}$"),
+                        payload={"kind": kind, "candle_time": candle_time,
+                                 "quote_vol_24h": qv},
+                    ))
+                    await session.commit()
+                return 0
+        async with maker() as session:
+            existing = (await session.execute(
+                select(RadarSignal).where(
+                    RadarSignal.symbol == symbol,
+                    RadarSignal.strategy == RM1_STRATEGY_LABEL,
+                    RadarSignal.timeframe == RM1_TIMEFRAME,
+                    RadarSignal.signal_candle_time == candle_time,
+                )
+            )).scalar_one_or_none()
+            if existing is not None:
+                existing.last_evaluated_at = now
+                existing.payload = {"signal_snapshot": snap,
+                                    "gates_detail": fres.get("gates_detail"),
+                                    "risk_profile": RM1_RISK_PROFILE}
+                existing.signal_snapshot = snap
+                existing.risk_profile = RM1_RISK_PROFILE
+                await session.commit()
+                return 0
+            # ✅ قفل منع تكرار BUY: لو آخر إشارة على نفس العملة كانت entry أيضاً (لم يتخللها exit)
+            # خلال آخر 6 ساعات، لا نكرر إرسال BUY — إلا إذا كان هناك خروج تريلينق فعلي أعقبه
+            # فك قفل استرداد (reclaimed_2_green) بعد تلك الإشارة السابقة (فيُسمح بإعادة الشراء فوراً!).
+            if kind == "entry":
+                _tr_st = fres.get("trailing_state") or {}
+                _tr_exit_ms = int(_tr_st.get("last_exit_at") or 0)
+                _tr_unlock_ms = int(_tr_st.get("unlock_bar_time") or 0)
+                last_sig = (await session.execute(
+                    select(RadarSignal).where(
+                        RadarSignal.symbol == symbol,
+                        RadarSignal.strategy == RM1_STRATEGY_LABEL,
+                        RadarSignal.timeframe == RM1_TIMEFRAME,
+                    ).order_by(RadarSignal.id.desc()).limit(1)
+                )).scalar_one_or_none()
+                _reclaimed_after_last = bool(
+                    last_sig is not None
+                    and _tr_exit_ms > int(last_sig.signal_candle_time or 0)
+                    and _tr_unlock_ms >= _tr_exit_ms
+                )
+                if (
+                    last_sig is not None
+                    and not _reclaimed_after_last
+                    and str(last_sig.type or "").lower() == "entry"
+                    and last_sig.first_seen_at is not None
+                    and (now - last_sig.first_seen_at).total_seconds() < 6 * 3600
+                ):
+                    last_sig.last_evaluated_at = now
+                    await session.commit()
+                    return 0
+            older = (await session.execute(
+                select(RadarSignal).where(
+                    RadarSignal.symbol == symbol,
+                    RadarSignal.strategy == RM1_STRATEGY_LABEL,
+                    RadarSignal.timeframe == RM1_TIMEFRAME,
+                    RadarSignal.state == "live",
+                    RadarSignal.signal_candle_time < candle_time,
+                )
+            )).scalars().all()
+            for r in older:
+                r.state = "superseded"
+                r.ended_at = now
+                r.last_evaluated_at = now
+            # ✅ فحص الطزاجة على أحدث شمعة 1m مقيمة (وليس شمعة بداية التتابع!) + عدم إسقاط SELL أبداً
+            _fresh_ct = int(fres.get("last_1m_time") or candle_time)
+            birth_age = signal_candle_age(_fresh_ct, RM1_TIMEFRAME)
+            born_stale = bool(
+                kind == "entry"
+                and birth_age is not None
+                and birth_age > SIGNAL_MAX_CANDLE_LAG
+            )
+            payload = {"signal_snapshot": snap,
+                       "gates_detail": fres.get("gates_detail"),
+                       "risk_profile": RM1_RISK_PROFILE}
+            if born_stale:
+                payload["invalidation"] = {
+                    "reason": "stale_at_birth", "candle_age": birth_age,
+                    "max_lag": SIGNAL_MAX_CANDLE_LAG,
+                }
+            session.add(RadarSignal(
+                symbol=symbol, strategy=RM1_STRATEGY_LABEL,
+                timeframe=RM1_TIMEFRAME, signal_candle_time=candle_time,
+                type=kind, price=price,
+                state="invalidated" if born_stale else "live",
+                payload=payload, signal_snapshot=snap,
+                risk_profile=RM1_RISK_PROFILE,
+                first_seen_at=now, last_evaluated_at=now,
+                ended_at=now if born_stale else None,
+            ))
+            await session.commit()
+            if born_stale:
+                logger.warning(
+                    "🛰️ R70 إشارة rm1 متقادمة عند الولادة: %s %s — خُزنت "
+                    "invalidated ولا تُبث", symbol, kind)
+                return 0
+        # آخر إشارة بجوار العملة (§4.5)
+        live_sig = {
+            "symbol": symbol, "strategy": RM1_STRATEGY_LABEL,
+            "timeframe": RM1_TIMEFRAME, "type": kind, "price": price,
+            "state": "live", "signal_candle_time": candle_time,
+            "discovered_at": _iso(now), "age_minutes": 0,
+            "payload": payload, "signal_snapshot": snap,
+            "risk_profile": RM1_RISK_PROFILE,
+        }
+        async with maker() as session:
+            r2 = await session.get(RadarCoinState, symbol)
+            if r2 is not None:
+                r2.last_signal = live_sig
+                await session.commit()
+        from app.services.notifications_service import notify
+
+        label = ("شراء rm1_2545" if kind == "entry" else "خروج rm1_2545 (MACD 4h/1h سلبِيّان دقيقتين)")
+        await notify(
+            "radar", "new_signal", "info",
+            f"إشارة rm1 {'BUY' if kind == 'entry' else 'SELL'}: {symbol} · {label}",
+            body=f"السعر {price} · الشمعة {candle_time}",
+            payload={"target": {"lab": "radar", "tab": "signals",
+                                "params": {"symbol": symbol}}},
+        )
+        # خروج ⇒ إطفاء إشارات الشراء الحية للعملة (سُبقت بخروج فعلي)
+        if kind == "exit":
+            async with maker() as session:
+                rows = (await session.execute(
+                    select(RadarSignal).where(
+                        RadarSignal.symbol == symbol,
+                        RadarSignal.strategy == RM1_STRATEGY_LABEL,
+                        RadarSignal.timeframe == RM1_TIMEFRAME,
+                        RadarSignal.state == "live",
+                        RadarSignal.type == "entry",
+                    )
+                )).scalars().all()
+                for r in rows:
+                    r.state = "invalidated"
+                    r.ended_at = now
+                    r.last_evaluated_at = now
+                await session.commit()
+                # ✅ نُبقي إشارة الخروج الجديدة SELL ظاهرة في r2.last_signal ولا نمسحها!
+        return 1
 
     # ------------------------------------------------------------------
     # الروابط (جسر C4 — استيراد فقط · تعدد روابط نشطة)
@@ -945,9 +2303,24 @@ class RadarSupervisor:
                 if not s.engine_enabled:
                     await asyncio.sleep(10.0)
                     continue
+                _hot_t0 = time.monotonic()
                 await self._hot_scan(s)
                 self._last_hot_scan = _utcnow()
-                await asyncio.sleep(max(30, int(s.hot_scan_interval_minutes) * 60))
+                _eff_hot_min = (
+                    1 if (self._profile_of(s) == RM1_PROFILE and int(s.hot_scan_interval_minutes) == 5)
+                    else max(1, int(s.hot_scan_interval_minutes))
+                )
+                # ✅ HOT-SNIPER-TURBO1: الاستيقاظ عند الثانية :02 فور إغلاق كل شمعة 1m مباشرةً
+                if self._profile_of(s) == RM1_PROFILE and _eff_hot_min == 1:
+                    _sec_in_min = time.time() % 60.0
+                    _wait_to_close = (60.0 - _sec_in_min) + 2.0
+                    if _wait_to_close > 60.0:
+                        _wait_to_close -= 60.0
+                    await asyncio.sleep(max(1.5, _wait_to_close))
+                else:
+                    _target_sec = max(30.0, float(_eff_hot_min * 60))
+                    _elapsed_sec = time.monotonic() - _hot_t0
+                    await asyncio.sleep(max(5.0, _target_sec - _elapsed_sec))
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
@@ -955,13 +2328,20 @@ class RadarSupervisor:
                 await asyncio.sleep(30.0)
 
     async def _hot_scan(self, s: RadarSettings) -> None:
+        # ✅ RADAR-RM1-2545 — مفتاح الوضع: فاحص القمع الحي أو الوضع القديم
+        if self._profile_of(s) == RM1_PROFILE:
+            return await self._hot_scan_rm1(s)
         t0 = time.monotonic()
         maker = r70_session_maker()
         async with maker() as session:
             states = (await session.execute(
                 select(RadarCoinState)
             )).scalars().all()
-        hot_syms = [r.symbol for r in states if r.section == "hot"]
+        hot_syms = [
+            r.symbol for r in states
+            if r.section == "hot"
+            and not _is_banned_stablecoin(r.symbol, getattr(s, "quote_asset", "USDT"))
+        ]
         # وضع مصدر الفاحص (§4.6)
         if s.scanner_source == "binding":
             await self.sync_bindings()
@@ -1024,6 +2404,7 @@ class RadarSupervisor:
                 symbol=symbol, market="crypto",
                 timeframe=spec["timeframe"], strategy=spec["strategy"],
                 param_overrides=spec.get("param_overrides"),
+                strategy_config_full=spec.get("strategy_config"),
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("radar scan %s %s: %s", symbol, spec["strategy"], exc)
@@ -1039,8 +2420,10 @@ class RadarSupervisor:
         # ضرب الوقف ظلتا live بحمولة مجمّدة منذ آخر تقييم نشط).
         strategy_label = str(spec.get("strategy_name") or spec["strategy"])
         if not has_signal:
-            # انتهاء طبيعي؟ (خروج حقيقي — §4.6 حلقة الإشارة)
-            if result.get("state") == "invalidated":
+            # ✅ LIVE-SYNC1 — إطفاء عند «لا إشارة الآن» أيضاً (إصلاح الزومبي):
+            # state=waiting تعني «لا إشارة نشطة الآن» مثلها مثل invalidated —
+            # إبقاؤها live يجعل الإشارة تتجاوز وقفها ١٣+ ساعة (BSPB/GMEB).
+            if result.get("state") in ("invalidated", "waiting"):
                 async with maker() as session:
                     rows = (await session.execute(
                         select(RadarSignal).where(
@@ -1062,6 +2445,33 @@ class RadarSupervisor:
         price = float(signal.get("price") or 0.0)
         if not candle_time or price <= 0:
             return 0
+        # ✅ LIVE-SYNC1 — بوابة السيولة: بث إشارة تحت 100k$/24س (افتراضياً)
+        # يُكتم تشخيصياً (سجل ظل liquidity) ولا يُبث ولا يُخزَّن — التنفيذ
+        # مستحيل عملياً (BSPB 26k$/GMEB 12k$ مقابل DODO 2,096k$).
+        if R70_RADAR_MIN_QUOTE_VOL_24H > 0:
+            try:
+                step = candle_store.tf_ms(spec["timeframe"])
+                cutoff = int(time.time() * 1000) - 86_400_000
+                qv = 0.0
+                for c in self.ring_read(symbol, spec["timeframe"], limit=2000):
+                    if (c.get("open_time") or 0) >= cutoff:
+                        qv += float(c.get("close") or 0.0) * float(
+                            c.get("volume") or 0.0)
+            except Exception:  # noqa: BLE001 — السيولة بلا حلقة: اسمح (تحفظ)
+                qv = -1.0
+            if 0 <= qv < R70_RADAR_MIN_QUOTE_VOL_24H:
+                async with maker() as session:
+                    session.add(RadarShadowLog(
+                        symbol=symbol, gate="liquidity",
+                        reason=(
+                            f"إشارة مكتمومة: سيولة 24س {qv:,.0f}$ < "
+                            f"{R70_RADAR_MIN_QUOTE_VOL_24H:,.0f}$ (LIVE-SYNC1)"),
+                        payload={"strategy": spec["strategy"],
+                                 "candle_time": candle_time,
+                                 "quote_vol_24h": qv},
+                    ))
+                    await session.commit()
+                return 0
         # سجل المكتوم تشخيصياً — إشارة موجودة والعملة خارج الحارة (§4.10 shadow)
         if symbol not in hot_syms:
             async with maker() as session:
@@ -1181,9 +2591,18 @@ class RadarSupervisor:
                 select(RadarSignal).where(RadarSignal.state == "live")
             )).scalars().all()
             for r in rows:
-                age = signal_candle_age(r.signal_candle_time, r.timeframe, now_ms)
-                if age is None or age <= SIGNAL_MAX_CANDLE_LAG:
-                    continue
+                # ✅ SELL-NEVER-STALE1: إشارة الخروج (exit) للسلامة — يُسجَّل signal_candle_time
+                # ببداية اندفاع الماكد السلبي (قبل دقيقتين!) فكان R70FIX9 يقتلها خلال 4-8ث قبل
+                # أن يلتقطها exec_supervisor! الآن تبقى إشارة الخروج حيّة 5 دقائق من ولادتها.
+                if str(r.type or "").lower() == "exit":
+                    seen_at = getattr(r, "first_seen_at", None)
+                    if seen_at is None or (now - seen_at).total_seconds() < 300.0:
+                        continue
+                    age = int((now - seen_at).total_seconds() // 60)
+                else:
+                    age = signal_candle_age(r.signal_candle_time, r.timeframe, now_ms)
+                    if age is None or age <= SIGNAL_MAX_CANDLE_LAG:
+                        continue
                 r.state = "invalidated"
                 r.ended_at = now
                 r.last_evaluated_at = now
@@ -1251,20 +2670,47 @@ class RadarSupervisor:
                 "write_failures": self._cache_write_failures,
             },
             "last_cycle": dict(self.cycle_stats),
+            # ✅ GATE1-WINDOW — تشخيص نافذة بوابة ١ (مرئي في /health)
+            "gate1": {
+                "window_candles": self._gate1_window_target(),
+                "env_var": self.GATE1_WINDOW_ENV,
+                "read_errors": int(self.cycle_stats.get("gate1_read_errors", 0) or 0),
+                "no_history_symbols": len(self._gate1_no_history_until),
+            },
+            # ✅ RADAR-RM1-2545 — وضع الماسح الحي في health
+            "radar_profile": self._last_profile_echo or LEGACY_PROFILE,
             "broadcast": {
                 "mode": "rest",
-                "last_frame_age_ms": self.ring_staleness_ms(
-                    next(iter(self._rings))[0], next(iter(self._rings))[1]
-                ) if self._rings else None,
+                # ✅ FRESH-STALENESS1: أخذ أحدث حلقة 1m/15m (بدل أول مفتاح قد يكون 1d/3d بعمر 23 ساعة!)
+                "last_frame_age_ms": self._freshest_ring_age_ms(),
                 "symbols": len({k[0] for k in self._rings}),
             },
             "budget": {
                 "used_weight": self._fetcher.gate.used_weight,
-                "limit_weight": self._fetcher.gate.rpm * 5,
+                "limit_weight": self._fetcher.gate.rpm * 2,
                 "window_seconds": 60,
             },
             "version": VERSION,
         }
+
+    def _freshest_ring_age_ms(self) -> Optional[int]:
+        """✅ FRESH-STALENESS1: أدنى عمر بين حلقات 1m/15m (أو أي حلقة متاحة)."""
+        if not self._rings:
+            return None
+        preferred = [
+            age for (sym, tf) in list(self._rings.keys())
+            if tf in ("1m", "15m")
+            for age in (self.ring_staleness_ms(sym, tf),)
+            if age is not None
+        ]
+        if preferred:
+            return min(preferred)
+        any_ages = [
+            age for (sym, tf) in list(self._rings.keys())
+            for age in (self.ring_staleness_ms(sym, tf),)
+            if age is not None
+        ]
+        return min(any_ages) if any_ages else None
 
     async def status(self) -> Dict[str, Any]:
         maker = r70_session_maker()
@@ -1280,14 +2726,30 @@ class RadarSupervisor:
         hot = sum(1 for r in states if r.section == "hot")
         bound = sum(1 for r in states if r.bound)
         adopted = len(states) - bound
+        # ✅ FRESH-STALENESS1: توافق مع تعدد عمال uvicorn — قراءة أحدث نشاط من DB عند فراغ self._rings
+        db_hot_ts = [r.last_hot_scan_at for r in states if getattr(r, "last_hot_scan_at", None)]
+        db_cold_ts = [r.last_cold_check_at for r in states if getattr(r, "last_cold_check_at", None)]
+        eff_hot = self._last_hot_scan or (max(db_hot_ts) if db_hot_ts else None)
+        eff_cold = self._last_cold_cycle or (max(db_cold_ts) if db_cold_ts else None)
+        age_ms = self._freshest_ring_age_ms()
+        if age_ms is None and (eff_hot or eff_cold):
+            latest_db = max(t for t in (eff_hot, eff_cold) if t is not None)
+            try:
+                now_utc = _utcnow()
+                if latest_db.tzinfo is None:
+                    now_utc = now_utc.replace(tzinfo=None)
+                age_ms = max(0, int((now_utc - latest_db).total_seconds() * 1000))
+            except Exception:
+                age_ms = None
+        is_fresh = bool(self._rings) or (age_ms is not None and age_ms <= 600_000)
         return {
             "counts": {
                 "cold": cold, "hot": hot,
                 "live_signals": int(live_signals),
                 "bound_coins": bound, "adopted_coins": adopted,
             },
-            "last_cold_cycle_at": _iso(self._last_cold_cycle),
-            "last_hot_scan_at": _iso(self._last_hot_scan),
+            "last_cold_cycle_at": _iso(eff_cold),
+            "last_hot_scan_at": _iso(eff_hot),
             "intervals": {
                 "cold_minutes": int(s.cold_interval_minutes),
                 "hot_minutes": int(s.hot_scan_interval_minutes),
@@ -1298,10 +2760,17 @@ class RadarSupervisor:
                 "manual_strategy_id": s.scanner_manual_strategy_id,
             },
             "quote_asset": s.quote_asset,
-            "staleness": {
-                "broadcast_age_ms": None,
-                "level": "fresh" if self._rings else "stale",
+            # ✅ GATE1-WINDOW + RADAR-RM1-2545 — تشخيص الوضع والنافذة
+            "gate1_window": {
+                "candles": self._gate1_window_target(),
+                "read_errors": int(self.cycle_stats.get("gate1_read_errors", 0) or 0),
             },
+            "radar_profile": self._profile_of(s),
+            "staleness": {
+                "broadcast_age_ms": age_ms,
+                "level": "fresh" if is_fresh else "stale",
+            },
+            "sniper_latency": self.cycle_stats.get("sniper_latency"),
         }
 
 

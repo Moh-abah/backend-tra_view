@@ -1,0 +1,22 @@
+# md5 — حزمة ABSTAIN-CLOSE1 (توحيد تعريف إشارة ماكدي الدخول/الخروج 4س/1س: خط مقابل الإشارة بغض النظر عن الصفر)
+# الأصل المرجعي = نسخة الإنتاج الحالية (المطابقة لما بعد LMR-ENTRY-MACD1 بت-بت)
+
+## الملف المعدل (الجديد)
+16ef4890833393d5838aab0181652941  app/services/indicators/overlays_lmr_gates.py
+
+## النسخة الأصلية (rollback — المنشور الحالي)
+bb7455ee34990c4a9993b45a9fa11785  rollback/original/app/services/indicators/overlays_lmr_gates.py
+
+## الأدلة
+b959e3017c135e3e1464bc9d78ed0822  evidence/ABSTAIN-CLOSE1-SMOKE-AFTER.json
+8ebcf5fb2de2896b4a519e7814d69785  evidence/ABSTAIN-CLOSE1-MAY-AFTER.json
+278420d246f4f8ec414c02ddc09001b5  evidence/ABSTAIN-CLOSE1-GATESOFF-FIXED.json
+4525f98335110347489f52d70e49cf27  evidence/ABSTAIN-CLOSE1-GATESOFF-ORIGINAL.json
+79ae56563780ec2f266a803774deeb01  evidence/ABSTAIN-CLOSE1-GATESOFF-INVARIANCE.json
+0eea3e6d459a5df4d9da68d8fc79631a  evidence/ABSTAIN-CLOSE1-FULLP2A-AFTER.json
+8911c8311029c6b766f120eb29cbe91a  evidence/SERVER-10002534-BEFORE-CHECK.json
+adb06a453a085c44d71e561b0a71b52c  evidence/analyze_sigdef.py
+4df7a4ade16d0eba8999d10c434993c7  evidence/PAYLOAD-ABSTAIN-CLOSE1-FULLWINDOW.json
+906346fc07763cd9bef427baf8c0cb8a  evidence/PAYLOAD-ABSTAIN-CLOSE1-PROBE-MAY.json
+3990217167b5e5ea8af5d6657d3e3081  evidence/PAYLOAD-GATES-OFF-INVARIANCE.json
+5689a8ea8d606a17c7020234278df66b  diffs/ABSTAIN-CLOSE1-overlays_lmr_gates.diff

@@ -7,6 +7,7 @@
 - تستقبل config_dict كاملاً JSON-آمن (قادم من الراوتر عبر model_dump(mode="json")).
 """
 import asyncio
+import gc
 import json
 import os
 import logging
@@ -53,6 +54,42 @@ async def _dispose_worker_async_state() -> None:
         await _rc.disconnect()  # يردّها None ← إعادة اتصال نظيفة على حلقة المهمة التالية
     except Exception:  # noqa: BLE001
         pass
+
+
+def _sanitize_nonfinite_inplace(obj):
+    """✅ FIX-MEM2-INPLACE: تنقية ±inf/NaN/numpy في المكان نفسه (صفر نسخ إضافية
+    في الذاكرة!) مع الحفاظ على كل الأعمدة وكل الشموع بت-بت."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, float):
+                if math.isnan(v) or math.isinf(v):
+                    obj[k] = None
+            elif isinstance(v, (np.floating, np.integer)):
+                fv = float(v)
+                obj[k] = None if (math.isnan(fv) or math.isinf(fv)) else fv
+            elif isinstance(v, (dict, list)):
+                _sanitize_nonfinite_inplace(v)
+            elif isinstance(v, (datetime, pd.Timestamp)):
+                obj[k] = v.isoformat()
+            elif isinstance(v, np.ndarray):
+                obj[k] = _sanitize_nonfinite_inplace(v.tolist())
+        return obj
+    if isinstance(obj, list):
+        for idx, v in enumerate(obj):
+            if isinstance(v, float):
+                if math.isnan(v) or math.isinf(v):
+                    obj[idx] = None
+            elif isinstance(v, (np.floating, np.integer)):
+                fv = float(v)
+                obj[idx] = None if (math.isnan(fv) or math.isinf(fv)) else fv
+            elif isinstance(v, (dict, list)):
+                _sanitize_nonfinite_inplace(v)
+            elif isinstance(v, (datetime, pd.Timestamp)):
+                obj[idx] = v.isoformat()
+            elif isinstance(v, np.ndarray):
+                obj[idx] = _sanitize_nonfinite_inplace(v.tolist())
+        return obj
+    return obj
 
 
 def _sanitize_nonfinite(obj):
@@ -357,48 +394,37 @@ async def _execute_backtest(config_dict: dict, task_ref=None, session_maker=None
                     _batch = _vc[:500]
                     del _vc[:500]
                     for candle in _batch:
-                        candles_as_dicts.append(candle.model_dump(mode="json"))
+                        _d = candle.model_dump(mode="json")
+                        _sanitize_nonfinite_inplace(_d)
+                        candles_as_dicts.append(_d)
                     del _batch
                 try:
                     result.visual_candles = []  # النتيجة لم تعد تحتاجها
                 except Exception:
                     pass
+                gc.collect()
                 logger.info(
-                    "BT full-save: %d visual candles serialized progressively",
+                    "BT full-save: %d visual candles serialized progressively (in-place)",
                     _vc_total)
 
+            # ✅ FIX-MEM2-INPLACE: تنظيف الميتاداتا الصغيرة عبر clean_for_db فقط،
+            # ثم إلحاق visual_candles المنقّاة مسبقاً في مكانها بدون نسخها 3 مرات في الذاكرة!
             clean_chart_data = clean_for_db({
-                "visual_candles": candles_as_dicts,
                 "trade_points": result.trade_points,
                 "equity_curve": result.equity_curve,
                 "drawdown_curve": result.drawdown_curve,
-                # ✅ B9-T100-GATE1 — رسومات الترند بإحداثياتها (لكل خط وُلد:
-                # x/t/y للطرفين + الميل + لحظة الولادة + الإحلال) كي يرسمها
-                # الفرونت اند من نتيجة /get مباشرة، ونقاط الدخول المرفوضة
-                # ببوابة التنفيذ (سعر التنفيذ تحت خط الترند-100). None عند
-                # استراتيجيات بلا trend_fractal/execution_gates (بت-بت) —
-                # clean_for_db يسقط المفتاح None فيبقى العقد القديم كما هو.
                 "trend_lines": getattr(result, "trend_drawings", None),
                 "ll_break_gate": getattr(result, "ll_gate_drawings", None),
                 "trailing_reclaim_drawings": getattr(result, "trailing_reclaim_drawings", None),
                 "skipped_entry_points": getattr(result, "skipped_entry_points", None),
-                # ✅ EXEC-1M — سياق فريم التنفيذ (الشارت على الدقيقة): أحداث
-                # فتح بوابة LL بشموع خضراء متتالية فوق الخط (بأوقات/أسعار
-                # شموع الدقيقة نفسها) + إحصاءات الإسقاط السببي — يرسمها
-                # الفرونت اند على شموع 1m. None عند غياب execution_timeframe
-                # (العقد القديم بت-بت — clean_for_db يسقط المفتاح None).
                 "exec_ltf": getattr(result, "exec_ltf_drawings", None),
                 "structure_drawings": getattr(result, "structure_drawings", None),
-                # ✅ LMR-GATES1 — قسم بوابة MACD الحية (3D فوق 1D) + RSI
-                # الحية فوق 50 (بالمعاملات والإسقاط الحي وأحداث العبور
-                # وفترات الفتح ومصدر الإحماء لكل رمز) — يرسمه الفرونت على
-                # شموع الدقيقة. None عند غياب lmr_gates (clean_for_db يسقطه).
                 "lmr_gates": getattr(result, "lmr_drawings", None),
+                "macd_matrix": getattr(result, "macd_matrix_drawings", None),
             })
+            clean_chart_data["visual_candles"] = [] if _light_save else candles_as_dicts
             del candles_as_dicts  # ✅ FIX-MEM1 — تحرير فوري قبل الإدراج
-            if _light_save:
-                # في الوضع الخفيف: أفرغ الشموع من الحاوية نفسها (بلا نسخ)
-                clean_chart_data["visual_candles"] = []
+            gc.collect()
 
             # ✅ JSON-آمن بالكامل (كان config.dict() يحتوي datetime objects)
             clean_full_config = config.model_dump(mode="json")

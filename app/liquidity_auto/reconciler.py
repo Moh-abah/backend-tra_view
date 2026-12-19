@@ -32,9 +32,164 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 
 from app.liquidity_auto import storage
-from app.liquidity_auto.binance_futures_client import BinanceFuturesClient
+from app.liquidity_auto.binance_futures_client import (
+    BinanceFuturesClient,
+    dec_floor_qty,
+)
 
 logger = logging.getLogger(__name__)
+
+# ✅ RECONCILE-RACE-GUARD1:
+# فترة سماح 30 ثانية بعد الفتح + تأكيد الغياب في دورتي مطابقة متتاليتين
+# قبل تعليم أي صفقة كـ closed_manual (لمنع سباق لقطة positionRisk بعد 151ms مثل #344 MAGICUSDT).
+RECONCILE_GRACE_PERIOD_MS: int = 30_000
+RECONCILE_MISSING_CONFIRM_CYCLES: int = 2
+_MISSING_STREAK: Dict[int, int] = {}
+
+
+async def _manage_rm1_position(
+    session,
+    client: BinanceFuturesClient,
+    trade: storage.LiqAutoTrade,
+    cfg: storage.LiqAutoConfig,
+    mark: float,
+    pos_amt: float,
+) -> bool:
+    """✅ RM1-FUTURES-V1: إدارة الجني الجزئي والتريلينق لصفقات rm1_2545
+    بنفس معادلات Spot (EXEC) حرفياً عبر MARKET SELL reduceOnly=true.
+
+    تعيد True إذا أُغلقت الصفقة بالكامل في هذه النبضة (تريلينق أو آخر جزء).
+    """
+    from datetime import datetime, timezone
+
+    if mark <= 0 or not trade.fill_price:
+        return False
+
+    entry = float(trade.fill_price)
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rs = dict(trade.risk_state or {})
+    initial_qty = float(rs.get("initial_qty") or trade.quantity or abs(pos_amt))
+    remaining_qty = abs(float(pos_amt))
+    peak_price = max(float(rs.get("peak_price") or entry), entry, mark)
+    trail_pct = float(
+        rs.get("trailing_stop_pct")
+        or getattr(cfg, "rm1_trailing_stop_pct", None)
+        or storage.RM1_DEFAULT_TRAILING_STOP_PCT
+    )
+    trail_price = round(peak_price * (1.0 - trail_pct / 100.0), 8)
+    pnl_pct = round((mark - entry) / entry * 100.0, 4)
+
+    tp_hits: List[Dict[str, Any]] = list(rs.get("tp_hits") or [])
+    hit_pcts = {round(float(h.get("profit_pct", 0.0)), 4) for h in tp_hits if isinstance(h, dict)}
+    levels = list(getattr(cfg, "rm1_partial_tp_levels", None) or storage.RM1_DEFAULT_PARTIAL_TP_LEVELS)
+
+    rs.update({
+        "initial_qty": initial_qty,
+        "remaining_qty": remaining_qty,
+        "peak_price": peak_price,
+        "tp_hits": tp_hits,
+        "trailing_stop_pct": trail_pct,
+        "trailing_stop_price": trail_price,
+        "pnl_pct": pnl_pct,
+        "last_price": mark,
+        "last_check_at": now_iso,
+    })
+    trade.sl_price = trail_price
+    trade.quantity = remaining_qty
+
+    await client.load_exchange_info()
+    sym_info = client.symbol_info(trade.symbol) or {}
+    step_size = sym_info.get("step_size", "0.001")
+    min_qty = float(sym_info.get("min_qty", "0.001") or 0.001)
+    hedge = await client.is_hedge_mode()
+    hedge_pside = trade.side if hedge else None
+
+    # 1) جني الأرباح الجزئي (TP1 +5% / TP2 +10% / TP3 +15% — 25% من الكمية الأولية)
+    # ✅ RM1-TP-REDUCEONLY-FIX1: أوامر MARKET مع reduceOnly=true في Binance USD-M Futures
+    #   معفاة تماماً من حد MIN_NOTIONAL ($5) ويُطبَّق عليها LOT_SIZE (step_size / min_qty) فقط!
+    #   كان الشرط السابق يغلق 100% من المركز عند TP1 (+5%) لكل صفقة قيمتها الاسمية < $20 (مثل #346 INITUSDT).
+    for lvl in sorted(levels, key=lambda x: float(x.get("profit_pct", 0.0))):
+        p_pct = round(float(lvl.get("profit_pct", 0.0)), 4)
+        c_pct = float(lvl.get("close_pct", 0.0))
+        if p_pct <= 0 or c_pct <= 0 or p_pct in hit_pcts or remaining_qty <= 0:
+            continue
+        if pnl_pct < p_pct:
+            continue
+
+        raw_sell = min(remaining_qty, initial_qty * (c_pct / 100.0))
+        sell_qty_str = dec_floor_qty(raw_sell, step_size)
+        sell_qty = float(sell_qty_str)
+        if sell_qty <= 0 or sell_qty < min_qty:
+            # الكمية الجزئية أقل من min_qty — نتخطى الجني الجزئي ونُبقي المركز مفتوحاً للأهداف الأعلى والتريلينق
+            continue
+        # لا ندمج المتبقي إلا إذا كان غباراً فعلياً أقل من min_qty (غير قابل للبيع في البورصة أصلاً)
+        rem_after = max(0.0, remaining_qty - sell_qty)
+        if 0 < rem_after < min_qty:
+            sell_qty_str = dec_floor_qty(remaining_qty, step_size)
+            sell_qty = float(sell_qty_str)
+            rem_after = 0.0
+
+        try:
+            res = await client.market_close(trade.symbol, "SELL", sell_qty_str, hedge_pside)
+            exec_qty = float(res.get("executedQty") or 0.0) or sell_qty
+            avg_px = float(res.get("avgPrice") or 0.0) or mark
+            oid = int(res.get("orderId") or 0)
+            tp_hits.append({
+                "profit_pct": p_pct,
+                "close_pct": c_pct,
+                "price": avg_px,
+                "qty": exec_qty,
+                "order_id": oid,
+                "at_iso": now_iso,
+            })
+            hit_pcts.add(p_pct)
+            remaining_qty = max(0.0, remaining_qty - exec_qty)
+            rs["tp_hits"] = tp_hits
+            rs["remaining_qty"] = remaining_qty
+            trade.quantity = remaining_qty
+            logger.info(
+                "liquidity_auto RM1-TP: %s ضرب TP +%.2f%% — بيع %.6g @ %.6g (order=%s · متبقي=%.6g)",
+                trade.symbol, p_pct, exec_qty, avg_px, oid, remaining_qty,
+            )
+            rem_sellable = float(dec_floor_qty(remaining_qty, step_size))
+            if remaining_qty <= 0 or rem_sellable < min_qty:
+                trade.risk_state = dict(rs)
+                await _settle_closed_trade(session, client, trade)
+                trade.status = "hit_tp"
+                trade.reason_ar = f"اكتمل جني أرباح RM1-2545 (+{p_pct:g}%) ✅"
+                return True
+        except Exception as exc:  # noqa: BLE001 — التراجع عن التسجيل لإعادة المحاولة
+            logger.warning("liquidity_auto RM1-TP فشل بيع جزء %s (+%.2f%%): %s", trade.symbol, p_pct, exc)
+
+    # 2) وقف التريلينق (-10% من أعلى قمة peak_price) — إغلاق المتبقي بالكامل
+    if remaining_qty > 0 and mark <= trail_price and not rs.get("trailing_triggered_at"):
+        sell_all_str = dec_floor_qty(remaining_qty, step_size)
+        if float(sell_all_str) > 0:
+            try:
+                res = await client.market_close(trade.symbol, "SELL", sell_all_str, hedge_pside)
+                avg_px = float(res.get("avgPrice") or 0.0) or mark
+                rs["trailing_triggered_at"] = now_iso
+                rs["remaining_qty"] = 0.0
+                trade.risk_state = dict(rs)
+                trade.exit_price = avg_px
+                trade.exit_time_ms = storage.now_ms()
+                await _settle_closed_trade(session, client, trade)
+                net_ok = (trade.realized_pnl_usd or 0.0) >= 0.0
+                trade.status = "hit_tp" if net_ok else "hit_sl"
+                trade.reason_ar = (
+                    f"إغلاق تريلينق ستوب RM1-2545 (-{trail_pct:g}% من القمة {peak_price:.6g}) "
+                    + ("✅" if net_ok else "🛑")
+                )
+                logger.info(
+                    "liquidity_auto RM1-TRAIL: إغلاق %s @ %.6g (peak=%.6g · trail=%.6g)",
+                    trade.symbol, avg_px, peak_price, trail_price,
+                )
+                return True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("liquidity_auto RM1-TRAIL فشل إغلاق %s: %s", trade.symbol, exc)
+
+    trade.risk_state = dict(rs)
+    return False
 
 
 def _pnl_pct(side: str, entry: float, mark: float) -> float:
@@ -104,17 +259,76 @@ async def reconcile(
         await session.commit()
         return out
 
-    open_trades = (
-        await session.execute(
-            select(storage.LiqAutoTrade).where(storage.LiqAutoTrade.status == "open")
-        )
-    ).scalars().all()
-    out["open_trades"] = len(open_trades)
+    open_trades = list(
+        (
+            await session.execute(
+                select(storage.LiqAutoTrade).where(storage.LiqAutoTrade.status == "open")
+            )
+        ).scalars().all()
+    )
 
+    # ✅ RECONCILE-SELF-HEAL1: مطابقة عكسية مع بايننس — أي مركز حي مفتوح بكمية > 0
+    # في positionRisk على بايننس ولا يظهر ضمن open_trades، وكان أحدث سجل له في القاعدة
+    # أُغلق خطأً بـ closed_manual (مثل سباق #344 MAGICUSDT) يُعاد تفعيله فوراً إلى open
+    # لاستعادة مراقبة TP1/TP2/TP3 والتريلينق وعرضه في الواجهة!
+    open_keys = {(t.symbol, t.side) for t in open_trades}
+    self_healed = 0
+    for (psym, pside), p_row in positions.items():
+        if (psym, pside) in open_keys:
+            continue
+        try:
+            latest = (
+                await session.execute(
+                    select(storage.LiqAutoTrade)
+                    .where(
+                        storage.LiqAutoTrade.symbol == psym,
+                        storage.LiqAutoTrade.side == pside,
+                    )
+                    .order_by(storage.LiqAutoTrade.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if latest is not None and latest.status == "closed_manual":
+                from datetime import datetime, timezone
+                live_amt = abs(float(p_row.get("positionAmt", 0.0) or 0.0))
+                now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                rs = dict(latest.risk_state or {})
+                rs["remaining_qty"] = live_amt
+                rs["self_healed_at"] = now_iso
+                rs["self_heal_count"] = int(rs.get("self_heal_count") or 0) + 1
+                latest.status = "open"
+                latest.exit_time_ms = None
+                latest.exit_price = None
+                latest.realized_pnl_usd = None
+                latest.risk_state = rs
+                latest.reason_ar = (
+                    "استعادة تلقائية (Self-Heal): المركز ما زال مفتوحاً على بايننس — "
+                    "استئناف مراقبة TP والتريلينق ✅"
+                )
+                _MISSING_STREAK.pop(int(latest.id), None)
+                open_trades.append(latest)
+                open_keys.add((psym, pside))
+                self_healed += 1
+                logger.warning(
+                    "liquidity_auto RECONCILE-SELF-HEAL: إعادة تفعيل #%s %s %s (qty=%s) من closed_manual → open!",
+                    latest.id, psym, pside, live_amt,
+                )
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append({"stage": "self_heal", "symbol": psym, "error": str(exc)})
+    if self_healed:
+        out["self_healed"] = self_healed
+
+    out["open_trades"] = len(open_trades)
+    cfg = await storage.get_config_row(session) if any(
+        str(t.source) == "rm1_2545" for t in open_trades
+    ) else None
+
+    now_ms_cycle = storage.now_ms()
     for trade in open_trades:
         try:
             pos = positions.get((trade.symbol, trade.side))  # ✅ HEDGE-SIDE-V5.4
             if pos is not None:
+                _MISSING_STREAK.pop(int(trade.id), None)
                 # --- المركز ما زال مفتوحاً: تحديث القيم الحية ---
                 mark = float(pos.get("markPrice", 0.0) or 0.0)
                 entry_from_exchange = float(pos.get("entryPrice", 0.0) or 0.0) or trade.fill_price
@@ -129,9 +343,39 @@ async def reconcile(
                 trade.mae_pct = round(min(trade.mae_pct or 1e18, pnl_pct), 4)
                 liq = pos.get("liquidationPrice")
                 trade.liquidation_price = float(liq) if liq not in (None, "", 0, "0") else None
+                # ✅ RM1-FUTURES-V1: إدارة الجني الجزئي والتريلينق لصفقات rm1_2545
+                if str(trade.source) == "rm1_2545" and cfg is not None:
+                    closed_now = await _manage_rm1_position(
+                        session, client, trade, cfg, mark,
+                        float(pos.get("positionAmt", 0.0) or 0.0),
+                    )
+                    if closed_now:
+                        out["closed"] += 1
+                        continue
                 out["updated"] += 1
             else:
-                # --- المركز أُغلق في بايننس: تحديد السبب بدقة ---
+                # ✅ RECONCILE-RACE-GUARD1:
+                # 1) فترة سماح 30 ثانية من وقت الفتح — ممنوع الإغلاق المبكر لصفقة وليدة للتو!
+                entry_ms = int(trade.entry_time_ms or trade.signal_time_ms or 0)
+                age_ms = (now_ms_cycle - entry_ms) if entry_ms > 0 else RECONCILE_GRACE_PERIOD_MS + 1
+                if age_ms < RECONCILE_GRACE_PERIOD_MS:
+                    logger.info(
+                        "liquidity_auto RECONCILE-GRACE: تخطي إغلاق #%s %s (عمرها %.1fث < 30ث)",
+                        trade.id, trade.symbol, max(0.0, age_ms / 1000.0),
+                    )
+                    continue
+                # 2) تأكيد الغياب في دورتي مطابقة متتاليتين قبل الإغلاق/التسوية
+                tid_int = int(trade.id)
+                streak = _MISSING_STREAK.get(tid_int, 0) + 1
+                if streak < RECONCILE_MISSING_CONFIRM_CYCLES:
+                    _MISSING_STREAK[tid_int] = streak
+                    logger.info(
+                        "liquidity_auto RECONCILE-CONFIRM: #%s %s غائب عن positionRisk (دورة %d/%d — انتظار تأكيد)",
+                        trade.id, trade.symbol, streak, RECONCILE_MISSING_CONFIRM_CYCLES,
+                    )
+                    continue
+                _MISSING_STREAK.pop(tid_int, None)
+                # --- المركز أُغلق فعلاً في بايننس (تأكّد بدورتين متتاليتين): تحديد السبب بدقة ---
                 await _settle_closed_trade(session, client, trade)
                 out["closed"] += 1
         except Exception as exc:  # noqa: BLE001

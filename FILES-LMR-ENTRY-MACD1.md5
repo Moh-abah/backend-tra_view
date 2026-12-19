@@ -1,0 +1,24 @@
+# md5 — حزمة LMR-ENTRY-MACD1 (ماكدا الدخول الجديدان 4h/1h · 12/26/4)
+# الأصل المرجعي = نسخة الإنتاج الحالية (المطابقة لما بعد MACD-EXIT1 بت-بت)
+
+## الملفات المعدلة (الجديدة)
+bb7455ee34990c4a9993b45a9fa11785  app/services/indicators/overlays_lmr_gates.py
+81bd5f6f15f155fd853cc30bfb86a979  app/services/indicators/overlays.py
+14d4b1425dbf386f068cf3456eda22d0  app/services/indicators/overlay_columns.py
+bfad467f88c4f64bdf7fb5910e5a869f  app/backtest/engine1.py
+
+## النسخ الأصلية (rollback)
+e3a8ca00a690eba4cea12e061949b51a  rollback/original/app/services/indicators/overlays_lmr_gates.py
+c39689312fddda216c8a09f63f378a4f  rollback/original/app/services/indicators/overlays.py
+73b680a49c485d373251a4519322d220  rollback/original/app/services/indicators/overlay_columns.py
+d1e60494e89e33b9b9a06447fbfe27d5  rollback/original/app/backtest/engine1.py
+
+## الأدلة
+8c496943ae5b3562225986cd0ae493d7  evidence/BASELINE-10002532-LOCAL.json
+09a2e05e2a5482a400df582b684d01bc  evidence/BINDING-ANALYSIS-2021.json
+e81fd799e928e480b6d44dc795ac54c1  evidence/ENTRY-MACD1-10002532-LOCAL.json
+51b00093adc3fe807983128d9ab768d1  evidence/PAYLOAD-BASELINE-10002532.json
+f49a048a96d4881d2f6a80e5dfeaaedf  evidence/PAYLOAD-ENTRY-MACD1-PROBE.json
+106600814c449821e73b717ec7c7f9d2  evidence/REGRESSION-10002532-MODIFIED-TREE.json
+88b0fe7df72846d1daf9d97927c35ea2  evidence/SERVER-RESULT-10002532.json
+9a6fc930e9d80193826c40583deb88cf  UNIT-IDENTITY-TEST.txt

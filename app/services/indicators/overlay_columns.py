@@ -148,6 +148,17 @@ OVERLAY_ALIASES: Dict[str, str] = {
     "multi_timeframe_exponential_moving_average": "mtf_ema",
     "trend_fractal": "trend_fractal",
     "fractal_trendlines": "trend_fractal",
+    # ✅ ADX-MTF1 — مؤشر قوة الاتجاه متعدد الفريمات (Wilder ADX + DI+/DI-)
+    "adx_mtf": "adx_mtf",
+    "adx": "adx_mtf",
+    # ✅ PPDD-OB-GATE1 — بوابة Super OrderBlock Bearish PPDD OB
+    "ppdd_ob_gate": "ppdd_ob_gate",
+    "ppdd_ob": "ppdd_ob_gate",
+    "super_ob_ppdd": "ppdd_ob_gate",
+    # ✅ MACD-MATRIX-MTF1 — مصفوفة الماكدات الكاملة (26 إعداداً × 13 فريماً)
+    "macd_matrix_mtf": "macd_matrix_mtf",
+    "macd_matrix": "macd_matrix_mtf",
+    "macd_mtf_matrix": "macd_matrix_mtf",
     # ✅ B9: «ماكد 9B» — بوابات MACD متعددة الفريمات (MACD Buy Strategy 9B).
     "b9_macd_gates": "b9_macd_gates",
     "b9": "b9_macd_gates",
@@ -524,6 +535,23 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         "ind_lmr_rsi_fast_bb_upper", "ind_lmr_rsi_fast_bb_lower",
         "ind_lmr_rsi_slow_value", "ind_lmr_rsi_slow_ma",
         "ind_lmr_rsi_slow_bb_upper", "ind_lmr_rsi_slow_bb_lower",
+        # ✅ MACD-EXIT1 + MACD-LIGHT1 — ماكدا الخروج (4h و 1h · 12/26/4):
+        # أعمدة خفيفة — حالة السلبية/الامتناع ind_lmr_exit_macd_neg ومشعلة
+        # قاعدة الخروج ind_lmr_exit_macd_neg_hit (ما تقرأه exit_rules) فقط
+        # في التكوين القياسي؛ خطا الخروج وحالتا لونهما (line/pos) يُرسلان
+        # فقط عند اختلاف معاملاتهما عن معاملات الدخول (التكوين القياسي
+        # يشارك سلسلة الدخول نفسها بت-بت — لا تكرار في الاستجابة).
+        "ind_lmr_exit_macd_4h_line", "ind_lmr_exit_macd_4h_pos",
+        "ind_lmr_exit_macd_1h_line", "ind_lmr_exit_macd_1h_pos",
+        "ind_lmr_exit_macd_neg", "ind_lmr_exit_macd_neg_hit",
+        # ✅ LMR-ENTRY-MACD1 + MACD-LIGHT1 — ماكدا الدخول الجديدان (4h و 1h
+        # · 12/26/4) بأسلوب ماكدي البوابة الخفيف كما طلب صاحب القرار:
+        # الخط + حالة اللون فقط لكل فريم (لا signal ولا hist — اللون من
+        # pos: 1 = فوق الإشارة إيجابي بلون · 0 = تحتها سلبي بلون آخر ·
+        # null = إحماء) + سلسلة الشرط lmr_entry_macd_ok (تُدمج في البوابة).
+        "ind_lmr_entry_macd_ok",
+        "ind_lmr_entry_macd_4h_line", "ind_lmr_entry_macd_4h_pos",
+        "ind_lmr_entry_macd_1h_line", "ind_lmr_entry_macd_1h_pos",
     ],
 }
 
@@ -799,6 +827,9 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         _sr = p.get("structure_resolution")
         if _sr is not None:
             out["structure_resolution"] = _sr
+        _ll_sr = p.get("ll_structure_resolution")
+        if _ll_sr is not None:
+            out["ll_structure_resolution"] = _ll_sr
         if p.get("ll_break_bars") is not None:
             try:
                 out["ll_break_bars"] = max(1, int(p.get("ll_break_bars")))
@@ -877,6 +908,9 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         _sr = p.get("structure_resolution")
         if _sr is not None:
             out["structure_resolution"] = _sr
+        _ll_sr = p.get("ll_structure_resolution")
+        if _ll_sr is not None:
+            out["ll_structure_resolution"] = _ll_sr
         if p.get("ll_break_bars") is not None:
             try:
                 out["ll_break_bars"] = max(1, int(p.get("ll_break_bars")))
@@ -1009,6 +1043,9 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         _sr = p.get("structure_resolution")
         if _sr is not None:
             out["structure_resolution"] = _sr
+        _ll_sr = p.get("ll_structure_resolution")
+        if _ll_sr is not None:
+            out["ll_structure_resolution"] = _ll_sr
         if p.get("ll_break_bars") is not None:
             try:
                 out["ll_break_bars"] = max(1, int(p.get("ll_break_bars")))
@@ -1223,7 +1260,9 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         if "confirm_mode" in p:
             out["confirm_mode"] = p["confirm_mode"]
         if p.get("resolution") is not None:
-            out["resolution"] = p.get("resolution")
+            out["resolution"] = p["resolution"]
+        if p.get("pivot_mode") is not None:
+            out["pivot_mode"] = p["pivot_mode"]
     elif base == "b9_macd_gates":
         # ✅ B9 — «ماكد 9B»: نسخ MACD متعددة الفريمات + شجرة شروط قابلة
         # للتركيب (مقارنات قيم عابرة للفريمات) + تسميات فروع الشفافية +
@@ -1266,7 +1305,26 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
             "rsi_cross_slow_timeframe", "rsi_cross_slow_period",
             "rsi_cross_slow_ma_length", "rsi_cross_slow_bb_std",
             "rsi_cross_shade_color",
+            # ✅ RSI-HOLD-ZZ1 — إمساك إشارة RSI الصفراء حتى تكوّن زقزاق
+            # جديد (معطّل افتراضياً — بت-بت مع التاريخ)
+            "rsi_cross_hold_until_zz_pivot",
             "warmup_days", "source", "warmup_neutral",
+            # ✅ MACD-EXIT1 — ماكدا الخروج (4h/1h 12/26/4 · معطّل افتراضياً)
+            "exit_macd_enabled",
+            "exit_macd_1_timeframe", "exit_macd_1_fast",
+            "exit_macd_1_slow", "exit_macd_1_signal",
+            "exit_macd_2_timeframe", "exit_macd_2_fast",
+            "exit_macd_2_slow", "exit_macd_2_signal",
+            "exit_macd_neg_bars",
+            # ✅ LMR-ENTRY-MACD1 — ماكدا الدخول الجديدان (4h/1h 12/26/4 ·
+            # معطّل افتراضياً): الخطان إيجابيان معاً (line > 0) ⇐ تُكمَل بقية
+            # الفحوص ويكون شراء؛ سلبيتهما/تعاكسهما يمنع الدخول.
+            "entry_macd_enabled",
+            "entry_macd_1_timeframe", "entry_macd_1_fast",
+            "entry_macd_1_slow", "entry_macd_1_signal",
+            "entry_macd_2_timeframe", "entry_macd_2_fast",
+            "entry_macd_2_slow", "entry_macd_2_signal",
+            "macd_signal_ma_type",
         )
         for k in _lmr_keys:
             if p.get(k) is not None:
@@ -1274,6 +1332,22 @@ def config_to_overlay_params(cfg: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         hm = p.get("htf_mode", p.get("projection_mode"))
         if hm is not None:
             out["htf_mode"] = str(hm).strip().lower()
+    elif base == "adx_mtf":
+        for k in ("timeframe", "period", "htf_mode", "instances"):
+            if p.get(k) is not None:
+                out[k] = p[k]
+    elif base == "ppdd_ob_gate":
+        for k in (
+            "timeframe", "pivot_lookup", "level_source",
+            "break_bars", "require_green", "relock_below",
+            "initial_open", "htf_mode",
+        ):
+            if p.get(k) is not None:
+                out[k] = p[k]
+    elif base == "macd_matrix_mtf":
+        for k in ("presets", "timeframes", "signal_ma_type", "htf_contexts"):
+            if p.get(k) is not None:
+                out[k] = p[k]
     else:  # trendline
         period = _num(("period", "n", "fractal_period"), int)
         if period is not None:
@@ -1782,6 +1856,24 @@ def columns_from_overlays_result(res: Dict[str, Any]) -> Dict[str, List[Optional
     mte = ovl.get("mtf_ema")
     if isinstance(mte, dict) and mte.get("series"):
         out.update(_mtfema_columns(mte))
+    # ✅ ADX-MTF1 — أعمدة ADX متعدد الفريمات (adx_* → ind_adx_*)
+    adxm = ovl.get("adx_mtf")
+    if isinstance(adxm, dict) and adxm.get("series"):
+        for _k, _vals in (adxm.get("series") or {}).items():
+            if isinstance(_vals, list):
+                out[f"ind_{_k}"] = [None if v is None else float(v) for v in _vals]
+    # ✅ PPDD-OB-GATE1 — أعمدة بوابة Super OB Bearish PPDD (ppdd_* → ind_ppdd_*)
+    ppdd = ovl.get("ppdd_ob_gate")
+    if isinstance(ppdd, dict) and ppdd.get("series"):
+        for _k, _vals in (ppdd.get("series") or {}).items():
+            if isinstance(_vals, list):
+                out[f"ind_{_k}"] = [None if v is None else float(v) for v in _vals]
+    # ✅ MACD-MATRIX-MTF1 — أعمدة مصفوفة الماكدات (macd_* → ind_macd_*)
+    mmat = ovl.get("macd_matrix_mtf")
+    if isinstance(mmat, dict) and mmat.get("series"):
+        for _k, _vals in (mmat.get("series") or {}).items():
+            if isinstance(_vals, list):
+                out[f"ind_{_k}"] = [None if v is None else float(v) for v in _vals]
     return out
 
 
@@ -1947,5 +2039,10 @@ def columns_for_configs(
                         "rsi_cross_down_events": _lmr_meta.get("rsi_cross_down_events") or [],
                         "rsi_cross_lines": _lmr_meta.get("rsi_cross_lines") or [],
                     })
+                    # ✅ RSI-HOLD-ZZ1 — صدى شفافية الإمساك (الوصف + المصدر +
+                    # العدادات + عينة النوافذ) إلى chart_data.lmr_gates —
+                    # ليقرأه الفرونت والتقرير (عقد إضافي بحت: غيابه = بلا إمساك).
+                    if _lmr_meta.get("rsi_cross_hold"):
+                        sections["lmr_gates"]["rsi_cross_hold"] = _lmr_meta.get("rsi_cross_hold")
         return cols, sections
     return cols

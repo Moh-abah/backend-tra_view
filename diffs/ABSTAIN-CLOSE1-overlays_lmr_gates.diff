@@ -1,0 +1,135 @@
+--- /home/z/my-project/trading-system/entry-exit-macd2/work/rollback/abstain-close1-original/app/services/indicators/overlays_lmr_gates.py	2026-12-12 16:20:12.485182014 +0000
++++ /home/z/my-project/trading-system/entry-exit-macd2/work/app/services/indicators/overlays_lmr_gates.py	2026-12-12 16:22:00.413840588 +0000
+@@ -478,8 +478,9 @@
+     warmup_neutral: bool = False,
+     # ✅ MACD-EXIT1 — ماكدا الخروج (اختياري · معطّل افتراضياً):
+     #   MACD(4h 12/26/4) و MACD(1h 12/26/4) — إن صار الخطان سلبيين معاً
+-    #   (line < 0) لمدة exit_macd_neg_bars شمعة متتالية (دقيقتان افتراضياً
+-    #   على فريم الدقيقة) تُشعل سلسلة lmr_exit_macd_neg_hit=1 (العمود
++    #   (كلٌّ تحت خط إشارته — بغض النظر عن الصفر) لمدة exit_macd_neg_bars
++    #   شمعة متتالية (دقيقتان افتراضياً على فريم الدقيقة) تُشعل سلسلة
++    #   lmr_exit_macd_neg_hit=1 (العمود
+     #   ind_lmr_exit_macd_neg_hit) لقواعد الخروج exit_rules — دون أي مساس
+     #   بالبوابة التاريخية بت-بت عند غياب التفعيل (False افتراضياً).
+     #   قيم الرسم: lmr_exit_macd_4h_* و lmr_exit_macd_1h_* (خط/إشارة/هيست)
+@@ -496,7 +497,8 @@
+     exit_macd_neg_bars: int = 2,
+     # ✅ LMR-ENTRY-MACD1 — ماكدا الدخول الجديدان (اختياري · معطّل افتراضياً):
+     #   MACD(4h 12/26/4) و MACD(1h 12/26/4) — إن كان الخطان إيجابيين معاً
+-    #   (line > 0) تُكمَل بقية فحوص البوابة والشروط الباقية ويكون شراء؛
++    #   (كلٌّ فوق خط إشارته — بغض النظر عن الصفر) تُكمَل بقية فحوص البوابة
++    #   والشروط الباقية ويكون شراء؛
+     #   وإن لم يكونا إيجابيين (سلبيين معاً أو متعاكسين أو غير جاهزين بعد)
+     #   تُغلق البوابة فلا يدخل شراء — دون أي مساس بالبوابة التاريخية بت-بت
+     #   عند غياب التفعيل (False افتراضياً). قيم الرسم: lmr_entry_macd_4h_*
+@@ -710,8 +712,9 @@
+ 
+     # -------------------------------------------------- MACD-EXIT1 (اختياري)
+     # ماكدا الخروج: MACD(4h 12/26/4) و MACD(1h 12/26/4) بالإسقاط الحي
+-    # نفسه (LIVE1) — والشرط: الخطان سلبيان معاً exit_macd_neg_bars شمعة
+-    # متتالية ⇒ lmr_exit_macd_neg_hit=1 (عمود ind_lmr_exit_macd_neg_hit
++    # نفسه (LIVE1) — والشرط: الخطان سلبيان معاً (كلٌّ تحت خط إشارته —
++    # بغض النظر عن الصفر) exit_macd_neg_bars شمعة متتالية ⇒
++    # lmr_exit_macd_neg_hit=1 (عمود ind_lmr_exit_macd_neg_hit
+     # الذي تقرأه قاعدة الخروج). المعطّل (False افتراضياً) = صفر حساب
+     # إضافي وصفر سلاسل جديدة — البوابة التاريخية بت-بت لا تتغير إطلاقاً.
+     ex_on = bool(exit_macd_enabled)
+@@ -775,10 +778,16 @@
+             t, c, base_step, e1_starts, e1_ct, e1_bc, ex1_f, ex1_s, ex1_g, live_mode)
+         ex2_line, ex2_sig, ex2_hist, ex2_fv = _live_macd_projection(
+             t, c, base_step, e2_starts, e2_ct, e2_bc, ex2_f, ex2_s, ex2_g, live_mode)
+-        # كلا الخطين سلبيان معاً — قيم صالحة فقط (الإحماء فشل-مغلق: NaN لا
+-        # يُشعل خروجاً أبداً — نفس عقد البوابة التاريخي).
++        # كلا الخطين سلبيين معاً — «سلبي» = خط الماكد تحت خط إشارته
++        # (بغض النظر عن الصفر — نفس نمط ماكدي البوابة 3D/1D
++        # و macd_require_above_signal). قيم صالحة فقط (الإحماء فشل-مغلق:
++        # NaN لا يُشعل خروجاً أبداً — نفس عقد البوابة التاريخي).
+         _ex_valid = (~np.isnan(ex1_line)) & (~np.isnan(ex2_line))
+-        ex_neg_np = (_ex_valid & (ex1_line < 0.0) & (ex2_line < 0.0)).astype(float)
++        _ex_sig_valid = (~np.isnan(ex1_sig)) & (~np.isnan(ex2_sig))
++        ex_neg_np = (
++            _ex_valid & _ex_sig_valid
++            & (ex1_line < ex1_sig) & (ex2_line < ex2_sig)
++        ).astype(float)
+         # طول السلسلة المتتالية المنتهية عند كل شمعة (متجهي بلا حلقة —
+         # cumsum مع تصفير عند الكسر: run[i] = عدد الدقائق المتتالية حتى i).
+         if N:
+@@ -795,7 +804,8 @@
+ 
+     # -------------------------------------------------- LMR-ENTRY-MACD1 (اختياري)
+     # ماكدا الدخول: MACD(4h 12/26/4) و MACD(1h 12/26/4) بالإسقاط الحي
+-    # نفسه (LIVE1) — والشرط: الخطان إيجابيان معاً (line > 0) ⇒ lmr_entry_macd_ok=1
++    # نفسه (LIVE1) — والشرط: الخطان إيجابيان معاً (كلٌّ فوق خط إشارته —
++    # بغض النظر عن الصفر) ⇒ lmr_entry_macd_ok=1
+     # فتُكمَل بقية فحوص البوابة والشروط الباقية ويكون شراء؛ وإن لم يكونا
+     # إيجابيين (سلبيين معاً أو متعاكسين) أو غير جاهزين بعد (إحماء) تُغلق
+     # البوابة فلا شراء (فشل-إغلاق — NaN لا يفتح البوابة أبداً — نفس عقد
+@@ -851,9 +861,15 @@
+             t, c, base_step, y1_starts, y1_ct, y1_bc, en1_f, en1_s, en1_g, live_mode)
+         en2_line, en2_sig, en2_hist, en2_fv = _live_macd_projection(
+             t, c, base_step, y2_starts, y2_ct, y2_bc, en2_f, en2_s, en2_g, live_mode)
+-        # الخطان إيجابيان معاً — قيم صالحة فقط (فشل-إغلاق: NaN لا يفتح).
++        # الخطان إيجابيان معاً — «إيجابي» = خط الماكد فوق خط إشارته
++        # (بغض النظر عن الصفر — نفس نمط ماكدي البوابة 3D/1D
++        # و macd_require_above_signal). قيم صالحة فقط (فشل-إغلاق: NaN لا يفتح).
+         _en_valid = (~np.isnan(en1_line)) & (~np.isnan(en2_line))
+-        en_ok_np = (_en_valid & (en1_line > 0.0) & (en2_line > 0.0)).astype(float)
++        _en_sig_valid = (~np.isnan(en1_sig)) & (~np.isnan(en2_sig))
++        en_ok_np = (
++            _en_valid & _en_sig_valid
++            & (en1_line > en1_sig) & (en2_line > en2_sig)
++        ).astype(float)
+         if warmup_neutral:
+             en_ok_np = np.where(~_en_valid, 1.0, en_ok_np)
+ 
+@@ -895,7 +911,7 @@
+         (macd_ok_np > 0.5) & (rsi_above_np > 0.5)
+         & ((rc_ok_np > 0.5) if rc_on else True)
+         & ((rsi_ma_ok_np > 0.5) if _r_req_ma else True)
+-        # ✅ LMR-ENTRY-MACD1 — الخطان الجديدان إيجابيان معاً (line > 0):
++        # ✅ LMR-ENTRY-MACD1 — الخطان الجديدان إيجابيان معاً (فوق إشارتيهما):
+         # إيجابيتهما تُكمل بقية الفحوص (شراء) وسلبيتهما/تعاكسهما يمنع الدخول.
+         & ((en_ok_np > 0.5) if en_on else True)
+     ).astype(float)
+@@ -947,7 +963,7 @@
+ 
+     # ✅ MACD-EXIT1 — سلاسل ماكدي الخروج (خط/إشارة/هيست لكل فريم بتسميته
+     # الفعلية: lmr_exit_macd_4h_* و lmr_exit_macd_1h_*) + سلاسل الشرط
+-    # الثلاثة: neg (سلبيان الآن) · neg_run (طول التتابع) · neg_hit
++    # الثلاثة: neg (تحت الإشارتين الآن) · neg_run (طول التتابع) · neg_hit
+     # (المشعلة لقواعد الخروج — دقيقتان متتاليتان افتراضياً).
+     if ex_on:
+         series.update({
+@@ -964,7 +980,7 @@
+ 
+     # ✅ LMR-ENTRY-MACD1 — سلاسل ماكدي الدخول (خط/إشارة/هيست لكل فريم
+     # بتسميته الفعلية: lmr_entry_macd_4h_* و lmr_entry_macd_1h_*) + سلسلة
+-    # الشرط lmr_entry_macd_ok (1 = الخطان إيجابيان معاً الآن — تُكمل بقية
++    # الشرط lmr_entry_macd_ok (1 = الخطان فوق إشارتيهما معاً الآن — تُكمل بقية
+     # الفحوص؛ 0 = سلبيان/متعاكسان/غير جاهزين — لا يدخل شراء).
+     if en_on:
+         series.update({
+@@ -1328,8 +1344,9 @@
+             },
+         ])
+         meta["conditions"]["exit_macd"] = (
+-            f"خط MACD({ex1_lbl} {ex1_f}/{ex1_s}/{ex1_g}) < 0 ∧ خط "
+-            f"MACD({ex2_lbl} {ex2_f}/{ex2_s}/{ex2_g}) < 0 لمدة {ex_neg_bars} "
++            f"خط MACD({ex1_lbl} {ex1_f}/{ex1_s}/{ex1_g}) تحت خط إشارته ∧ "
++            f"خط MACD({ex2_lbl} {ex2_f}/{ex2_s}/{ex2_g}) تحت خط إشارته "
++            f"(بغض النظر عن الصفر — نمط ماكدي البوابة) لمدة {ex_neg_bars} "
+             "شمعة متتالية — حي (LIVE1) ⇒ lmr_exit_macd_neg_hit=1 (خروج)"
+         )
+         _ex_neg_bars_count = int(np.count_nonzero(ex_neg_np > 0.5))
+@@ -1415,8 +1432,9 @@
+             },
+         ])
+         meta["conditions"]["entry_macd"] = (
+-            f"خط MACD({en1_lbl} {en1_f}/{en1_s}/{en1_g}) > 0 ∧ خط "
+-            f"MACD({en2_lbl} {en2_f}/{en2_s}/{en2_g}) > 0 — حي (LIVE1) ⇒ "
++            f"خط MACD({en1_lbl} {en1_f}/{en1_s}/{en1_g}) فوق خط إشارته ∧ "
++            f"خط MACD({en2_lbl} {en2_f}/{en2_s}/{en2_g}) فوق خط إشارته "
++            "(بغض النظر عن الصفر — نمط ماكدي البوابة) — حي (LIVE1) ⇒ "
+             "lmr_entry_macd_ok=1 (تُكمَل بقية الفحوص والشروط الباقية ويكون "
+             "شراء؛ السلبية أو التعاكس أو عدم الجاهزية يمنع الدخول)"
+         )

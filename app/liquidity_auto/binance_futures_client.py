@@ -318,6 +318,35 @@ class BinanceFuturesClient:
         info = self._symbol_filters.get(symbol)
         return bool(info and info.get("status") == "TRADING")
 
+    def resolve_futures_symbol(self, spot_symbol: str) -> tuple[Optional[str], float]:
+        """✅ FUTURES-SYMBOL-MAP1 — مطابقة الرمز السبوتي تلقائياً مع عقود بايننس فيوتشر:
+          1. مطابقة حرفية مباشرة (مثل BTCUSDT) → (sym, 1.0)
+          2. بادئة 1000 (FLOKIUSDT→1000FLOKIUSDT، PEPE/BONK/SHIB/XEC/LUNC/SATS/CHEEMS/RATS) → (1000sym, 1000.0)
+          3. بادئة 1000000 (MOGUSDT→1000000MOGUSDT) → (1000000sym, 1000000.0)
+          4. لاحقة X (DODOUSDT→DODOXUSDT) → (baseXUSDT, 1.0)
+          5. الأسهم المرمّزة *BUSDT → *USDT (GOOGLBUSDT→GOOGLUSDT، NVDA/TSLA/AAPL/META/PLTR/SPY/QQQ...) → (baseUSDT, 1.0)
+        تعيد (futures_symbol, price_multiplier) أو (None, 1.0) إذا لم يكن مدرجاً."""
+        s = str(spot_symbol or "").strip().upper()
+        if not s:
+            return None, 1.0
+        if self.is_futures_symbol(s):
+            return s, 1.0
+        if s.endswith("USDT"):
+            c1000 = f"1000{s}"
+            if self.is_futures_symbol(c1000):
+                return c1000, 1000.0
+            c1m = f"1000000{s}"
+            if self.is_futures_symbol(c1m):
+                return c1m, 1_000_000.0
+            cx = f"{s[:-4]}XUSDT"
+            if self.is_futures_symbol(cx):
+                return cx, 1.0
+            if s.endswith("BUSDT") and len(s) > 5:
+                c_stock = f"{s[:-5]}USDT"
+                if self.is_futures_symbol(c_stock):
+                    return c_stock, 1.0
+        return None, 1.0
+
     async def futures_symbols_count(self) -> int:
         if not self._symbol_filters:
             await self.load_exchange_info()

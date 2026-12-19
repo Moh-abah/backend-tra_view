@@ -1,0 +1,24 @@
+# md5 — حزمة MACD-LIGHT1 (تخفيف استجابة ماكدي الدخول/الخروج 4س/1س: خط + pos بدل signal/hist — بلا أي تغيير في التعريف أو التداول)
+# الأصل المرجعي = نسخة الإنتاج الحالية (المطابقة لما بعد ABSTAIN-CLOSE1 بت-بت)
+
+## الملفان المعدلان (الجديدان)
+c9ddaab9e0c1f75a67f2139a9a516356  app/services/indicators/overlays_lmr_gates.py
+5f6df790a4ecc50d23a49d49b79ebac0  app/services/indicators/overlay_columns.py
+
+## النسختان الأصليتان (rollback — المنشور الحالي)
+16ef4890833393d5838aab0181652941  app/services/indicators/overlays_lmr_gates.py
+14d4b1425dbf386f068cf3456eda22d0  app/services/indicators/overlay_columns.py
+
+## الأدلة والفروق
+8efa1367f3d83c4e9d9b76b1c294e96d  evidence/COLORS-OLD-MACD-VERIFICATION.json
+e2bf752fa2a940bd42e5f95f54f1f55d  evidence/LIGHT-MAY-AFTER.json
+280fa08f67f835ab35e41def80da3ef9  evidence/LIGHT-P1-FULL-AFTER.json
+295cc7d64ddb7dfc64285b1fcacc9ddf  evidence/LOCAL-P1-FULL-ABSTAIN-CLOSE1.json
+448f9c106b036ec5bfe593eaf64ce994  evidence/MACD-LIGHT1-AB-INVARIANCE.json
+03a891f8299d71d93bdf5abef2add39d  evidence/PAYLOAD-ABSTAIN-CLOSE1-P1-FULL.json
+2b14a7ca7df72ba7a07a298127840770  evidence/SERVER-MAY-10002535-CANDLE-SHAPE.json
+cbbeb946d87276e8b4cf0a473c05f0f5  evidence/SERVER-MAY-10002535-DEEP.json
+d856306b839bb51724f7ec0704d2cd75  evidence/SERVER-P1-FULL-10002536-DEEP.json
+88a62e7d5dd601b9a18d7c341619c3f7  evidence/SERVER-P1-FULL-10002536-TRADES.json
+9f9f52427e999b28bbc77383e642f5f9  diffs/MACD-LIGHT1-overlay_columns.diff
+b77354c27f75b2e8bafcfda491d8f4d4  diffs/MACD-LIGHT1-overlays_lmr_gates.diff

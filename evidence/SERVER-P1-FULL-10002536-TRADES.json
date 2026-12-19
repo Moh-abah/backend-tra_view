@@ -1,0 +1,157 @@
+{
+ "backtest_id": "06a48313-034d-4f07-a5d4-5b244e6a241c",
+ "trade_points": [
+  {
+   "type": "entry",
+   "timestamp": "2021-02-17T14:18:00",
+   "price": 148.0,
+   "pnl": null,
+   "pnl_percentage": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "partial_exit",
+   "timestamp": "2021-02-17T16:36:00",
+   "price": 155.4,
+   "pnl": 1.2500000000000009,
+   "pnl_percentage": 5.0000000000000036,
+   "exit_reason": "Split TP +5% (25%)"
+  },
+  {
+   "type": "partial_exit",
+   "timestamp": "2021-02-17T18:46:00",
+   "price": 162.8,
+   "pnl": 2.5000000000000018,
+   "pnl_percentage": 10.000000000000007,
+   "exit_reason": "Split TP +10% (25%)"
+  },
+  {
+   "type": "partial_exit",
+   "timestamp": "2021-02-17T20:01:00",
+   "price": 170.2,
+   "pnl": 3.749999999999998,
+   "pnl_percentage": 14.999999999999991,
+   "exit_reason": "Split TP +15% (25%)"
+  },
+  {
+   "type": "exit",
+   "timestamp": "2021-02-19T06:14:00",
+   "price": 253.2199,
+   "pnl": 25.27363175675676,
+   "pnl_percentage": 25.27363175675676,
+   "exit_reason": "Trailing Stop"
+  },
+  {
+   "type": "entry",
+   "timestamp": "2021-03-11T14:14:00",
+   "price": 314.1163,
+   "pnl": null,
+   "pnl_percentage": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "exit",
+   "timestamp": "2021-03-11T19:17:00",
+   "price": 290.6717,
+   "pnl": -7.463668711238492,
+   "pnl_percentage": -7.463668711238491,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/2"
+  },
+  {
+   "type": "entry",
+   "timestamp": "2021-04-01T08:18:00",
+   "price": 319.3421,
+   "pnl": null,
+   "pnl_percentage": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "partial_exit",
+   "timestamp": "2021-04-01T22:52:00",
+   "price": 335.309205,
+   "pnl": 1.2500000000000002,
+   "pnl_percentage": 5.000000000000001,
+   "exit_reason": "Split TP +5% (25%)"
+  },
+  {
+   "type": "partial_exit",
+   "timestamp": "2021-04-02T01:00:00",
+   "price": 351.27631,
+   "pnl": 2.5000000000000004,
+   "pnl_percentage": 10.000000000000002,
+   "exit_reason": "Split TP +10% (25%)"
+  },
+  {
+   "type": "exit",
+   "timestamp": "2021-04-02T18:51:00",
+   "price": 332.9614,
+   "pnl": 5.8823997055195685,
+   "pnl_percentage": 5.8823997055195685,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/2"
+  },
+  {
+   "type": "entry",
+   "timestamp": "2021-04-05T13:51:00",
+   "price": 372.2311,
+   "pnl": null,
+   "pnl_percentage": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "partial_exit",
+   "timestamp": "2021-04-06T10:37:00",
+   "price": 390.84265500000004,
+   "pnl": 1.2500000000000007,
+   "pnl_percentage": 5.000000000000002,
+   "exit_reason": "Split TP +5% (25%)"
+  },
+  {
+   "type": "partial_exit",
+   "timestamp": "2021-04-06T21:03:00",
+   "price": 409.45421000000005,
+   "pnl": 2.5000000000000013,
+   "pnl_percentage": 10.000000000000004,
+   "exit_reason": "Split TP +10% (25%)"
+  },
+  {
+   "type": "exit",
+   "timestamp": "2021-04-07T09:10:00",
+   "price": 389.356,
+   "pnl": 6.050304837505514,
+   "pnl_percentage": 6.0503048375055135,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/2"
+  },
+  {
+   "type": "entry",
+   "timestamp": "2021-05-03T11:49:00",
+   "price": 652.9,
+   "pnl": null,
+   "pnl_percentage": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "exit",
+   "timestamp": "2021-05-04T02:53:00",
+   "price": 631.31,
+   "pnl": -3.306785112574672,
+   "pnl_percentage": -3.306785112574672,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/2"
+  },
+  {
+   "type": "entry",
+   "timestamp": "2021-05-10T06:26:00",
+   "price": 688.72,
+   "pnl": null,
+   "pnl_percentage": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "exit",
+   "timestamp": "2021-05-10T14:05:00",
+   "price": 657.92,
+   "pnl": -4.472064118945299,
+   "pnl_percentage": -4.472064118945299,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/2"
+  }
+ ]
+}

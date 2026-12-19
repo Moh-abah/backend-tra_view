@@ -1,0 +1,22 @@
+RSI-HOLD-ZZ1 — إمساك إشارة RSI الصفراء حتى تكوّن زقزاق جديد
+=============================================================
+التاريخ: 2026-12-12 · الأساس: الإنتاج الحالي (ما بعد MACD-LIGHT1)
+
+الملفات المعدلة (3):
+  app/services/indicators/overlays_lmr_gates.py   — الباراميتر + السياق + منطق الإمساك + الميتا
+  app/services/indicators/overlays.py             — القائمة البيضاء + ضخ سياق محاور الزقزاق في compute_overlays
+  app/services/indicators/overlay_columns.py      — القائمة البيضاء + صدى شفافية الإمساك في sections
+
+الباراميتر الجديد: rsi_cross_hold_until_zz_pivot (افتراضي معطل — بت-بت مع كل
+التكوينات القائمة). التفعيل: true في params الخاصة بـ lmr_gates.
+
+الأدلة (evidence/):
+  UNIT-RSI-HOLD-ZZ1.json        — اختبار وحدة خماسي المستويات (كلها PASS)
+  P1-HOLD-OFF.json              — نافذة 10002536 بلا تفعيل = بت-بت (+21.96% · 6)
+  P1-HOLD-ON.json               — نفس النافذة مع الإمساك (+31.91% · 8)
+  COMPARISON-RSI-HOLD-ZZ1.json  — التقرير المركزي: الفارق + مثال 5/4 + شفافية الإمساك
+  payload_P1_HOLD_OFF.json      — حمولة التحقق بت-بت
+  payload_P1_HOLD_ON.json       — حمولة السيرفر الجاهزة (نفس نافذة 10002536 + التفعيل)
+
+التراجع: rollback/original/ (النسخ المنشورة الحالية بت-بت:
+overlays_lmr_gates.py=c9ddaab9 · overlays.py=81bd5f6f · overlay_columns.py=5f6df790)

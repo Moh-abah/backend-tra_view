@@ -1,0 +1,111 @@
+{
+ "backtest_id": "84f23354-c7df-4cdb-99ef-c780e38432fe",
+ "summary_7": {
+  "total_pnl_percent": -1.2814420048452462,
+  "total_trades": 4,
+  "win_rate": 25.0,
+  "max_drawdown_percent": 0.9076475904350142,
+  "sharpe_ratio": -2.1553951683194232,
+  "final_capital": 298.71855799515475,
+  "total_pnl": -1.2814420048452462
+ },
+ "trades": [
+  {
+   "type": "entry",
+   "timestamp": "2025-05-12T11:06:00+00:00",
+   "price": 682.35,
+   "pnl": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "exit",
+   "timestamp": "2025-05-12T15:06:00+00:00",
+   "price": 663.77,
+   "pnl": -2.7229427713050542,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26"
+  },
+  {
+   "type": "entry",
+   "timestamp": "2025-05-21T04:08:00+00:00",
+   "price": 665.75,
+   "pnl": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "exit",
+   "timestamp": "2025-05-23T08:02:00+00:00",
+   "price": 682.51,
+   "pnl": 2.517461509575665,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26"
+  },
+  {
+   "type": "entry",
+   "timestamp": "2025-05-26T03:46:00+00:00",
+   "price": 675.01,
+   "pnl": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "exit",
+   "timestamp": "2025-05-27T01:08:00+00:00",
+   "price": 670.78,
+   "pnl": -0.6266573828535901,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26"
+  },
+  {
+   "type": "entry",
+   "timestamp": "2025-05-27T08:05:00+00:00",
+   "price": 683.28,
+   "pnl": null,
+   "exit_reason": ""
+  },
+  {
+   "type": "exit",
+   "timestamp": "2025-05-28T06:36:00+00:00",
+   "price": 680.21,
+   "pnl": -0.44930336026225504,
+   "exit_reason": "Exit Signal: Exit Condition: MACD-EXIT1 — خروج: MACD(4h 12/26/4) و MACD(1h 12/26"
+  }
+ ],
+ "candle_count": 24469,
+ "first_candle_ind_lmr_keys": [],
+ "first_candle_entry_exit_values": {},
+ "mid_candle_entry_exit_values": {},
+ "lmr_gates_meta_keys": [
+  "by_symbol",
+  "engine",
+  "htf_mode",
+  "name",
+  "projection",
+  "spec",
+  "strategy_ar_name",
+  "warmup_policy"
+ ],
+ "lmr_by_symbol_BNBUSDT": {
+  "conditions": {
+   "macd_ok": "MACD(3D 5/11/4).line > MACD(1D 12/26/4).line — حي",
+   "rsi_ok": "RSI(1D 10/14/2) > 50 — اختراق صعودي باقٍ فوق المستوى — حي",
+   "rsi_cross_ok": "RSI(1H 14/14/2) > RSI(1D 10/14/2) — حي (دخول + خروج فوري عند الكسر)",
+   "exit_macd": "خط MACD(4h 12/26/4) تحت خط إشارته ∧ خط MACD(1h 12/26/4) تحت خط إشارته (بغض النظر عن الصفر — نمط ماكدي البوابة) لمدة 2 شمعة متتالية — حي (LIVE1) ⇒ lmr_exit_macd_neg_hit=1 (خروج)",
+   "entry_macd": "خط MACD(4h 12/26/4) فوق خط إشارته ∧ خط MACD(1h 12/26/4) فوق خط إشارته (بغض النظر عن الصفر — نمط ماكدي البوابة) — حي (LIVE1) ⇒ lmr_entry_macd_ok=1 (تُكمَل بقية الفحوص والشروط الباقية ويكون شراء؛ السلبية أو التعاكس أو عدم الجاهزية يمنع الدخول)"
+  },
+  "counts": {
+   "gate_bars": 3056,
+   "macd_ok_bars": 16057,
+   "rsi_ok_bars": 10614,
+   "rsi_cross_ups": 95,
+   "gate_intervals": 109,
+   "rsi_cross_ok_bars": 9378,
+   "rsi_cross_shaded_zones": 171,
+   "rsi_cross_up_events": 246,
+   "rsi_cross_down_events": 245,
+   "exit_macd_neg_bars": 12964,
+   "exit_macd_neg_hit_bars": 12776,
+   "entry_macd_ok_bars": 12691
+  },
+  "entry_macd_series_labels": null,
+  "exit_macd_series_labels": null
+ },
+ "entry_exit_4h_line_identical_sampled": false,
+ "entry_exit_4h_line_sample_pairs": 0
+}

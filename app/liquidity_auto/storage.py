@@ -134,8 +134,21 @@ class LiqAutoAccount(LABase):
     updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
 
 
+#: ✅ RM1-FUTURES-V1: افتراضيات الجني الجزئي والتريلينق المطابقة لـ Spot (EXEC)
+RM1_DEFAULT_PARTIAL_TP_LEVELS: List[Dict[str, float]] = [
+    {"profit_pct": 5.0, "close_pct": 25.0},
+    {"profit_pct": 10.0, "close_pct": 25.0},
+    {"profit_pct": 15.0, "close_pct": 25.0},
+]
+RM1_DEFAULT_TRAILING_STOP_PCT: float = 10.0
+
+
+def _default_rm1_tp_levels() -> List[Dict[str, float]]:
+    return [dict(x) for x in RM1_DEFAULT_PARTIAL_TP_LEVELS]
+
+
 # ===========================================================================
-# 2) liq_auto_configs — إعدادات المحركات الثلاثة + حالة المحرك (الباب الرابع §2)
+# 2) liq_auto_configs — إعدادات المحركات + حالة المحرك (الباب الرابع §2)
 # ===========================================================================
 class LiqAutoConfig(LABase):
     """صف إعدادات واحد (id=1) — مطابق 100% لإعدادات الواجهة الحالية."""
@@ -151,6 +164,11 @@ class LiqAutoConfig(LABase):
     long_auto_execute = Column(Boolean, nullable=False, default=False)
     long_tp_pct = Column(Float, nullable=False, default=15.0)
     long_sl_pct = Column(Float, nullable=False, default=7.0)
+    # ✅ TP-ROE1: هدف جني الربح على الهامش % — NULL = معطل (سعري كما كان).
+    # عند التفعيل يُحسب سعر TP من: حركة السعر% = tp_roe_pct / الرافعة —
+    # مضمون لكل رمز مهما كانت رافعته (وضع MAX يعطي كل رمز أقصى رافعته
+    # الخاصة 10x..125x — هذا يوحّد الهدف على الهامش بدل تشتته).
+    long_tp_roe_pct = Column(Float)
     long_timeframe = Column(String(8), nullable=False, default="15m")  # 15m|5m|1h|all
     long_signal_type = Column(String(4), nullable=False, default="S1")  # S1|S2|S3|all
     long_min_vol_ratio = Column(Float, nullable=False, default=1.5)
@@ -167,6 +185,7 @@ class LiqAutoConfig(LABase):
     short_auto_execute = Column(Boolean, nullable=False, default=False)
     short_tp_pct = Column(Float, nullable=False, default=10.0)
     short_sl_pct = Column(Float, nullable=False, default=6.0)
+    short_tp_roe_pct = Column(Float)  # ✅ TP-ROE1 — NULL = معطل (سعري)
     short_min_vol_ratio = Column(Float, nullable=False, default=2.5)
     short_min_launch_ext_pct = Column(Float, nullable=False, default=8.0)
     short_require_no_struct = Column(Boolean, nullable=False, default=True)
@@ -181,6 +200,7 @@ class LiqAutoConfig(LABase):
     retest_golden_only = Column(Boolean, nullable=False, default=True)
     retest_tp_pct = Column(Float, nullable=False, default=15.0)
     retest_sl_pct = Column(Float, nullable=False, default=7.0)
+    retest_tp_roe_pct = Column(Float)  # ✅ TP-ROE1 — NULL = معطل (سعري)
 
     # --- حالة محرك التنفيذ الآلي 24/7 (عابر للعمال عبر القاعدة) ---
     engine_enabled = Column(Boolean, nullable=False, default=False)
@@ -195,6 +215,12 @@ class LiqAutoConfig(LABase):
     # قابل للتعديل من الواجهة [5..300]. TP/SL أوامر مرتاحة على المنصة
     # تُنفّذ من بايننس نفسها — هذه الدورة للكشف والتحديث فقط.
     reconcile_interval_sec = Column(Integer, nullable=False, default=45)
+
+    # ✅ RM1-FUTURES-V1 — مصدر التنفيذ الرابع المعزول (RADAR-RM1-2545 على الفيوتشر)
+    # مع نفس منظومة الجني الجزئي (25% @ +5%/+10%/+15%) والتريلينق (-10% من القمة).
+    rm1_2545_enabled = Column(Boolean, nullable=True, default=False)
+    rm1_partial_tp_levels = Column(JSON, nullable=True, default=_default_rm1_tp_levels)
+    rm1_trailing_stop_pct = Column(Float, nullable=True, default=RM1_DEFAULT_TRAILING_STOP_PCT)
 
     updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
 
@@ -241,6 +267,7 @@ class LiqAutoTrade(LABase):
 
     tp_pct = Column(Float)
     sl_pct = Column(Float)
+    tp_roe_pct = Column(Float)   # ✅ TP-ROE1: هدف ROE الفعلي لهذه الصفقة (NULL = سعري)
     tp_price = Column(Float)
     sl_price = Column(Float)
     liquidation_price = Column(Float)
@@ -262,6 +289,10 @@ class LiqAutoTrade(LABase):
 
     reason_ar = Column(String(400))
     raw_exchange_error = Column(String(800))
+
+    # ✅ RM1-FUTURES-V1 — حالة الجني الجزئي والتريلينق لصفقات rm1_2545
+    # {initial_qty, remaining_qty, peak_price, tp_hits, trailing_stop_price, trailing_stop_pct, ...}
+    risk_state = Column(JSON)
 
     signal_time_ms = Column(BigInteger, index=True)
     entry_time_ms = Column(BigInteger)
@@ -514,6 +545,73 @@ async def _migrate_v51_reconcile_interval(conn) -> None:
         logger.exception("liquidity_auto: ترحيل V5.1 فشل (غير قاتل)")
 
 
+async def _migrate_v6_tp_roe(conn) -> None:
+    """✅ TP-ROE1 — ترحيل قواعد 1.5.x القائمة: إضافة 4 أعمدة قابلة للـNULL
+    (3 على liq_auto_configs + 1 على liq_auto_trades). قابلة للـNULL بلا
+    DEFAULT ⇐ أبسط صورة ALTER في SQLite (نفس نمط V5.1 حرفياً). idempotent:
+    وجود العمود ⇐ لا شيء. أي فشل يُسجل ولا يمنع الإقلاع (غير قاتل).
+    NULL = الميزة معطلة ⇐ سلوك ما قبل الترقية بت-بت (توافق عكسي كامل).
+    """
+    try:
+        from sqlalchemy import text
+
+        for tbl, cols in (
+            (LiqAutoConfig.__tablename__,
+             ("long_tp_roe_pct", "short_tp_roe_pct", "retest_tp_roe_pct")),
+            (LiqAutoTrade.__tablename__, ("tp_roe_pct",)),
+        ):
+            res = await conn.execute(text(f"PRAGMA table_info({tbl})"))
+            existing = {str(r[1]) for r in res.fetchall()}
+            if not existing:
+                continue
+            for col in cols:
+                if col in existing:
+                    continue
+                await conn.execute(text(
+                    f"ALTER TABLE {tbl} ADD COLUMN {col} FLOAT"
+                ))
+                logger.info(
+                    "liquidity_auto: ترحيل TP-ROE1 — أُضيف عمود %s.%s "
+                    "(NULL = معطل — سلوك سعري كما كان)", tbl, col,
+                )
+    except Exception:  # noqa: BLE001
+        logger.exception("liquidity_auto: ترحيل TP-ROE1 فشل (غير قاتل)")
+
+
+async def _migrate_v7_rm1_2545(conn) -> None:
+    """✅ RM1-FUTURES-V1: ترحيل idempotent لإضافة أعمدة مصدر rm1_2545 دون مساس
+    بأي صف قائم في liquidity_auto.db."""
+    try:
+        from sqlalchemy import text
+
+        cfg_cols = {
+            r[1] for r in (await conn.execute(text("PRAGMA table_info(liq_auto_configs)"))).fetchall()
+        }
+        if "rm1_2545_enabled" not in cfg_cols:
+            await conn.execute(text(
+                "ALTER TABLE liq_auto_configs ADD COLUMN rm1_2545_enabled BOOLEAN DEFAULT 0"
+            ))
+        if "rm1_partial_tp_levels" not in cfg_cols:
+            await conn.execute(text(
+                "ALTER TABLE liq_auto_configs ADD COLUMN rm1_partial_tp_levels JSON"
+            ))
+        if "rm1_trailing_stop_pct" not in cfg_cols:
+            await conn.execute(text(
+                "ALTER TABLE liq_auto_configs ADD COLUMN rm1_trailing_stop_pct FLOAT DEFAULT 10.0"
+            ))
+
+        tr_cols = {
+            r[1] for r in (await conn.execute(text("PRAGMA table_info(liq_auto_trades)"))).fetchall()
+        }
+        if "risk_state" not in tr_cols:
+            await conn.execute(text(
+                "ALTER TABLE liq_auto_trades ADD COLUMN risk_state JSON"
+            ))
+            logger.info("liquidity_auto: ترحيل RM1-FUTURES-V1 — أُضيفت أعمدة rm1_2545 و risk_state")
+    except Exception:  # noqa: BLE001
+        logger.exception("liquidity_auto: ترحيل RM1-FUTURES-V1 فشل (غير قاتل)")
+
+
 async def init_db() -> None:
     """إنشاء الجداول الأربعة (CREATE TABLE IF NOT EXISTS) + بذر صف الإعدادات.
 
@@ -530,6 +628,8 @@ async def init_db() -> None:
         async with eng.begin() as conn:
             await conn.run_sync(LABase.metadata.create_all)
             await _migrate_v51_reconcile_interval(conn)
+            await _migrate_v6_tp_roe(conn)
+            await _migrate_v7_rm1_2545(conn)
         # بذر صف الإعدادات id=1 إن لم يوجد
         maker = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False, autoflush=False)
         async with maker() as session:

@@ -1,0 +1,106 @@
+{
+ "candles": {
+  "from": 1610668800000,
+  "to": 1618185600000,
+  "n": 125112
+ },
+ "bit_bit_no_activation": {
+  "series_compared": 36,
+  "series_diffs": 0,
+  "first_diffs": [],
+  "zones_old": 177,
+  "zones_new": 177,
+  "zones_equal": true,
+  "PASS": true
+ },
+ "pipeline_param_pass": {
+  "passed": true,
+  "PASS": true
+ },
+ "hold_no_context": {
+  "series_equal_instant": true,
+  "warning": "لا سياق محاور زقزاق (لا محرك زقزاق في التكوين) — الإمساك معطّل فعلياً (سلوك لحظي بت-بت)",
+  "PASS": true
+ },
+ "hold_with_context": {
+  "zz_bars_synthetic": [
+   10752,
+   11165,
+   11782,
+   25205,
+   54171,
+   54904,
+   65867,
+   81887,
+   87244,
+   92050,
+   95227,
+   96821,
+   107414,
+   122060
+  ],
+  "instant_shade_bars": 4117,
+  "held_shade_bars": 46941,
+  "instant_subset_of_held": true,
+  "window_reconstruction_match": true,
+  "extension_ends_only_at_pivots": true,
+  "gate_components_open_inside_window": {
+   "rsi_cross_ok": true,
+   "rsi_ma_ok": true,
+   "rsi_above": true
+  },
+  "outside_window_instant_unchanged": {
+   "rsi_cross_ok": true,
+   "rsi_ma_ok": true,
+   "rsi_above": true
+  },
+  "meta": {
+   "windows_count": 8,
+   "invalidated_by_zz": 8,
+   "pivot_source": "unit_test_synthetic",
+   "params_echo_flag": true
+  },
+  "zones_instant": 177,
+  "zones_held": 8,
+  "zones_held_total_bars": 46941,
+  "meta_counts": {
+   "rsi_cross_shaded_zones": 8,
+   "rsi_cross_hold_windows": 8,
+   "rsi_cross_hold_invalidated_by_zz": 8,
+   "rsi_cross_hold_held_shade_bars": 46941
+  },
+  "PASS": true
+ },
+ "integration_compute_overlays": {
+  "pivots_from_engine": 65,
+  "pivot_confirmed_bars": [
+   2474,
+   5879,
+   11654,
+   16709,
+   19679,
+   24599,
+   25679,
+   28094,
+   28454,
+   33989,
+   35594,
+   39475,
+   39880,
+   40015,
+   41020,
+   42490,
+   43855,
+   45415,
+   46210,
+   46765
+  ],
+  "hold_meta_source": "zzfib_e2e_trendy_quantum_ema",
+  "windows_count": 16,
+  "instant_bars": 4117,
+  "held_bars": 30927,
+  "reconstruction_match": true,
+  "PASS": true
+ },
+ "OVERALL": "PASS"
+}
