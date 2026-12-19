@@ -1,5 +1,5 @@
 {
-  "package": "MERGE_LAZY_MACD_AND_APEX_AEGIS_PRESETS",
+  "package": "MERGE_TRINITY_GOLD_PRESETS",
   "files": [
     {
       "path": "app/routers/backtest.py",
@@ -8,8 +8,13 @@
     },
     {
       "path": "app/services/strategy/presets.py",
-      "bytes": 189127,
-      "sha256": "43e06f6bb4b8d83d5a9e4378045ad20978ec4e6d48423cdf73a42395919d81f0"
+      "bytes": 207540,
+      "sha256": "f39fff6e2de7ce731a1bd7e2af429110db7cdfc655d62010eef342f3a6b24876"
+    },
+    {
+      "path": "app/services/strategy/TRINITY_GOLD_STRATEGIES_DOC.py",
+      "bytes": 8690,
+      "sha256": "cc5cdf1b104b0ae243f1f9a0f8779edbb560fb8c2cee7e7b1491eca7f399cee5"
     },
     {
       "path": "docs/OFFICIAL_STRATEGIES_APEX_SNIPER_AND_AEGIS_TITAN.md",
