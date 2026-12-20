@@ -54,13 +54,12 @@ async def _manage_rm1_position(
     cfg: storage.LiqAutoConfig,
     mark: float,
     pos_amt: float,
+    multi_strat_on_symbol: bool = False,
 ) -> bool:
-    """✅ RM1-FUTURES-V1: إدارة الجني الجزئي والتريلينق لصفقات rm1_2545
-    بنفس معادلات Spot (EXEC) حرفياً عبر MARKET SELL reduceOnly=true.
-
-    تعيد True إذا أُغلقت الصفقة بالكامل في هذه النبضة (تريلينق أو آخر جزء).
-    """
+    """✅ RM1-FUTURES-V1 + MULTI-STRATEGY-V1: إدارة الجني الجزئي + قفل التعادل BE +
+    وقف الخسارة الثابت (AEGIS) + التريلينق لكل صفقة حسب قواعد استراتيجيتها الخاصة."""
     from datetime import datetime, timezone
+    from app.services.strategy.live_registry import get_strategy_risk_profile
 
     if mark <= 0 or not trade.fill_price:
         return False
@@ -68,33 +67,56 @@ async def _manage_rm1_position(
     entry = float(trade.fill_price)
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     rs = dict(trade.risk_state or {})
+    tsk = str(getattr(trade, "strategy_key", None) or rs.get("strategy_key") or "rm1_v2")
+    rp = get_strategy_risk_profile(tsk)
+    sn_lbl = rp.get("short_name") or tsk
+
     initial_qty = float(rs.get("initial_qty") or trade.quantity or abs(pos_amt))
-    remaining_qty = abs(float(pos_amt))
+    if multi_strat_on_symbol:
+        _tracked_rem = float(rs.get("remaining_qty") if rs.get("remaining_qty") is not None else (trade.quantity or initial_qty))
+        remaining_qty = min(_tracked_rem, abs(float(pos_amt)))
+    else:
+        remaining_qty = abs(float(pos_amt))
     peak_price = max(float(rs.get("peak_price") or entry), entry, mark)
-    trail_pct = float(
-        rs.get("trailing_stop_pct")
-        or getattr(cfg, "rm1_trailing_stop_pct", None)
-        or storage.RM1_DEFAULT_TRAILING_STOP_PCT
-    )
+    if tsk == "rm1_v2":
+        trail_pct = float(
+            rs.get("trailing_stop_pct")
+            or getattr(cfg, "rm1_trailing_stop_pct", None)
+            or storage.RM1_DEFAULT_TRAILING_STOP_PCT
+        )
+        levels = list(rs.get("partial_tp_levels") or getattr(cfg, "rm1_partial_tp_levels", None) or storage.RM1_DEFAULT_PARTIAL_TP_LEVELS)
+    else:
+        trail_pct = float(rs.get("trailing_stop_pct") or rp.get("trailing_stop_pct") or 9.0)
+        levels = list(rs.get("partial_tp_levels") or rp.get("partial_tp_levels") or storage.RM1_DEFAULT_PARTIAL_TP_LEVELS)
+
+    be_enabled = bool(rs.get("tp_step_sl_enabled", rp.get("tp_step_sl_enabled", False)))
+    be_offset = float(rs.get("tp_step_sl_be_offset_pct", rp.get("tp_step_sl_be_offset_pct", 0.0)) or 0.0)
+    hard_sl_pct = rs.get("hard_sl_pct") if "hard_sl_pct" in rs else rp.get("hard_sl_pct")
+
     trail_price = round(peak_price * (1.0 - trail_pct / 100.0), 8)
     pnl_pct = round((mark - entry) / entry * 100.0, 4)
 
     tp_hits: List[Dict[str, Any]] = list(rs.get("tp_hits") or [])
     hit_pcts = {round(float(h.get("profit_pct", 0.0)), 4) for h in tp_hits if isinstance(h, dict)}
-    levels = list(getattr(cfg, "rm1_partial_tp_levels", None) or storage.RM1_DEFAULT_PARTIAL_TP_LEVELS)
+    be_locked = bool(rs.get("be_locked") or (be_enabled and len(tp_hits) > 0))
+    be_stop_price = round(entry * (1.0 + be_offset / 100.0), 8) if be_locked else None
 
     rs.update({
+        "strategy_key": tsk,
         "initial_qty": initial_qty,
         "remaining_qty": remaining_qty,
         "peak_price": peak_price,
         "tp_hits": tp_hits,
+        "be_locked": be_locked,
+        "be_stop_price": be_stop_price,
+        "hard_sl_pct": hard_sl_pct,
         "trailing_stop_pct": trail_pct,
         "trailing_stop_price": trail_price,
         "pnl_pct": pnl_pct,
         "last_price": mark,
         "last_check_at": now_iso,
     })
-    trade.sl_price = trail_price
+    trade.sl_price = be_stop_price if (be_locked and be_stop_price and be_stop_price > trail_price) else trail_price
     trade.quantity = remaining_qty
 
     await client.load_exchange_info()
@@ -146,22 +168,63 @@ async def _manage_rm1_position(
             remaining_qty = max(0.0, remaining_qty - exec_qty)
             rs["tp_hits"] = tp_hits
             rs["remaining_qty"] = remaining_qty
+            if be_enabled:
+                be_locked = True
+                be_stop_price = round(entry * (1.0 + be_offset / 100.0), 8)
+                rs["be_locked"] = True
+                rs["be_stop_price"] = be_stop_price
             trade.quantity = remaining_qty
             logger.info(
-                "liquidity_auto RM1-TP: %s ضرب TP +%.2f%% — بيع %.6g @ %.6g (order=%s · متبقي=%.6g)",
-                trade.symbol, p_pct, exec_qty, avg_px, oid, remaining_qty,
+                "liquidity_auto %s-TP: %s ضرب TP +%.2f%% — بيع %.6g @ %.6g (order=%s · متبقي=%.6g)",
+                sn_lbl, trade.symbol, p_pct, exec_qty, avg_px, oid, remaining_qty,
             )
             rem_sellable = float(dec_floor_qty(remaining_qty, step_size))
             if remaining_qty <= 0 or rem_sellable < min_qty:
                 trade.risk_state = dict(rs)
                 await _settle_closed_trade(session, client, trade)
                 trade.status = "hit_tp"
-                trade.reason_ar = f"اكتمل جني أرباح RM1-2545 (+{p_pct:g}%) ✅"
+                trade.reason_ar = f"اكتمل جني أرباح [{sn_lbl}] (+{p_pct:g}%) ✅"
                 return True
         except Exception as exc:  # noqa: BLE001 — التراجع عن التسجيل لإعادة المحاولة
-            logger.warning("liquidity_auto RM1-TP فشل بيع جزء %s (+%.2f%%): %s", trade.symbol, p_pct, exc)
+            logger.warning("liquidity_auto %s-TP فشل بيع جزء %s (+%.2f%%): %s", sn_lbl, trade.symbol, p_pct, exc)
 
-    # 2) وقف التريلينق (-10% من أعلى قمة peak_price) — إغلاق المتبقي بالكامل
+    # 1ب) ✅ MULTI-STRATEGY-V1: قفل التعادل (TP-Step-SL BE 0%) + وقف الخسارة الثابت (Hard SL -5% لـ AEGIS-TITAN)
+    _prot_exit_label = None
+    if remaining_qty > 0 and be_locked and be_stop_price is not None and mark <= be_stop_price and not rs.get("be_triggered_at"):
+        _prot_exit_label = (f"إغلاق تأمين التعادل BE ({be_offset:+g}%) [{sn_lbl}]", "be_triggered_at")
+    elif (
+        remaining_qty > 0
+        and hard_sl_pct is not None
+        and float(hard_sl_pct) > 0
+        and not be_locked
+        and pnl_pct <= -float(hard_sl_pct)
+        and not rs.get("hard_sl_triggered_at")
+    ):
+        _prot_exit_label = (f"وقف خسارة ثابت (-{float(hard_sl_pct):g}%) [{sn_lbl}]", "hard_sl_triggered_at")
+
+    if _prot_exit_label is not None:
+        _reason_txt, _flag_k = _prot_exit_label
+        sell_all_str = dec_floor_qty(remaining_qty, step_size)
+        if float(sell_all_str) > 0:
+            try:
+                res = await client.market_close(trade.symbol, "SELL", sell_all_str, hedge_pside)
+                avg_px = float(res.get("avgPrice") or 0.0) or mark
+                rs[_flag_k] = now_iso
+                rs["close_order_id"] = int(res.get("orderId") or 0) or None
+                rs["remaining_qty"] = 0.0
+                trade.risk_state = dict(rs)
+                trade.exit_price = avg_px
+                trade.exit_time_ms = storage.now_ms()
+                await _settle_closed_trade(session, client, trade)
+                net_ok = (trade.realized_pnl_usd or 0.0) >= 0.0
+                trade.status = "hit_tp" if net_ok else "hit_sl"
+                trade.reason_ar = f"{_reason_txt} " + ("✅" if net_ok else "🛑")
+                logger.info("liquidity_auto %s: إغلاق %s @ %.6g", _reason_txt, trade.symbol, avg_px)
+                return True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("liquidity_auto فشل %s على %s: %s", _reason_txt, trade.symbol, exc)
+
+    # 2) وقف التريلينق (حسب الاستراتيجية: -10% لـ RM1 و -9% للأبطال) — إغلاق المتبقي بالكامل
     if remaining_qty > 0 and mark <= trail_price and not rs.get("trailing_triggered_at"):
         sell_all_str = dec_floor_qty(remaining_qty, step_size)
         if float(sell_all_str) > 0:
@@ -169,6 +232,7 @@ async def _manage_rm1_position(
                 res = await client.market_close(trade.symbol, "SELL", sell_all_str, hedge_pside)
                 avg_px = float(res.get("avgPrice") or 0.0) or mark
                 rs["trailing_triggered_at"] = now_iso
+                rs["close_order_id"] = int(res.get("orderId") or 0) or None
                 rs["remaining_qty"] = 0.0
                 trade.risk_state = dict(rs)
                 trade.exit_price = avg_px
@@ -323,6 +387,11 @@ async def reconcile(
         str(t.source) == "rm1_2545" for t in open_trades
     ) else None
 
+    _sym_side_counts: Dict[Tuple[str, str], int] = {}
+    for _ot in open_trades:
+        _k = (_ot.symbol, _ot.side)
+        _sym_side_counts[_k] = _sym_side_counts.get(_k, 0) + 1
+
     now_ms_cycle = storage.now_ms()
     for trade in open_trades:
         try:
@@ -332,7 +401,12 @@ async def reconcile(
                 # --- المركز ما زال مفتوحاً: تحديث القيم الحية ---
                 mark = float(pos.get("markPrice", 0.0) or 0.0)
                 entry_from_exchange = float(pos.get("entryPrice", 0.0) or 0.0) or trade.fill_price
-                u_pnl = float(pos.get("unRealizedProfit", 0.0) or 0.0)
+                _multi_on_sym = _sym_side_counts.get((trade.symbol, trade.side), 1) > 1
+                if _multi_on_sym and trade.fill_price and trade.quantity:
+                    _dir_sign = 1.0 if trade.side == "LONG" else -1.0
+                    u_pnl = (mark - float(trade.fill_price)) * float(trade.quantity) * _dir_sign
+                else:
+                    u_pnl = float(pos.get("unRealizedProfit", 0.0) or 0.0)
                 pnl_pct = _pnl_pct(trade.side, trade.fill_price or entry_from_exchange, mark)
                 lev = int(trade.leverage_used or 1)
                 trade.mark_price = mark
@@ -343,11 +417,12 @@ async def reconcile(
                 trade.mae_pct = round(min(trade.mae_pct or 1e18, pnl_pct), 4)
                 liq = pos.get("liquidationPrice")
                 trade.liquidation_price = float(liq) if liq not in (None, "", 0, "0") else None
-                # ✅ RM1-FUTURES-V1: إدارة الجني الجزئي والتريلينق لصفقات rm1_2545
+                # ✅ RM1-FUTURES-V1 + MULTI-STRATEGY-V1: إدارة الجني الجزئي + BE + SL + التريلينق
                 if str(trade.source) == "rm1_2545" and cfg is not None:
                     closed_now = await _manage_rm1_position(
                         session, client, trade, cfg, mark,
                         float(pos.get("positionAmt", 0.0) or 0.0),
+                        multi_strat_on_symbol=_multi_on_sym,
                     )
                     if closed_now:
                         out["closed"] += 1
@@ -418,8 +493,8 @@ async def _settle_closed_trade(
     except Exception:  # noqa: BLE001
         pass
 
-    # --- الأرباح المحققة والعمولة الحقيقية من userTrades (تُحسب أولاً —
-    #     إشارة الربح تحسم حالة اختفاء الأمرين معاً) ---
+    # --- الأرباح المحققة والعمولة الحقيقية من userTrades (تُصفّى بأوامر هذه الاستراتيجية
+    #     تحديداً عند وجود عدة استراتيجيات على نفس العملة حتى لا تختلط الأرباح أبداً!) ---
     realized = 0.0
     commission = 0.0
     last_price: Optional[float] = None
@@ -427,11 +502,35 @@ async def _settle_closed_trade(
         trades_rows = await client.user_trades(
             symbol, start_time_ms=trade.entry_time_ms or trade.signal_time_ms, limit=1000,
         )
-        for row in trades_rows:
+        rs_map = dict(getattr(trade, "risk_state", None) or {})
+        own_oids = set()
+        if trade.entry_order_id:
+            own_oids.add(int(trade.entry_order_id))
+        if rs_map.get("close_order_id"):
+            own_oids.add(int(rs_map["close_order_id"]))
+        for h in (rs_map.get("tp_hits") or []):
+            if isinstance(h, dict) and h.get("order_id"):
+                own_oids.add(int(h["order_id"]))
+        # إذا كان هناك أكثر من صفقة على نفس الرمز ومُعرفات أوامر هذه الصفقة مسجّلة، نجمع أوامرها هي فقط!
+        siblings_open = (
+            await session.execute(
+                select(storage.LiqAutoTrade.id).where(
+                    storage.LiqAutoTrade.symbol == symbol,
+                    storage.LiqAutoTrade.id != trade.id,
+                    storage.LiqAutoTrade.status == "open",
+                ).limit(1)
+            )
+        ).first()
+        filtered_rows = (
+            [r for r in trades_rows if int(r.get("orderId") or 0) in own_oids]
+            if (siblings_open is not None and own_oids)
+            else trades_rows
+        )
+        for row in filtered_rows:
             realized += float(row.get("realizedPnl", 0.0) or 0.0)
             commission += float(row.get("commission", 0.0) or 0.0)
             last_price = float(row.get("price", 0.0) or 0.0) or last_price
-        if trades_rows:
+        if filtered_rows:
             trade.realized_pnl_usd = round(realized - commission, 6)
             trade.commission_usd = round(commission, 6)
             trade.exit_price = trade.exit_price or last_price

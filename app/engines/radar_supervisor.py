@@ -1824,17 +1824,35 @@ class RadarSupervisor:
                 select(RadarSignal.symbol, RadarSignal.type).where(RadarSignal.state == "live")
             )).fetchall()
         live_entry_syms = {r[0] for r in live_rows if str(r[1] or "").lower() == "entry"}
-        # قراءة الصفقات المفتوحة (قراءة فقط — لا لمس لملفات EXEC) لضمان بث SELL لأي صفقة مفتوحة فعلياً
+        # قراءة الصفقات المفتوحة (قراءة فقط — مصنّفة حسب strategy_key لدعم MULTI-STRATEGY-V1)
         open_pos_syms: Set[str] = set()
+        open_pos_by_strat: Dict[str, Set[str]] = {}
         try:
             from sqlalchemy import text as _sa_text
             async with maker() as session:
                 _pr = (await session.execute(
-                    _sa_text("SELECT DISTINCT symbol FROM exec_positions WHERE status = 'open'")
+                    _sa_text("SELECT symbol, COALESCE(strategy_key, 'rm1_v2') FROM exec_positions WHERE status = 'open'")
                 )).fetchall()
-                open_pos_syms = {str(r[0]) for r in _pr if r and r[0]}
+                for r in _pr:
+                    if r and r[0]:
+                        _s = str(r[0])
+                        _sk = str(r[1] or "rm1_v2")
+                        open_pos_syms.add(_s)
+                        open_pos_by_strat.setdefault(_sk, set()).add(_s)
         except Exception:  # noqa: BLE001
             open_pos_syms = set()
+            open_pos_by_strat = {}
+        # ✅ MULTI-STRATEGY-V1: قراءة الاستراتيجيات الإضافية المفعّلة (سبوت أو فيوتشر) من الكاش السريع (0.00ms إن كانت مطفأة)
+        from app.services.strategy.live_registry import (
+            evaluate_live_macd_strategies,
+            get_all_live_strategies,
+        )
+        _all_live_strats = await get_all_live_strategies()
+        _extra_live_strats = [
+            st for st in _all_live_strats.values()
+            if st.get("engine") == "macd_matrix_v3"
+            and (bool(st.get("enabled_spot")) or bool(st.get("enabled_futures")))
+        ]
         exit_eligible_syms = live_entry_syms | open_pos_syms
         targets = sorted(set(hot_syms) | tr_active | exit_eligible_syms)
         state_by_sym = {r.symbol: r for r in states}
@@ -1866,7 +1884,8 @@ class RadarSupervisor:
             else:
                 tier2_targets.append(_sym)
 
-        _hot_conc = 16
+        # ✅ PG-CONN-GUARD1: سقف 14 متوازي يحمي max_connections في PostgreSQL من TooManyConnectionsError
+        _hot_conc = 14
         sem = asyncio.Semaphore(_hot_conc)
 
         async def _scan_one(sym: str) -> None:
@@ -2008,7 +2027,7 @@ class RadarSupervisor:
                 # ✅ FRESH-TRANSITION1: لو تحوّلت العملة للتو من غير مكتملة → 6/6 + تريلينق في هذه النبضة،
                 # نضبط buy_candle_time على last_1m_time حتى لا يرفضها R70FIX9 كمتقادمة لأن الماكد سبق LL/EMA!
                 # ✅ ولا تُبث إشارة خروج SELL أبداً لعملة ليس لها دخول حي أو صفقة مفتوحة!
-                if fres.get("buy_signal") and (sym not in open_pos_syms):
+                if fres.get("buy_signal") and (sym not in open_pos_by_strat.get("rm1_v2", set())):
                     _prev_gd = getattr(row, "gates_detail", None) or {}
                     _prev_all_ok = all(
                         (_prev_gd.get(g) or {}).get("passed") is True
@@ -2028,6 +2047,51 @@ class RadarSupervisor:
                     counters["buys"] += await self._rm1_broadcast(sym, "entry", fres)
                 if _need_exit_watch and fres.get("sell_signal"):
                     counters["sells"] += await self._rm1_broadcast(sym, "exit", fres)
+
+                # ✅ MULTI-STRATEGY-V1 + FAST-PREFILTER-V41: تقييم الاستراتيجيات الإضافية المفعّلة
+                # (RM1-P25 · TITAN-PRIME V4.1 · AEGIS-TITAN · APEX-SNIPER)
+                # تحسين سرعة صاروخية: لا نجلب شموع 1m عبر _f1m إلا إذا نجحت بوابة PPDD 4h + ماكد 4h/1h
+                # (أو كانت للعملة صفقة مفتوحة للمراقبة) ⇒ صفر نداءات 1m مهدرة على 95% من العملات!
+                if _extra_live_strats:
+                    try:
+                        _exit_watch_keys = {
+                            sk for sk, syms in open_pos_by_strat.items()
+                            if sk != "rm1_v2" and sym in syms
+                        }
+                        _ppdd_passed = bool((gd.get("gate8_ppdd_4h") or {}).get("passed", False))
+                        _macd4h1h_passed = bool((gd.get("gate5_macd_4h_1h") or {}).get("passed", False))
+                        _need_extra_eval = bool(_exit_watch_keys or (_ppdd_passed and _macd4h1h_passed))
+                        if _need_extra_eval:
+                            _c1m_shared = self.ring_read(sym, "1m", limit=1500)
+                            if not _c1m_shared and (_ppdd_passed and _macd4h1h_passed):
+                                _c1m_shared = await _f1m(sym)
+                            if not _c1m_shared and _exit_watch_keys and r15:
+                                # للخروج فقط (S8 / RM1 exit) تكفي 1h/4h ولا يلزم جلب 1m من الشبكة
+                                _c1m_shared = [r15[-1]]
+                            if _c1m_shared:
+                                _extra_res = evaluate_live_macd_strategies(
+                                    symbol=sym,
+                                    enabled_strategies=_extra_live_strats,
+                                    c1m=_c1m_shared,
+                                    c15=r15,
+                                    c1h=c1h,
+                                    c4h=c4h,
+                                    c1d=c1d,
+                                    c3d=c3d,
+                                    live_close=_hot_live_close,
+                                    rm1_gates_detail=gd,
+                                    exit_watch_keys=_exit_watch_keys,
+                                )
+                                for _sk, _er in _extra_res.items():
+                                    _lbl = _er["radar_label"]
+                                    if _er.get("buy_signal") and (sym not in open_pos_by_strat.get(_sk, set())):
+                                        _cur_min_ms = (int(time.time() * 1000) // 60_000) * 60_000
+                                        _er["buy_candle_time"] = max(int(_er.get("buy_candle_time") or 0), _cur_min_ms)
+                                        counters["buys"] += await self._multi_strategy_broadcast(sym, "entry", _lbl, _er)
+                                    if _er.get("sell_signal"):
+                                        counters["sells"] += await self._multi_strategy_broadcast(sym, "exit", _lbl, _er)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("MULTI-STRATEGY-V1 eval failed for %s", sym, exc_info=True)
 
         _t_tier1_start = time.monotonic()
         if tier1_targets:
@@ -2238,6 +2302,100 @@ class RadarSupervisor:
                     r.last_evaluated_at = now
                 await session.commit()
                 # ✅ نُبقي إشارة الخروج الجديدة SELL ظاهرة في r2.last_signal ولا نمسحها!
+        return 1
+
+    async def _multi_strategy_broadcast(
+        self, symbol: str, kind: str, radar_label: str, er: Dict[str, Any]
+    ) -> int:
+        """✅ MULTI-STRATEGY-V1: بث إشارة BUY/SELL للاستراتيجيات الإضافية (TITAN-PRIME · AEGIS-TITAN · APEX-SNIPER)."""
+        snap = dict(er.get("signal_snapshot") or {})
+        candle_time = int(er.get("buy_candle_time" if kind == "entry" else "sell_candle_time") or 0)
+        price = float(er.get("price") or snap.get("price") or 0.0)
+        if not candle_time or price <= 0:
+            return 0
+        maker = r70_session_maker()
+        now = _utcnow()
+        # بوابة السيولة على الدخول فقط (نفس LIVE-SYNC1)
+        if kind == "entry" and R70_RADAR_MIN_QUOTE_VOL_24H > 0:
+            try:
+                cutoff = int(time.time() * 1000) - 86_400_000
+                qv = 0.0
+                for c in self.ring_read(symbol, "15m", limit=2000):
+                    if (c.get("open_time") or 0) >= cutoff:
+                        qv += float(c.get("close") or 0.0) * float(c.get("volume") or 0.0)
+            except Exception:  # noqa: BLE001
+                qv = -1.0
+            if 0 <= qv < R70_RADAR_MIN_QUOTE_VOL_24H:
+                return 0
+
+        from app.services.strategy.live_registry import get_strategy_risk_profile
+        rp = get_strategy_risk_profile(er.get("strategy_key"))
+        async with maker() as session:
+            existing = (await session.execute(
+                select(RadarSignal).where(
+                    RadarSignal.symbol == symbol,
+                    RadarSignal.strategy == radar_label,
+                    RadarSignal.timeframe == RM1_TIMEFRAME,
+                    RadarSignal.signal_candle_time == candle_time,
+                )
+            )).scalar_one_or_none()
+            if existing is not None:
+                existing.last_evaluated_at = now
+                existing.signal_snapshot = snap
+                await session.commit()
+                return 0
+            if kind == "entry":
+                last_sig = (await session.execute(
+                    select(RadarSignal).where(
+                        RadarSignal.symbol == symbol,
+                        RadarSignal.strategy == radar_label,
+                        RadarSignal.timeframe == RM1_TIMEFRAME,
+                    ).order_by(RadarSignal.id.desc()).limit(1)
+                )).scalar_one_or_none()
+                if (
+                    last_sig is not None
+                    and str(last_sig.type or "").lower() == "entry"
+                    and last_sig.first_seen_at is not None
+                    and (now - last_sig.first_seen_at).total_seconds() < 6 * 3600
+                ):
+                    last_sig.last_evaluated_at = now
+                    await session.commit()
+                    return 0
+            payload = {"signal_snapshot": snap, "risk_profile": rp}
+            session.add(RadarSignal(
+                symbol=symbol, strategy=radar_label,
+                timeframe=RM1_TIMEFRAME, signal_candle_time=candle_time,
+                type=kind, price=price, state="live",
+                payload=payload, signal_snapshot=snap,
+                risk_profile=rp,
+                first_seen_at=now, last_evaluated_at=now,
+            ))
+            await session.commit()
+
+        from app.services.notifications_service import notify
+        st_name = snap.get("strategy_name") or radar_label
+        await notify(
+            "radar", "new_signal", "info",
+            f"إشارة {st_name} {'BUY' if kind == 'entry' else 'SELL'}: {symbol}",
+            body=f"السعر {price} · الشمعة {candle_time}",
+            payload={"target": {"lab": "radar", "tab": "signals", "params": {"symbol": symbol}}},
+        )
+        if kind == "exit":
+            async with maker() as session:
+                rows = (await session.execute(
+                    select(RadarSignal).where(
+                        RadarSignal.symbol == symbol,
+                        RadarSignal.strategy == radar_label,
+                        RadarSignal.timeframe == RM1_TIMEFRAME,
+                        RadarSignal.state == "live",
+                        RadarSignal.type == "entry",
+                    )
+                )).scalars().all()
+                for r in rows:
+                    r.state = "invalidated"
+                    r.ended_at = now
+                    r.last_evaluated_at = now
+                await session.commit()
         return 1
 
     # ------------------------------------------------------------------

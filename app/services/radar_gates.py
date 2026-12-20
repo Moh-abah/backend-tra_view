@@ -408,13 +408,22 @@ def evaluate_rm1_trailing_reclaim(
                       locked=False, consec_green=0)
         return True, ns, detail
 
-    # مشي آلة الحالة على شموع 1m بعد لحظة القفل (re-walk deterministic)
+    # مشي آلة الحالة على شموع 1m المغلقة فعلياً بعد لحظة القفل (re-walk deterministic)
+    # ✅ TRAIL-RECLAIM-BUGFIX1:
+    #   1) عند إعادة المشي من locked_at_ms نبدأ دائماً بـ consec = 0 (كان يحمل consec السابق فيتضاعف 191/377 ويفك القفل بشمعة واحدة!).
+    #   2) نستبعد الشمعة الجارية غير المغلقة (t + 60_000 > cur_ms) حتى لا يفك القفل بعد 13–28 ثانية من التريلينق!
     locked_at_ms = st.get("locked_at_ms") or st.get("last_exit_at")
+    import time as _time
+    cur_ms = int(now_ms) if now_ms is not None else int(_time.time() * 1000)
     bars = _rm1_norm_candles(candles_1m)
     if locked_at_ms is not None:
-        bars = [c for c in bars if (c.get("time") or 0) > int(locked_at_ms)]
+        bars = [
+            c for c in bars
+            if (c.get("time") or 0) > int(locked_at_ms)
+            and (int(c.get("time") or 0) + 60_000) <= cur_ms
+        ]
     locked = True if locked_at_ms is not None else bool(st.get("locked", True))
-    consec = int(st.get("consec_green") or 0) if locked else 0
+    consec = 0 if locked_at_ms is not None else (int(st.get("consec_green") or 0) if locked else 0)
     unlock_bar_time: Optional[int] = None
     for c in bars:
         t, o, cl = c.get("time"), c.get("open"), c.get("close")

@@ -125,3 +125,27 @@ TRINITY_STRATEGIES_SPEC: Dict[str, Dict[str, Any]] = {
         },
     },
 }
+
+
+TRINITY_STRATEGIES_SPEC["TITAN-PRIME"] = {
+    "preset_id": "titan_prime_v1",
+    "arabic_name": "تايتن-برايم (البطل #1 — المتصدّر الأول المطلق على السيرفر الحي · PF 2.05)",
+    "role": "أعلى ربح إجمالي وصافي بعد العمولات + أعلى عامل ربح PF 2.05 + أقل تراجع MDD 4.15%",
+    "entry_components": "نفس دخول AEGIS-TITAN حرفياً (S1 + F08 + سقف إشارة 1m 12/26 + إيجابية 1m/5m 6/13 + بوابة استرداد التريلينق)",
+    "exit_and_risk": {
+        "take_profit_splits": [{"gain_percent": 5.0, "size_percent": 5.0}],
+        "runner_size_percent": 95.0,
+        "tp_step_sl_enabled": True,
+        "stop_loss_percent": None,
+        "trailing_stop_percent": 9.0,
+        "macd_exit_s8": "OR: (4h_12_26_4 & 1h_12_26_4 سلبيين 45د) OR (4h_6_13_4 < 0 & 1h_6_13_4 سلبي 5د)",
+    },
+    "verified_official_server_84": {
+        "20_coins_gross": "+653.75% (+257.30% vs S1-BE)",
+        "20_coins_net_020_fee": "+563.95%",
+        "21_coins_gross": "+651.94% (+271.98% vs S1-BE)",
+        "21_coins_net_020_fee": "+560.74% (+320.98% vs S1-BE)",
+        "profitable_coins": "19/20 (95%) · LISTAUSDT -1.82% (WR 71.4%/7t)",
+        "wr_and_pf": "WR 49.56% (456 trades) · PF 2.05 · MDD 4.15%",
+    },
+}

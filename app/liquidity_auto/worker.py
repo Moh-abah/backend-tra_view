@@ -1052,7 +1052,7 @@ class LiquidityAutoWorker:
     # ⚠️ ملاحظة مقصودة (قرار صاحب القرار 2026-12-18):
     # الإغلاق اليدوي في السبوت ("manual_close") مُستبعد عمداً ولا يُغلق صفقة الفيوتشر تلقائياً.
     # لتفعيل مزامنة الإغلاق اليدوي لاحقاً، يكفي إضافة "manual_close" إلى هذه المجموعة فقط.
-    RM1_SPOT_SYNC_ALLOWED_SOURCES = frozenset({"trailing_stop", "signal"})
+    RM1_SPOT_SYNC_ALLOWED_SOURCES = frozenset({"trailing_stop", "signal", "be_stop", "hard_stop_loss"})
 
     async def _rm1_loop(self) -> None:
         while not self._stop_flag.is_set():
@@ -1072,6 +1072,15 @@ class LiquidityAutoWorker:
             return None
         try:
             import psycopg2  # type: ignore
+            from app.services.strategy.live_registry import get_all_live_strategies_sync
+            _all_strats = get_all_live_strategies_sync()
+            _enabled_labels = [
+                str(st["radar_label"]).upper()
+                for st in _all_strats.values()
+                if bool(st.get("enabled_futures"))
+            ]
+            if not _enabled_labels:
+                return []
             pg_url = db_url.replace("+asyncpg", "").replace("+psycopg", "")
             conn = psycopg2.connect(pg_url, connect_timeout=4)
             try:
@@ -1082,13 +1091,13 @@ class LiquidityAutoWorker:
                         SELECT id, symbol, strategy, timeframe, signal_candle_time,
                                type, price, state, first_seen_at
                         FROM radar_signals
-                        WHERE UPPER(strategy) = 'RADAR-RM1-2545'
+                        WHERE UPPER(strategy) = ANY(%s)
                           AND LOWER(type) = 'entry'
                           AND first_seen_at >= (NOW() AT TIME ZONE 'UTC') - (%s * INTERVAL '1 minute')
                         ORDER BY id ASC
-                        LIMIT 50
+                        LIMIT 80
                         """,
-                        (max(1, int(lookback_minutes)),),
+                        (_enabled_labels, max(1, int(lookback_minutes))),
                     )
                     rows = cur.fetchall()
                 out: List[Dict[str, Any]] = []
@@ -1131,10 +1140,16 @@ class LiquidityAutoWorker:
                 rows = data
             else:
                 rows = []
+            from app.services.strategy.live_registry import get_all_live_strategies_sync
+            _en_labels = {
+                str(st["radar_label"]).upper()
+                for st in get_all_live_strategies_sync().values()
+                if bool(st.get("enabled_futures"))
+            } or {"RADAR-RM1-2545"}
             return [
                 r for r in rows
                 if isinstance(r, dict)
-                and str(r.get("strategy") or "").upper() == "RADAR-RM1-2545"
+                and str(r.get("strategy") or "").upper() in _en_labels
                 and str(r.get("type") or "").lower() == "entry"
             ]
         except Exception as exc:  # noqa: BLE001
@@ -1198,38 +1213,47 @@ class LiquidityAutoWorker:
                 conn.set_session(readonly=True, autocommit=True)
                 since_ms = max(0, int(min_entry_ms) - 10_000)
                 with conn.cursor() as cur:
-                    # المسار (أ): إشارة خروج الماكدين 4h+1h المباشرة من الرادار
+                    from app.services.strategy.live_registry import (
+                        LIVE_STRATEGY_CATALOG,
+                        strategy_key_from_radar_label,
+                    )
+                    all_radar_labels = [str(v["radar_label"]).upper() for v in LIVE_STRATEGY_CATALOG.values()]
+                    # المسار (أ): إشارة خروج الماكدين المباشرة من الرادار (مصنّفة بـ (symbol, strategy_key))
                     cur.execute(
                         """
-                        SELECT id, symbol, signal_candle_time, price,
+                        SELECT id, symbol, strategy, signal_candle_time, price,
                                EXTRACT(EPOCH FROM first_seen_at) * 1000.0 AS seen_ms,
                                EXTRACT(EPOCH FROM COALESCE(last_evaluated_at, first_seen_at)) * 1000.0 AS eval_ms
                         FROM radar_signals
-                        WHERE UPPER(strategy) = 'RADAR-RM1-2545'
+                        WHERE UPPER(strategy) = ANY(%s)
                           AND LOWER(type) = 'exit'
                           AND UPPER(symbol) = ANY(%s)
                           AND COALESCE(last_evaluated_at, first_seen_at) >= (TO_TIMESTAMP(%s / 1000.0) AT TIME ZONE 'UTC')
                         ORDER BY id DESC
                         """,
-                        (spot_symbols, since_ms),
+                        (all_radar_labels, spot_symbols, since_ms),
                     )
                     for r in cur.fetchall():
                         sym = str(r[1] or "").upper().strip()
-                        if sym and sym not in radar_exits:
-                            radar_exits[sym] = {
+                        sk = strategy_key_from_radar_label(r[2])
+                        k = f"{sym}|{sk}"
+                        if sym and k not in radar_exits:
+                            radar_exits[k] = {
                                 "signal_id": int(r[0]),
                                 "symbol": sym,
-                                "candle_time": int(r[2] or 0),
-                                "price": float(r[3] or 0.0),
-                                "seen_ms": int(float(r[4] or 0.0)),
-                                "eval_ms": int(float(r[5] or 0.0)),
+                                "strategy_key": sk,
+                                "candle_time": int(r[3] or 0),
+                                "price": float(r[4] or 0.0),
+                                "seen_ms": int(float(r[5] or 0.0)),
+                                "eval_ms": int(float(r[6] or 0.0)),
                             }
 
-                    # المسار (ب): إغلاق السبوت الآلي (trailing_stop أو signal فقط — manual_close مستبعد عمداً)
+                    # المسار (ب): إغلاق السبوت الآلي (مصنّف بـ (symbol, strategy_key) — manual_close مستبعد عمداً)
                     allowed_srcs = sorted(self.RM1_SPOT_SYNC_ALLOWED_SOURCES)
                     cur.execute(
                         """
-                        SELECT id, symbol, LOWER(source) AS src, avg_fill_price,
+                        SELECT id, symbol, COALESCE(strategy_key, 'rm1_v2') AS sk,
+                               LOWER(source) AS src, avg_fill_price,
                                EXTRACT(EPOCH FROM created_at) * 1000.0 AS created_ms
                         FROM exec_orders
                         WHERE UPPER(side) = 'SELL'
@@ -1243,13 +1267,16 @@ class LiquidityAutoWorker:
                     )
                     for r in cur.fetchall():
                         sym = str(r[1] or "").upper().strip()
-                        if sym and sym not in spot_closes:
-                            spot_closes[sym] = {
+                        sk = str(r[2] or "rm1_v2")
+                        k = f"{sym}|{sk}"
+                        if sym and k not in spot_closes:
+                            spot_closes[k] = {
                                 "order_id": int(r[0]),
                                 "symbol": sym,
-                                "source": str(r[2] or ""),
-                                "avg_fill_price": float(r[3] or 0.0),
-                                "created_ms": int(float(r[4] or 0.0)),
+                                "strategy_key": sk,
+                                "source": str(r[3] or ""),
+                                "avg_fill_price": float(r[4] or 0.0),
+                                "created_ms": int(float(r[5] or 0.0)),
                             }
             finally:
                 conn.close()
@@ -1281,13 +1308,14 @@ class LiquidityAutoWorker:
                 (
                     int(t.id),
                     int(t.entry_time_ms or 0),
+                    str(getattr(t, "strategy_key", None) or "rm1_v2"),
                     self._extract_rm1_spot_candidates(t),
                 )
                 for t in open_trades
             ]
 
-        all_spot_syms = sorted({s for _, _, cands in trade_metas for s in cands})
-        min_entry_ms = min((em for _, em, _ in trade_metas if em > 0), default=storage.now_ms() - 86_400_000)
+        all_spot_syms = sorted({s for _, _, _, cands in trade_metas for s in cands})
+        min_entry_ms = min((em for _, em, _, _ in trade_metas if em > 0), default=storage.now_ms() - 86_400_000)
         radar_exits, spot_closes = await asyncio.to_thread(
             self._fetch_rm1_exits_and_spot_closes_sync, all_spot_syms, min_entry_ms
         )
@@ -1295,24 +1323,24 @@ class LiquidityAutoWorker:
             return 0
 
         to_close: List[Tuple[int, str, str, Dict[str, Any]]] = []
-        for tid, entry_ms, cands in trade_metas:
+        for tid, entry_ms, t_sk, cands in trade_metas:
             matched = None
-            # أولوية 1: إشارة خروج سلبية الماكدين المباشرة من الرادار (بعد فتح صفقة الفيوتشر)
+            # أولوية 1: إشارة خروج الماكدين المباشرة من الرادار لنفس الاستراتيجية
             for sp in cands:
-                rx = radar_exits.get(sp)
+                rx = radar_exits.get(f"{sp}|{t_sk}")
                 if rx is not None:
                     rx_ts = max(int(rx.get("seen_ms") or 0), int(rx.get("eval_ms") or 0))
                     if entry_ms <= 0 or rx_ts >= entry_ms - 5_000:
                         matched = (
                             "macd_exit_signal",
-                            f"إغلاق فوري بسلبية الماكدين (4h + 1h) · إشارة #{rx['signal_id']} ({sp})",
+                            f"إغلاق فوري بسلبية الماكدين [{t_sk}] · إشارة #{rx['signal_id']} ({sp})",
                             rx,
                         )
                         break
-            # أولوية 2: مزامنة إغلاق السبوت الآلي (تريلينق أو سلبية الماكدين — بدون manual_close)
+            # أولوية 2: مزامنة إغلاق السبوت الآلي لنفس الاستراتيجية (بدون manual_close)
             if matched is None:
                 for sp in cands:
-                    sc = spot_closes.get(sp)
+                    sc = spot_closes.get(f"{sp}|{t_sk}")
                     if sc is not None:
                         sc_ts = int(sc.get("created_ms") or 0)
                         if entry_ms <= 0 or sc_ts >= entry_ms - 5_000:
@@ -1320,13 +1348,25 @@ class LiquidityAutoWorker:
                             if src == "trailing_stop":
                                 matched = (
                                     "spot_trailing_sync",
-                                    f"إغلاق متزامن مع السبوت (تريلينق ستوب) · أمر #{sc['order_id']} ({sp})",
+                                    f"إغلاق متزامن مع السبوت (تريلينق) [{t_sk}] · أمر #{sc['order_id']} ({sp})",
+                                    sc,
+                                )
+                            elif src == "be_stop":
+                                matched = (
+                                    "spot_be_sync",
+                                    f"إغلاق متزامن مع السبوت (تأمين التعادل BE) [{t_sk}] · أمر #{sc['order_id']} ({sp})",
+                                    sc,
+                                )
+                            elif src == "hard_stop_loss":
+                                matched = (
+                                    "spot_sl_sync",
+                                    f"إغلاق متزامن مع السبوت (وقف خسارة ثابت) [{t_sk}] · أمر #{sc['order_id']} ({sp})",
                                     sc,
                                 )
                             else:
                                 matched = (
                                     "spot_signal_sync",
-                                    f"إغلاق متزامن مع السبوت (سلبية الماكدين) · أمر #{sc['order_id']} ({sp})",
+                                    f"إغلاق متزامن مع السبوت (سلبية الماكدين) [{t_sk}] · أمر #{sc['order_id']} ({sp})",
                                     sc,
                                 )
                             break
@@ -1384,6 +1424,12 @@ class LiquidityAutoWorker:
         first_tp = float(levels[0]["profit_pct"]) if levels else 5.0
         trail_pct = float(getattr(cfg, "rm1_trailing_stop_pct", None) or storage.RM1_DEFAULT_TRAILING_STOP_PCT)
 
+        from app.services.strategy.live_registry import (
+            get_all_live_strategies_sync,
+            get_strategy_risk_profile,
+            strategy_key_from_radar_label,
+        )
+        all_strats = get_all_live_strategies_sync()
         maker = storage.session_maker()
         for sig in signals:
             sig_id = sig.get("signal_id") or sig.get("id")
@@ -1392,7 +1438,28 @@ class LiquidityAutoWorker:
             candle_ms = int(sig.get("signal_candle_time") or now_ms)
             if not sig_id or not sym or px <= 0:
                 continue
-            dedup_key = f"rm1_2545:{sym}:LONG:{sig_id}"
+            sk = strategy_key_from_radar_label(sig.get("strategy"))
+            st_cfg = all_strats.get(sk) or {}
+            if not bool(st_cfg.get("enabled_futures", False)):
+                continue
+            _wl = st_cfg.get("symbol_whitelist") or []
+            if _wl and sym not in _wl:
+                continue
+            sn = st_cfg.get("display_name") or sk
+            rp = get_strategy_risk_profile(sk)
+            if sk == "rm1_v2":
+                s_first_tp = first_tp
+                s_trail_pct = trail_pct
+                dedup_key = f"rm1_2545:{sym}:LONG:{sig_id}"
+                dedup_suf = f"sig_{sig_id}"
+                sig_lbl = f"RM1-2545 #{sig_id}"
+            else:
+                _s_lvls = list(rp.get("partial_tp_levels") or [])
+                s_first_tp = float(_s_lvls[0]["profit_pct"]) if _s_lvls else 5.0
+                s_trail_pct = float(rp.get("trailing_stop_pct") or 9.0)
+                dedup_key = f"{sk}:{sym}:LONG:{sig_id}"
+                dedup_suf = f"{sk}_sig_{sig_id}"
+                sig_lbl = f"{rp.get('short_name', sk)} #{sig_id}"
             if dedup_key in self._processed_keys:
                 continue
             candidate = SignalCandidate(
@@ -1400,13 +1467,15 @@ class LiquidityAutoWorker:
                 symbol=sym,
                 side="LONG",
                 timeframe=str(sig.get("timeframe") or "1m"),
-                signal_label=f"RM1-2545 #{sig_id}",
+                signal_label=sig_lbl,
                 is_golden_explosion=False,
                 signal_price=px,
                 signal_time_ms=candle_ms,
-                tp_pct=first_tp,
-                sl_pct=trail_pct,
-                dedup_suffix=f"sig_{sig_id}",
+                tp_pct=s_first_tp,
+                sl_pct=s_trail_pct,
+                dedup_suffix=dedup_suf,
+                strategy_key=sk,
+                strategy_name=sn,
             )
             # ✅ DEDUP-RESTART-FIX1: التحقق من القاعدة قبل التنفيذ لمنع IntegrityError
             # بعد إعادة تشغيل الحاوية على إشارة عُولجت مسبقاً خلال نافذة الـ 5 دقائق

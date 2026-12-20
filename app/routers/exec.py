@@ -99,10 +99,14 @@ def _account_row(a: TradingAccount) -> Dict:
 
 
 def _order_row(o: ExecOrder, account_label: str = "") -> Dict:
+    from app.services.strategy.live_registry import strategy_display_name
+    _sk = str(getattr(o, "strategy_key", None) or "rm1_v2")
+    _sn = getattr(o, "strategy_name", None) or strategy_display_name(_sk)
     return {
         "id": int(o.id), "account_id": int(o.account_id),
         "account_label": account_label, "mode": o.mode, "source": o.source,
-        "signal_id": o.signal_id, "symbol": o.symbol, "side": o.side,
+        "signal_id": o.signal_id, "strategy_key": _sk, "strategy_name": _sn,
+        "symbol": o.symbol, "side": o.side,
         "type": o.type, "price": o.price, "quote_amount": o.quote_amount,
         "quantity": o.quantity, "filled_qty": o.filled_qty,
         "avg_fill_price": o.avg_fill_price, "status": o.status,
@@ -780,8 +784,10 @@ async def list_positions(
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500),
     account_id: Optional[int] = Query(None),
     status: Optional[str] = Query(None),
+    strategy_key: Optional[str] = Query(None),
 ):
-    """X17 — المراكز (مفتوحة + مغلقة)."""
+    """X17 — المراكز (مفتوحة + مغلقة) مع هوية الاستراتيجية."""
+    from app.services.strategy.live_registry import strategy_display_name
     maker = r70_session_maker()
     async with maker() as session:
         q = select(ExecPosition).order_by(ExecPosition.id.desc())
@@ -789,10 +795,15 @@ async def list_positions(
             q = q.where(ExecPosition.account_id == int(account_id))
         if status:
             q = q.where(ExecPosition.status == status)
+        if strategy_key:
+            q = q.where(ExecPosition.strategy_key == strategy_key)
         rows = (await session.execute(q)).scalars().all()
     items = [{
         "id": int(p.id), "account_id": int(p.account_id), "mode": p.mode,
-        "symbol": p.symbol, "status": p.status, "qty": p.qty,
+        "symbol": p.symbol,
+        "strategy_key": str(getattr(p, "strategy_key", None) or "rm1_v2"),
+        "strategy_name": getattr(p, "strategy_name", None) or strategy_display_name(getattr(p, "strategy_key", None)),
+        "status": p.status, "qty": p.qty,
         "avg_price": p.avg_price, "realized_pnl": p.realized_pnl,
         "risk_state": getattr(p, "risk_state", None),
         "opened_at": _iso(p.opened_at), "closed_at": _iso(p.closed_at),
@@ -806,6 +817,7 @@ async def list_positions(
 @router.get("/positions/{position_id}")
 async def get_position(position_id: int):
     """X18 — تفصيل مركز (أوامره كلها + سلسلة الأحداث)."""
+    from app.services.strategy.live_registry import strategy_display_name
     maker = r70_session_maker()
     async with maker() as session:
         p = await session.get(ExecPosition, int(position_id))
@@ -816,10 +828,14 @@ async def get_position(position_id: int):
             select(ExecTrade).where(ExecTrade.position_id == int(position_id))
             .order_by(ExecTrade.id.asc())
         )).scalars().all()
+    _sk = str(getattr(p, "strategy_key", None) or "rm1_v2")
     return ok_data({
         "id": int(p.id), "account_id": int(p.account_id), "mode": p.mode,
-        "symbol": p.symbol, "status": p.status, "qty": p.qty,
+        "symbol": p.symbol, "strategy_key": _sk,
+        "strategy_name": getattr(p, "strategy_name", None) or strategy_display_name(_sk),
+        "status": p.status, "qty": p.qty,
         "avg_price": p.avg_price, "realized_pnl": p.realized_pnl,
+        "risk_state": getattr(p, "risk_state", None),
         "opened_at": _iso(p.opened_at), "closed_at": _iso(p.closed_at),
         "trades": [_trade_row(t) for t in trades],
     })
@@ -1715,10 +1731,14 @@ async def exec_metrics():
 # قسم الصفقات المنفصل (§14.3) + حزمة الشارت (§14.5)
 # ===========================================================================
 def _trade_row(t: ExecTrade) -> Dict:
+    from app.services.strategy.live_registry import strategy_display_name
+    _sk = str(getattr(t, "strategy_key", None) or "rm1_v2")
+    _sn = getattr(t, "strategy_name", None) or strategy_display_name(_sk)
     return {
         "id": int(t.id), "account_id": int(t.account_id), "mode": t.mode,
         "binance_trade_id": t.binance_trade_id, "order_id": t.order_id,
-        "position_id": t.position_id, "symbol": t.symbol, "side": t.side,
+        "position_id": t.position_id, "strategy_key": _sk, "strategy_name": _sn,
+        "symbol": t.symbol, "side": t.side,
         "price": t.price, "qty": t.qty, "quote_qty": t.quote_qty,
         "commission": t.commission, "commission_asset": t.commission_asset,
         "is_maker": t.is_maker, "source": t.source, "pnl": t.pnl,
@@ -1733,8 +1753,9 @@ async def list_trades(
     symbol: Optional[str] = Query(None),
     side: Optional[str] = Query(None),
     mode: Optional[str] = Query(None),
+    strategy_key: Optional[str] = Query(None),
 ):
-    """X32 (§14.3) — قسم الصفقات المنفصل (كل تعبئة حقيقية)."""
+    """X32 (§14.3) — قسم الصفقات المنفصل (كل تعبئة حقيقية) مع هوية الاستراتيجية."""
     maker = r70_session_maker()
     async with maker() as session:
         q = select(ExecTrade).order_by(ExecTrade.id.desc())
@@ -1746,6 +1767,8 @@ async def list_trades(
             q = q.where(ExecTrade.side == side)
         if mode:
             q = q.where(ExecTrade.mode == mode)
+        if strategy_key:
+            q = q.where(ExecTrade.strategy_key == strategy_key)
         rows = (await session.execute(q)).scalars().all()
     items = [_trade_row(t) for t in rows]
     total = len(items)
@@ -2235,10 +2258,14 @@ async def exec_performance_summary(
         drow["total_pnl_usd"] += total_pnl_usd
         drow["final_value_usd"] += final_value_usd
 
+        from app.services.strategy.live_registry import strategy_display_name as _sdn
+        _psk = str(getattr(p, "strategy_key", None) or "rm1_v2")
         pos_rows.append({
             "position_id": int(p.id),
             "account_id": int(p.account_id),
             "symbol": p.symbol,
+            "strategy_key": _psk,
+            "strategy_name": getattr(p, "strategy_name", None) or _sdn(_psk),
             "status": p.status,
             "exit_type": exit_type,
             "opened_at": _iso(p.opened_at),
@@ -2314,3 +2341,74 @@ async def exec_performance_summary(
         "daily": daily_list,
         "positions": pos_rows,
     })
+
+
+# ===========================================================================
+# ✅ MULTI-STRATEGY-V1 — لوحة التحكم الحيّة بالاستراتيجيات المتعددة
+# ===========================================================================
+@router.get("/strategies")
+async def list_live_strategies():
+    """قائمة جميع الاستراتيجيات الحية القابلة للتشغيل المتوازي وحالتها ومراكزها وعوائدها لحظياً."""
+    from app.services.strategy.live_registry import get_all_live_strategies
+
+    strats = await get_all_live_strategies(force=True)
+    maker = r70_session_maker()
+    open_by_sk: Dict[str, int] = {}
+    closed_by_sk: Dict[str, int] = {}
+    wins_by_sk: Dict[str, int] = {}
+    rpnl_by_sk: Dict[str, float] = {}
+    async with maker() as session:
+        rows = (await session.execute(
+            select(ExecPosition.strategy_key, func.count(ExecPosition.id))
+            .where(ExecPosition.status == "open")
+            .group_by(ExecPosition.strategy_key)
+        )).fetchall()
+        for r in rows:
+            open_by_sk[str(r[0] or "rm1_v2")] = int(r[1] or 0)
+
+        crows = (await session.execute(
+            select(
+                ExecPosition.strategy_key,
+                func.count(ExecPosition.id),
+                func.coalesce(func.sum(ExecPosition.realized_pnl), 0.0),
+            )
+            .where(ExecPosition.status == "closed")
+            .group_by(ExecPosition.strategy_key)
+        )).fetchall()
+        for r in crows:
+            sk = str(r[0] or "rm1_v2")
+            closed_by_sk[sk] = int(r[1] or 0)
+            rpnl_by_sk[sk] = round(float(r[2] or 0.0), 4)
+
+        wrows = (await session.execute(
+            select(ExecPosition.strategy_key, func.count(ExecPosition.id))
+            .where(ExecPosition.status == "closed", ExecPosition.realized_pnl > 0)
+            .group_by(ExecPosition.strategy_key)
+        )).fetchall()
+        for r in wrows:
+            wins_by_sk[str(r[0] or "rm1_v2")] = int(r[1] or 0)
+
+    out = []
+    for k, st in strats.items():
+        item = dict(st)
+        c_cnt = closed_by_sk.get(k, 0)
+        w_cnt = wins_by_sk.get(k, 0)
+        item["open_positions_spot"] = open_by_sk.get(k, 0)
+        item["closed_trades_spot"] = c_cnt
+        item["winning_trades_spot"] = w_cnt
+        item["win_rate_spot"] = round((w_cnt / c_cnt * 100.0), 2) if c_cnt > 0 else 0.0
+        item["realized_pnl_usd_spot"] = rpnl_by_sk.get(k, 0.0)
+        out.append(item)
+    return ok_data({"strategies": out, "count": len(out)})
+
+
+@router.patch("/strategies/{strategy_key}")
+async def patch_live_strategy(strategy_key: str, body: Dict[str, Any]):
+    """تشغيل/إيقاف استراتيجية في السبوت أو الفيوتشر وتخصيص سقفها وحجمها لحظياً بدون إعادة تشغيل."""
+    from app.services.strategy.live_registry import update_live_strategy_config
+
+    try:
+        updated = await update_live_strategy_config(strategy_key, body or {})
+    except KeyError:
+        raise AppError("EXEC_STRATEGY_NOT_FOUND", f"استراتيجية غير معروفة: {strategy_key}")
+    return ok_data(updated)

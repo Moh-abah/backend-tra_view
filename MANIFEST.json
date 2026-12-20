@@ -1,5 +1,5 @@
 {
-  "package": "MERGE_TRINITY_GOLD_PRESETS",
+  "package": "MERGE_GOLD_QUARTET_PRESETS",
   "files": [
     {
       "path": "app/routers/backtest.py",
@@ -8,13 +8,13 @@
     },
     {
       "path": "app/services/strategy/presets.py",
-      "bytes": 207540,
-      "sha256": "f39fff6e2de7ce731a1bd7e2af429110db7cdfc655d62010eef342f3a6b24876"
+      "bytes": 219014,
+      "sha256": "621632b0a867ba08b85057a1ae0d3ca6877cf3caaf9fdb0d22d5dc39ece78f84"
     },
     {
       "path": "app/services/strategy/TRINITY_GOLD_STRATEGIES_DOC.py",
-      "bytes": 8690,
-      "sha256": "cc5cdf1b104b0ae243f1f9a0f8779edbb560fb8c2cee7e7b1491eca7f399cee5"
+      "bytes": 10057,
+      "sha256": "85f71ba44a84b974247f101cb74a9b0546971d482f98c6934d1e10551bb2bf90"
     },
     {
       "path": "docs/OFFICIAL_STRATEGIES_APEX_SNIPER_AND_AEGIS_TITAN.md",

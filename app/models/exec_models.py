@@ -101,6 +101,8 @@ class ExecSettings(Base):
     partial_tp_levels = Column(JSON, nullable=True)
     trailing_stop_enabled = Column(Boolean, nullable=False, default=True)
     trailing_stop_pct = Column(Float, nullable=False, default=10.0)
+    # ✅ MULTI-STRATEGY-V1 — إعدادات ومفاتيح تشغيل الاستراتيجيات الحية المتعددة
+    strategy_configs = Column(JSON, nullable=True)
     updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
 
 
@@ -122,6 +124,9 @@ class ExecOrder(Base):
     source = Column(String(16), nullable=False, default="manual")  # signal·manual
     signal_id = Column(String(64), nullable=True)  # نسخة إسناد نصية بلا FK (C16)
     signal_payload = Column(JSON, nullable=True)  # لقطة مجمّدة (لا تعتمد على بقاء الأصل)
+    # ✅ MULTI-STRATEGY-V1 — هوية الاستراتيجية المنفّذة للأمر
+    strategy_key = Column(String(48), nullable=False, default="rm1_v2", index=True)
+    strategy_name = Column(String(96), nullable=True)
     symbol = Column(String(32), nullable=False)
     side = Column(String(8), nullable=False)  # BUY·SELL
     type = Column(String(16), nullable=False, default="MARKET")  # MARKET·LIMIT
@@ -158,6 +163,9 @@ class ExecPosition(Base):
     )
     mode = Column(String(16), nullable=False, default="testnet")
     symbol = Column(String(32), nullable=False)
+    # ✅ MULTI-STRATEGY-V1 — هوية الاستراتيجية (يسمح بمركزين مستقلين لنفس العملة لاستراتيجيتين مختلفتين)
+    strategy_key = Column(String(48), nullable=False, default="rm1_v2", index=True)
+    strategy_name = Column(String(96), nullable=True)
     status = Column(String(8), nullable=False, default="open")  # open·closed
     qty = Column(Float, nullable=False, default=0.0)
     avg_price = Column(Float, nullable=False, default=0.0)
@@ -202,6 +210,9 @@ class ExecTrade(Base):
     binance_trade_id = Column(BigInteger, nullable=True)
     order_id = Column(BigInteger, nullable=True, index=True)  # null للمستورد تاريخياً
     position_id = Column(BigInteger, nullable=True, index=True)
+    # ✅ MULTI-STRATEGY-V1 — هوية الاستراتيجية في سجل الصفقات الموحّد
+    strategy_key = Column(String(48), nullable=False, default="rm1_v2", index=True)
+    strategy_name = Column(String(96), nullable=True)
     symbol = Column(String(32), nullable=False)
     side = Column(String(8), nullable=False)
     price = Column(Float, nullable=False)

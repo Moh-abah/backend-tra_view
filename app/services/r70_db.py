@@ -81,6 +81,17 @@ _RADAR_NEW_COLUMNS = (
     ("exec_settings", "trailing_stop_pct",
      "DOUBLE PRECISION NOT NULL DEFAULT 10.0", "REAL NOT NULL DEFAULT 10.0"),
     ("exec_positions", "risk_state", "JSON", "JSON"),
+    # ✅ MULTI-STRATEGY-V1 — دعم تشغيل عدة استراتيجيات متوازية وتتبعها في السجل الموحّد
+    ("exec_settings", "strategy_configs", "JSON", "JSON"),
+    ("exec_positions", "strategy_key",
+     "VARCHAR(48) NOT NULL DEFAULT 'rm1_v2'", "VARCHAR(48) NOT NULL DEFAULT 'rm1_v2'"),
+    ("exec_positions", "strategy_name", "VARCHAR(96)", "VARCHAR(96)"),
+    ("exec_orders", "strategy_key",
+     "VARCHAR(48) NOT NULL DEFAULT 'rm1_v2'", "VARCHAR(48) NOT NULL DEFAULT 'rm1_v2'"),
+    ("exec_orders", "strategy_name", "VARCHAR(96)", "VARCHAR(96)"),
+    ("exec_trades", "strategy_key",
+     "VARCHAR(48) NOT NULL DEFAULT 'rm1_v2'", "VARCHAR(48) NOT NULL DEFAULT 'rm1_v2'"),
+    ("exec_trades", "strategy_name", "VARCHAR(96)", "VARCHAR(96)"),
 )
 
 

@@ -170,11 +170,10 @@ async def risk_gate(order: Dict[str, Any], account: TradingAccount,
             limit=int(settings.max_open_positions), actual=int(open_positions),
             reason="المراكز المفتوحة على السقف"
             if open_positions >= int(settings.max_open_positions) else "")
-    # 5ب) ✅ R70FIX8 — سقف المراكز **لكل رمز واحد**: مركز واحد لكل عملة
-    # افتراضياً (أمر المالك) — إشارة ثانية على نفس العملة لا تفتح مركزاً
-    # جديداً ما دام المركز الأول مفتوحاً. قابل للتحكم من الواجهة
-    # (max_positions_per_symbol في PUT /exec/risk — الافتراضي 1).
-    # معفي عنه أمر الإغلاق (تصريب موجود لا يفتح مركزاً جديداً).
+    # 5ب) ✅ R70FIX8 + MULTI-STRATEGY-V1 — سقف المراكز **لكل رمز × استراتيجية**:
+    # مركز واحد لكل عملة لكل استراتيجية افتراضياً — يمنع نفس الاستراتيجية من التكرار
+    # على نفس العملة، ويسمح لاستراتيجيتين مختلفتين (مثل RM1 + TITAN-PRIME) بفتح
+    # مركزين مستقلين على نفس العملة بتتبع منفصل تماماً!
     if closing:
         add("max_positions_per_symbol", True,
             reason="وضع الإغلاق — تصريب موجود لا يفتح مركزاً")
@@ -183,20 +182,37 @@ async def risk_gate(order: Dict[str, Any], account: TradingAccount,
             mps = int(getattr(settings, "max_positions_per_symbol", 1) or 1)
         except (TypeError, ValueError):
             mps = 1
+        _ord_sk = str(order.get("strategy_key") or "rm1_v2")
         maker = r70_session_maker()
         async with maker() as session:
             sym_positions = (await session.execute(
                 select(func.count(ExecPosition.id)).where(
                     ExecPosition.account_id == int(account.id),
                     ExecPosition.symbol == str(order["symbol"]),
+                    ExecPosition.strategy_key == _ord_sk,
                     ExecPosition.status == "open",
                 )
             )).scalar() or 0
         add("max_positions_per_symbol", sym_positions < mps,
             limit=mps, actual=int(sym_positions),
-            reason=f"مراكز {order['symbol']} المفتوحة على السقف لكل رمز "
-                   f"({mps}) — لا دخول ثانٍ بنفس العملة"
+            reason=f"مراكز {order['symbol']} المفتوحة لاستراتيجية {_ord_sk} على السقف "
+                   f"({mps}) — لا دخول ثانٍ بنفس العملة لنفس الاستراتيجية"
             if sym_positions >= mps else "")
+        # سقف المراكز الاختياري الخاص بالاستراتيجية (إن تم تخصيصه)
+        _strat_cap = order.get("strategy_max_open_positions")
+        if _strat_cap is not None and int(_strat_cap) > 0:
+            async with maker() as session:
+                _strat_open = (await session.execute(
+                    select(func.count(ExecPosition.id)).where(
+                        ExecPosition.account_id == int(account.id),
+                        ExecPosition.strategy_key == _ord_sk,
+                        ExecPosition.status == "open",
+                    )
+                )).scalar() or 0
+            add("strategy_max_open_positions", _strat_open < int(_strat_cap),
+                limit=int(_strat_cap), actual=int(_strat_open),
+                reason=f"وصلت استراتيجية {_ord_sk} لسقفها ({_strat_cap})"
+                if _strat_open >= int(_strat_cap) else "")
     # 6) حد الخسارة اليومي (نسبة من رأس المال) — معفي عنه أمر الإغلاق
     if closing:
         add("daily_loss_limit", True,
@@ -572,11 +588,17 @@ class ExecSupervisor:
                     int(t.get("orderId")) != int(order.binance_order_id):
                 continue
             matched += 1
+            _ord_sk = str(getattr(order, "strategy_key", None) or "rm1_v2")
+            _ord_sn = getattr(order, "strategy_name", None)
+            _ord_pid = (order.signal_payload or {}).get("position_id") if isinstance(order.signal_payload, dict) else None
             await self._record_trade({
                 "account_id": int(order.account_id),
                 "mode": order.mode,
                 "binance_trade_id": tid,
                 "order_id": int(order.id),
+                "position_id": _ord_pid,
+                "strategy_key": _ord_sk,
+                "strategy_name": _ord_sn,
                 "symbol": order.symbol,
                 "side": str(t.get("isBuyer") and "BUY" or "SELL"),
                 "price": float(t.get("price") or 0.0),
@@ -603,11 +625,17 @@ class ExecSupervisor:
                 "⚡ EXEC-SELL-CLOSE-FALLBACK1: إغلاق/تحديث المركز من بيانات الأمر الممتلئ #%d (%s %s qty=%s @ %s)",
                 int(order.id), order.symbol, order.side, fqty, fpx,
             )
+            _ord_sk = str(getattr(order, "strategy_key", None) or "rm1_v2")
+            _ord_sn = getattr(order, "strategy_name", None)
+            _ord_pid = (order.signal_payload or {}).get("position_id") if isinstance(order.signal_payload, dict) else None
             await self._record_trade({
                 "account_id": int(order.account_id),
                 "mode": order.mode,
                 "binance_trade_id": syn_tid,
                 "order_id": int(order.id),
+                "position_id": _ord_pid,
+                "strategy_key": _ord_sk,
+                "strategy_name": _ord_sn,
                 "symbol": order.symbol,
                 "side": str(order.side or "SELL").upper(),
                 "price": fpx,
@@ -633,19 +661,30 @@ class ExecSupervisor:
             if exists:
                 return
             pnl = None
-            # المركز: UNIQUE(account_id, symbol) للمفتوحة (§13.5)
-            position = (await session.execute(
-                select(ExecPosition).where(
-                    ExecPosition.account_id == t["account_id"],
-                    ExecPosition.symbol == t["symbol"],
-                    ExecPosition.status == "open",
-                )
-            )).scalar_one_or_none()
+            from app.services.strategy.live_registry import strategy_display_name
+            strat_key = str(t.get("strategy_key") or "rm1_v2")
+            strat_name = t.get("strategy_name") or strategy_display_name(strat_key)
+            # ✅ MULTI-STRATEGY-V1: المركز المفتوح يُطابق بالمعرّف الدقيق position_id أو (account_id, symbol, strategy_key)
+            position = None
+            if t.get("position_id"):
+                position = await session.get(ExecPosition, int(t["position_id"]))
+                if position is not None and position.status != "open":
+                    position = None
+            if position is None:
+                position = (await session.execute(
+                    select(ExecPosition).where(
+                        ExecPosition.account_id == t["account_id"],
+                        ExecPosition.symbol == t["symbol"],
+                        ExecPosition.strategy_key == strat_key,
+                        ExecPosition.status == "open",
+                    ).order_by(ExecPosition.id.desc()).limit(1)
+                )).scalar_one_or_none()
             if t["side"] == "BUY":
                 if position is None:
                     position = ExecPosition(
                         account_id=t["account_id"], mode=t["mode"],
-                        symbol=t["symbol"], status="open",
+                        symbol=t["symbol"], strategy_key=strat_key,
+                        strategy_name=strat_name, status="open",
                         qty=t["qty"], avg_price=t["price"],
                         opened_at=_utcnow(),
                     )
@@ -653,7 +692,8 @@ class ExecSupervisor:
                     await session.flush()
                     await _event(session, "position_opened",
                                  account_id=t["account_id"],
-                                 payload={"symbol": t["symbol"]})
+                                 payload={"symbol": t["symbol"], "strategy_key": strat_key,
+                                          "strategy_name": strat_name})
                 else:
                     total_qty = position.qty + t["qty"]
                     position.avg_price = (
@@ -674,11 +714,13 @@ class ExecSupervisor:
                     await _event(session, "position_closed"
                                  if position.status == "closed" else "position_reduced",
                                  account_id=t["account_id"],
-                                 payload={"symbol": t["symbol"], "pnl": pnl})
+                                 payload={"symbol": t["symbol"], "pnl": pnl,
+                                          "strategy_key": strat_key})
             session.add(ExecTrade(
                 account_id=t["account_id"], mode=t["mode"],
                 binance_trade_id=t["binance_trade_id"],
                 order_id=t.get("order_id"), position_id=position.id if position else None,
+                strategy_key=strat_key, strategy_name=strat_name,
                 symbol=t["symbol"], side=t["side"], price=t["price"],
                 qty=t["qty"], quote_qty=t.get("quote_qty"),
                 commission=t.get("commission"),
@@ -735,10 +777,27 @@ class ExecSupervisor:
                     )
                 )).scalar_one_or_none()
             resurrected = False
+            from app.services.strategy.live_registry import (
+                strategy_display_name,
+                strategy_key_from_radar_label,
+            )
+            _sig_pl = dict(order_spec.get("signal_payload") or {}) if isinstance(order_spec.get("signal_payload"), dict) else {}
+            if order_spec.get("position_id") is not None:
+                _sig_pl["position_id"] = int(order_spec["position_id"])
+            _ord_sk = str(
+                order_spec.get("strategy_key")
+                or _sig_pl.get("strategy_key")
+                or strategy_key_from_radar_label(_sig_pl.get("strategy"))
+            )
+            _ord_sn = order_spec.get("strategy_name") or strategy_display_name(_ord_sk)
+            order_spec["strategy_key"] = _ord_sk
+            order_spec["strategy_name"] = _ord_sn
             if prior is not None and prior.status == "blocked":
                 prior.mode = account.mode
                 prior.source = order_spec.get("source", "manual")
-                prior.signal_payload = order_spec.get("signal_payload")
+                prior.signal_payload = _sig_pl or order_spec.get("signal_payload")
+                prior.strategy_key = _ord_sk
+                prior.strategy_name = _ord_sn
                 prior.symbol = order_spec["symbol"]
                 prior.side = order_spec["side"]
                 prior.type = order_spec.get("type", "MARKET")
@@ -761,7 +820,8 @@ class ExecSupervisor:
                     account_id=int(account.id), mode=account.mode,
                     source=order_spec.get("source", "manual"),
                     signal_id=str(order_spec["signal_id"]) if order_spec.get("signal_id") else None,
-                    signal_payload=order_spec.get("signal_payload"),
+                    signal_payload=_sig_pl or order_spec.get("signal_payload"),
+                    strategy_key=_ord_sk, strategy_name=_ord_sn,
                     symbol=order_spec["symbol"], side=order_spec["side"],
                     type=order_spec.get("type", "MARKET"), price=price,
                     quote_amount=quote_amount, quantity=qty,
@@ -1034,11 +1094,29 @@ class ExecSupervisor:
             live_signals = (await session.execute(
                 select(RadarSignal).where(RadarSignal.state == "live")
             )).scalars().all()
+        from app.services.strategy.live_registry import (
+            get_all_live_strategies,
+            strategy_display_name,
+            strategy_key_from_radar_label,
+        )
+        live_strats_map = await get_all_live_strategies()
+        _all_dispatch_batch = []
+
         for signal in live_signals:
             sig_id = str(int(signal.id))
             if sig_id in executed_signals:
                 continue
             is_sell = (signal.type or "entry").lower() not in ("entry", "long", "buy")
+            sig_strat_key = strategy_key_from_radar_label(signal.strategy)
+            sig_strat_cfg = live_strats_map.get(sig_strat_key) or {}
+            sig_strat_name = sig_strat_cfg.get("display_name") or strategy_display_name(sig_strat_key)
+            # ✅ MULTI-STRATEGY-V1: لا نفتح صفقات شراء لاستراتيجية مطفأة في السبوت (الخروج SELL مسموح دائماً!)
+            if not is_sell:
+                if not bool(sig_strat_cfg.get("enabled_spot", False)):
+                    continue
+                _wl = sig_strat_cfg.get("symbol_whitelist") or []
+                if _wl and str(signal.symbol).upper() not in _wl:
+                    continue
             # ✅ R70FIX9 — حارس قِدَم الإشارة للشراء (entry) فقط: إشارات الخروج SELL
             # (مثل سلبية ماكد 4س/1س دقيقتين) تُنفَّذ دائماً لإغلاق المركز المفتوح فوراً!
             if not is_sell:
@@ -1054,6 +1132,7 @@ class ExecSupervisor:
                                          payload={
                                              "symbol": signal.symbol,
                                              "strategy": signal.strategy,
+                                             "strategy_key": sig_strat_key,
                                              "timeframe": signal.timeframe,
                                              "signal_candle_time": int(signal.signal_candle_time),
                                              "candle_age": sig_age,
@@ -1064,11 +1143,13 @@ class ExecSupervisor:
                                          result="rejected")
                             await session.commit()
                         logger.warning(
-                            "auto-exec: إشارة %s (%s) مرفوضة — عمر شمعتها %s شمعة "
+                            "auto-exec: إشارة %s (%s · %s) مرفوضة — عمر شمعتها %s شمعة "
                             "(بفريم %s) والحد %d شمعة: لا تنفيذ ولا إعادة نظر",
-                            sig_id, signal.symbol, sig_age, signal.timeframe,
+                            sig_id, signal.symbol, sig_strat_key, sig_age, signal.timeframe,
                             SIGNAL_MAX_CANDLE_LAG)
                     continue
+            _strat_quote = sig_strat_cfg.get("quote_per_order")
+            _quote_amt = float(_strat_quote) if (_strat_quote is not None and float(_strat_quote) > 0) else float(settings.max_quote_per_order)
             for account in accounts:
                 allow = account.symbol_allowlist or []
                 block = account.symbol_blocklist or []
@@ -1079,8 +1160,12 @@ class ExecSupervisor:
                 side = "SELL" if is_sell else "BUY"
                 order_spec: Dict[str, Any] = {
                     "source": "signal", "signal_id": sig_id,
+                    "strategy_key": sig_strat_key,
+                    "strategy_name": sig_strat_name,
+                    "strategy_max_open_positions": sig_strat_cfg.get("max_open_positions"),
                     "signal_payload": {
                         "symbol": signal.symbol, "strategy": signal.strategy,
+                        "strategy_key": sig_strat_key, "strategy_name": sig_strat_name,
                         "timeframe": signal.timeframe, "type": signal.type,
                         "price": signal.price,
                         "signal_candle_time": int(signal.signal_candle_time),
@@ -1088,18 +1173,19 @@ class ExecSupervisor:
                     },
                     "symbol": signal.symbol, "side": side,
                     "type": "MARKET",
-                    "quote_amount": float(settings.max_quote_per_order),
+                    "quote_amount": _quote_amt,
                 }
                 if is_sell:
-                    # ✅ EXEC-SELL-FIX1: إغلاق كامل الكمية المتبقية للمركز المفتوح بوضع closing=True
+                    # ✅ EXEC-SELL-FIX1 + MULTI-STRATEGY-V1: إغلاق مركز الاستراتيجية المطابقة فقط!
                     async with maker() as session:
                         open_pos = (await session.execute(
                             select(ExecPosition).where(
                                 ExecPosition.account_id == int(account.id),
                                 ExecPosition.symbol == signal.symbol,
+                                ExecPosition.strategy_key == sig_strat_key,
                                 ExecPosition.status == "open",
                                 ExecPosition.qty > 0,
-                            )
+                            ).order_by(ExecPosition.id.desc()).limit(1)
                         )).scalar_one_or_none()
                     if open_pos is None:
                         continue
@@ -1109,12 +1195,18 @@ class ExecSupervisor:
                     order_spec["quote_amount"] = sell_qty * est_px
                     order_spec["closing"] = True
                     order_spec["position_id"] = int(open_pos.id)
+                _all_dispatch_batch.append((account, order_spec, sig_id, side, sig_strat_key))
+
+        # ✅ MULTI-STRATEGY-V1 PARALLEL FIRE: تنفيذ إشارات الـ 2/3/4 استراتيجيات بالتوازي الفوري!
+        if _all_dispatch_batch:
+            async def _exec_one(acc_i, spec_i, sid_i, side_i, sk_i):
                 try:
-                    order = await self.submit_order(account, order_spec)
-                    logger.info("auto-exec: إشارة %s (%s) → أمر %s (%s)",
-                                sig_id, side, order.id, order.status)
+                    order = await self.submit_order(acc_i, spec_i)
+                    logger.info("auto-exec: إشارة %s (%s · %s) → أمر %s (%s)",
+                                sid_i, side_i, sk_i, order.id, order.status)
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("auto-exec signal %s: %s", sig_id, exc)
+                    logger.warning("auto-exec signal %s: %s", sid_i, exc)
+            await asyncio.gather(*(_exec_one(*item) for item in _all_dispatch_batch))
 
     # ------------------------------------------------------------------
     # نبض صحة الحسابات (كل 30 دقيقة — §13.3)
@@ -1211,9 +1303,9 @@ class ExecSupervisor:
                 )).scalars().all()
             }
             pending_sells = {
-                (int(r[0]), str(r[1]))
+                (int(r[0]), str(r[1]), str(r[2] or "rm1_v2"))
                 for r in (await session.execute(
-                    select(ExecOrder.account_id, ExecOrder.symbol).where(
+                    select(ExecOrder.account_id, ExecOrder.symbol, ExecOrder.strategy_key).where(
                         ExecOrder.side == "SELL",
                         ExecOrder.status.in_(("created", "risk_passed", "submitted", "partially_filled")),
                     )
@@ -1257,16 +1349,33 @@ class ExecSupervisor:
         except Exception:  # noqa: BLE001 — fallback تلقائي إلى client
             _mainnet_prices = {}
 
+        from app.services.strategy.live_registry import get_strategy_risk_profile
+
         for pos in open_positions:
             acc = accounts.get(int(pos.account_id))
             if acc is None or acc.deleted or acc.status != "enabled":
                 continue
-            if (int(pos.account_id), pos.symbol) in pending_sells:
+            pos_sk = str(getattr(pos, "strategy_key", None) or "rm1_v2")
+            pos_sn = getattr(pos, "strategy_name", None)
+            if (int(pos.account_id), pos.symbol, pos_sk) in pending_sells:
                 continue
             avg_price = float(pos.avg_price or 0.0)
             cur_qty = float(pos.qty or 0.0)
             if avg_price <= 0 or cur_qty <= 0:
                 continue
+
+            # ✅ MULTI-STRATEGY-V1: كل صفقة تُدار بقواعد استراتيجيتها الخاصة بالكامل!
+            rp = get_strategy_risk_profile(pos_sk, settings)
+            pos_tp_levels = sorted(
+                list(rp.get("partial_tp_levels") or tp_levels),
+                key=lambda x: float(x.get("profit_pct") or 0.0),
+            )
+            pos_trail_on = bool(rp.get("trailing_stop_enabled", trail_on))
+            pos_trail_pct = float(rp.get("trailing_stop_pct") or trail_pct)
+            pos_be_enabled = bool(rp.get("tp_step_sl_enabled", False))
+            pos_be_offset = float(rp.get("tp_step_sl_be_offset_pct") or 0.0)
+            pos_hard_sl_pct = rp.get("hard_sl_pct")
+            pos_sn = pos_sn or rp.get("display_name") or pos_sk
 
             client = self.client_for(acc)
             live_price = _mainnet_prices.get(str(pos.symbol).upper())
@@ -1284,14 +1393,20 @@ class ExecSupervisor:
                 initial_qty = cur_qty
             peak_price = max(float(rs.get("peak_price") or avg_price), float(live_price), avg_price)
             tp_hits = [float(x) for x in (rs.get("tp_hits") or [])]
-            trail_price = peak_price * (1.0 - trail_pct / 100.0) if (trail_on and trail_pct > 0) else None
+            trail_price = peak_price * (1.0 - pos_trail_pct / 100.0) if (pos_trail_on and pos_trail_pct > 0) else None
             pnl_pct = ((float(live_price) / avg_price) - 1.0) * 100.0
+            be_locked = bool(rs.get("be_locked") or (pos_be_enabled and len(tp_hits) > 0))
+            be_stop_price = round(avg_price * (1.0 + pos_be_offset / 100.0), 10) if be_locked else None
 
             rs.update({
+                "strategy_key": pos_sk,
                 "initial_qty": initial_qty,
                 "peak_price": peak_price,
                 "tp_hits": tp_hits,
-                "trailing_stop_pct": trail_pct if trail_on else None,
+                "be_locked": be_locked,
+                "be_stop_price": be_stop_price,
+                "hard_sl_pct": pos_hard_sl_pct,
+                "trailing_stop_pct": pos_trail_pct if pos_trail_on else None,
                 "trailing_stop_price": round(trail_price, 10) if trail_price else None,
                 "last_price": float(live_price),
                 "pnl_pct": round(pnl_pct, 3),
@@ -1303,9 +1418,9 @@ class ExecSupervisor:
             lot = filters.get("lot_size")
             min_not = filters.get("min_notional")
 
-            # 1) فحص أهداف جني الأرباح الجزئي (أرباع 5% / 10% / 15% أو حسب التخصيص)
+            # 1) فحص أهداف جني الأرباح الجزئي (حسب الاستراتيجية)
             triggered_tp = None
-            for lvl in tp_levels:
+            for lvl in pos_tp_levels:
                 pp = float(lvl.get("profit_pct") or 0.0)
                 cp = float(lvl.get("close_pct") or 0.0)
                 if pp <= 0 or cp <= 0:
@@ -1328,6 +1443,9 @@ class ExecSupervisor:
                 pp, cp, sell_qty = triggered_tp
                 tp_hits.append(pp)
                 rs["tp_hits"] = tp_hits
+                if pos_be_enabled:
+                    rs["be_locked"] = True
+                    rs["be_stop_price"] = round(avg_price * (1.0 + pos_be_offset / 100.0), 10)
                 async with maker() as session:
                     p_db = await session.get(ExecPosition, int(pos.id))
                     if p_db is not None:
@@ -1336,7 +1454,9 @@ class ExecSupervisor:
                 try:
                     order = await self.submit_order(acc, {
                         "source": "tp_partial", "signal_id": None,
+                        "strategy_key": pos_sk, "strategy_name": pos_sn,
                         "signal_payload": {"tp_profit_pct": pp, "tp_close_pct": cp,
+                                           "strategy_key": pos_sk, "position_id": int(pos.id),
                                            "entry_price": avg_price, "live_price": float(live_price)},
                         "symbol": pos.symbol, "side": "SELL", "type": "MARKET",
                         "price": None, "quote_amount": sell_qty * float(live_price),
@@ -1344,7 +1464,6 @@ class ExecSupervisor:
                         "position_id": int(pos.id),
                     })
                     if str(getattr(order, "status", "")) not in ("submitted", "partially_filled", "filled"):
-                        # التراجع عن تسجيل TP إذا رُفض أو فشل الأمر في بايننس حتى يُعاد المحاولة
                         tp_hits = [h for h in tp_hits if abs(h - pp) >= 1e-6]
                         rs["tp_hits"] = tp_hits
                         async with maker() as session:
@@ -1352,18 +1471,18 @@ class ExecSupervisor:
                             if p_db is not None:
                                 p_db.risk_state = rs
                                 await session.commit()
-                        logger.warning("TP جزئي +%s%% لم يُنفذ على %s (status=%s) — أُعيد فتحه للمحاولة التالية", pp, pos.symbol, order.status)
+                        logger.warning("TP جزئي +%s%% لم يُنفذ على %s (%s) (status=%s) — أُعيد فتحه للمحاولة التالية", pp, pos.symbol, pos_sk, order.status)
                         continue
                     logger.info(
-                        "🎯 TP جزئي +%s%% (%s%%): %s qty=%s @ %.6g → أمر %s (%s)",
-                        pp, cp, pos.symbol, sell_qty, live_price, order.id, order.status,
+                        "🎯 TP جزئي +%s%% (%s%%) [%s]: %s qty=%s @ %.6g → أمر %s (%s)",
+                        pp, cp, pos_sk, pos.symbol, sell_qty, live_price, order.id, order.status,
                     )
                     await notify(
                         "exec", "tp_partial_triggered", "info",
-                        f"🎯 جني ربح جزئي TP +{pp:g}% ({cp:g}%): {pos.symbol}",
+                        f"🎯 جني ربح جزئي TP +{pp:g}% ({cp:g}%) [{pos_sn}]: {pos.symbol}",
                         f"السعر {live_price:.6g} (+{pnl_pct:.2f}%) · بيع {sell_qty} · الأمر #{order.id} ({order.status})",
                         {"position_id": int(pos.id), "order_id": int(order.id),
-                         "symbol": pos.symbol, "profit_pct": pp, "close_pct": cp},
+                         "strategy_key": pos_sk, "symbol": pos.symbol, "profit_pct": pp, "close_pct": cp},
                     )
                 except Exception:  # noqa: BLE001
                     tp_hits = [h for h in tp_hits if abs(h - pp) >= 1e-6]
@@ -1373,10 +1492,55 @@ class ExecSupervisor:
                         if p_db is not None:
                             p_db.risk_state = rs
                             await session.commit()
-                    logger.exception("TP جزئي فشل على %s (تم التراجع لإعادة المحاولة)", pos.symbol)
+                    logger.exception("TP جزئي فشل على %s (%s) (تم التراجع لإعادة المحاولة)", pos.symbol, pos_sk)
                 continue
 
-            # 2) فحص وقف التريلينق ستوب (10% من أعلى قمة أو حسب التخصيص)
+            # 1ب) ✅ MULTI-STRATEGY-V1: قفل التعادل (TP-Step-SL BE 0%) + وقف الخسارة الثابت (Hard SL -5% لـ AEGIS-TITAN)
+            _protective_exit = None
+            if be_locked and be_stop_price is not None and float(live_price) <= be_stop_price and not rs.get("be_triggered_at"):
+                _protective_exit = ("be_stop", f"تأمين التعادل BE ({pos_be_offset:+g}%) [{pos_sn}]", be_stop_price)
+            elif (
+                pos_hard_sl_pct is not None
+                and float(pos_hard_sl_pct) > 0
+                and not be_locked
+                and pnl_pct <= -float(pos_hard_sl_pct)
+                and not rs.get("hard_sl_triggered_at")
+            ):
+                _protective_exit = ("hard_stop_loss", f"وقف خسارة ثابت (-{float(pos_hard_sl_pct):g}%) [{pos_sn}]", avg_price * (1.0 - float(pos_hard_sl_pct) / 100.0))
+
+            if _protective_exit is not None:
+                _src_kind, _lbl_ar, _ref_px = _protective_exit
+                sell_qty = round_qty_to_step(cur_qty, lot) if lot else cur_qty
+                if sell_qty > 0 and (not lot or qty_min_valid(sell_qty, lot)):
+                    rs["be_triggered_at" if _src_kind == "be_stop" else "hard_sl_triggered_at"] = _utcnow().isoformat() + "Z"
+                    async with maker() as session:
+                        p_db = await session.get(ExecPosition, int(pos.id))
+                        if p_db is not None:
+                            p_db.risk_state = rs
+                            await session.commit()
+                    try:
+                        order = await self.submit_order(acc, {
+                            "source": _src_kind, "signal_id": None,
+                            "strategy_key": pos_sk, "strategy_name": pos_sn,
+                            "signal_payload": {"strategy_key": pos_sk, "position_id": int(pos.id),
+                                               "ref_price": _ref_px, "live_price": float(live_price)},
+                            "symbol": pos.symbol, "side": "SELL", "type": "MARKET",
+                            "price": None, "quote_amount": sell_qty * float(live_price),
+                            "quantity": sell_qty, "closing": True,
+                            "position_id": int(pos.id),
+                        })
+                        logger.info("🛡️ %s: %s @ %.6g → أمر %s (%s)", _lbl_ar, pos.symbol, live_price, order.id, order.status)
+                        await notify(
+                            "exec", _src_kind, "warn",
+                            f"🛡️ إغلاق {_lbl_ar}: {pos.symbol}",
+                            f"البيع @ {live_price:.6g} ({pnl_pct:+.2f}%) · الأمر #{order.id}",
+                            {"position_id": int(pos.id), "order_id": int(order.id), "strategy_key": pos_sk, "symbol": pos.symbol},
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception("فشل إغلاق %s على %s (%s)", _src_kind, pos.symbol, pos_sk)
+                    continue
+
+            # 2) فحص وقف التريلينق ستوب (حسب الاستراتيجية: 10% لـ RM1 و 9% للأبطال)
             if trail_price is not None and float(live_price) <= trail_price:
                 # حارس منع تكرار المحاولة لصفقة يتيمة (-2010) أو صفقة أُطلق لها تريلينق بالفعل
                 if rs.get("trailing_insufficient_balance") or rs.get("trailing_triggered_at"):
@@ -1392,7 +1556,9 @@ class ExecSupervisor:
                     try:
                         order = await self.submit_order(acc, {
                             "source": "trailing_stop", "signal_id": None,
-                            "signal_payload": {"trailing_stop_pct": trail_pct,
+                            "strategy_key": pos_sk, "strategy_name": pos_sn,
+                            "signal_payload": {"trailing_stop_pct": pos_trail_pct,
+                                               "strategy_key": pos_sk, "position_id": int(pos.id),
                                                "peak_price": peak_price,
                                                "trailing_stop_price": trail_price,
                                                "live_price": float(live_price)},
@@ -1410,15 +1576,15 @@ class ExecSupervisor:
                                     await session.commit()
                             continue
                         logger.info(
-                            "🛑 تريلينق ستوب (-%s%% من %.6g): %s @ %.6g → أمر %s (%s)",
-                            trail_pct, peak_price, pos.symbol, live_price, order.id, order.status,
+                            "🛑 تريلينق ستوب (-%s%% من %.6g) [%s]: %s @ %.6g → أمر %s (%s)",
+                            pos_trail_pct, peak_price, pos_sk, pos.symbol, live_price, order.id, order.status,
                         )
                         await notify(
                             "exec", "trailing_stop_triggered", "warn",
-                            f"🛑 إغلاق تريلينق ستوب (-{trail_pct:g}%): {pos.symbol}",
+                            f"🛑 إغلاق تريلينق ستوب (-{pos_trail_pct:g}%) [{pos_sn}]: {pos.symbol}",
                             f"القمة {peak_price:.6g} · حد الوقف {trail_price:.6g} · البيع @ {live_price:.6g} · الأمر #{order.id}",
                             {"position_id": int(pos.id), "order_id": int(order.id),
-                             "symbol": pos.symbol, "peak_price": peak_price,
+                             "strategy_key": pos_sk, "symbol": pos.symbol, "peak_price": peak_price,
                              "trailing_stop_price": trail_price},
                         )
                         # تفعيل قفل استرداد التريلينق في الرادار (شمعتان خضراوان فوق خط التريلينق)

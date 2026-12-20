@@ -211,6 +211,8 @@ class ExecPositionRow(BaseModel):
     id: int
     account_id: int
     symbol: str
+    strategy_key: Optional[str] = "rm1_v2"
+    strategy_name: Optional[str] = None
     status: str = Field(..., description="open·closed")
     qty: Optional[float] = None
     avg_price: Optional[float] = None
@@ -227,6 +229,8 @@ class ExecTradeRow(BaseModel):
     binance_trade_id: Optional[int] = None
     order_id: Optional[int] = None
     position_id: Optional[int] = None
+    strategy_key: Optional[str] = "rm1_v2"
+    strategy_name: Optional[str] = None
     symbol: str
     side: str
     price: float

@@ -243,8 +243,11 @@ class LiqAutoTrade(LABase):
 
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer)
-    source = Column(String(16), nullable=False, index=True)  # sieve_long|sieve_short|fibo_retest
+    source = Column(String(16), nullable=False, index=True)  # sieve_long|sieve_short|fibo_retest|rm1_2545
     dedup_key = Column(String(160), nullable=False, index=True)
+    # ✅ MULTI-STRATEGY-V1 — هوية الاستراتيجية في سجل الفيوتشر الموحّد
+    strategy_key = Column(String(48), nullable=False, default="rm1_v2", index=True)
+    strategy_name = Column(String(96), nullable=True)
 
     symbol = Column(String(24), nullable=False, index=True)
     side = Column(String(8), nullable=False)  # LONG|SHORT
@@ -608,6 +611,16 @@ async def _migrate_v7_rm1_2545(conn) -> None:
                 "ALTER TABLE liq_auto_trades ADD COLUMN risk_state JSON"
             ))
             logger.info("liquidity_auto: ترحيل RM1-FUTURES-V1 — أُضيفت أعمدة rm1_2545 و risk_state")
+        # ✅ MULTI-STRATEGY-V1: ترحيل idempotent لأعمدة strategy_key و strategy_name
+        if "strategy_key" not in tr_cols:
+            await conn.execute(text(
+                "ALTER TABLE liq_auto_trades ADD COLUMN strategy_key VARCHAR(48) NOT NULL DEFAULT 'rm1_v2'"
+            ))
+        if "strategy_name" not in tr_cols:
+            await conn.execute(text(
+                "ALTER TABLE liq_auto_trades ADD COLUMN strategy_name VARCHAR(96)"
+            ))
+            logger.info("liquidity_auto: ترحيل MULTI-STRATEGY-V1 — أُضيفت أعمدة strategy_key و strategy_name")
     except Exception:  # noqa: BLE001
         logger.exception("liquidity_auto: ترحيل RM1-FUTURES-V1 فشل (غير قاتل)")
 

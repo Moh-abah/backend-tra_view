@@ -809,6 +809,8 @@ def _trade_public(t) -> Dict[str, Any]:
         "mfe_pct": t.mfe_pct,
         "mae_pct": t.mae_pct,
         "reason_ar": t.reason_ar,
+        "strategy_key": getattr(t, "strategy_key", None) or "rm1_v2",
+        "strategy_name": getattr(t, "strategy_name", None) or "RM1-V2",
         "risk_state": getattr(t, "risk_state", None),
         "signal_time_ms": t.signal_time_ms,
         "signal_time_iso": st.ms_to_iso(t.signal_time_ms),
@@ -931,6 +933,8 @@ async def positions_live():
             "mae_pct": t.mae_pct,
             "entry_time_iso": st.ms_to_iso(t.entry_time_ms),
             "exchange_position_amt": float(pos.get("positionAmt", 0.0) or 0.0),
+            "strategy_key": getattr(t, "strategy_key", None) or "rm1_v2",
+            "strategy_name": getattr(t, "strategy_name", None) or "RM1-V2",
             "risk_state": getattr(t, "risk_state", None),
         })
 

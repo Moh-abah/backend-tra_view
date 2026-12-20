@@ -97,6 +97,9 @@ class SignalCandidate:
     vol_ratio: Optional[float] = None
     candle_usd_vol: Optional[float] = None
     launch_ext_pct: Optional[float] = None
+    # ✅ MULTI-STRATEGY-V1 — هوية الاستراتيجية المنفّذة للصفقة
+    strategy_key: str = "rm1_v2"
+    strategy_name: Optional[str] = None
     gates: Dict[str, Any] = field(default_factory=dict)
     extra: Dict[str, Any] = field(default_factory=dict)
 

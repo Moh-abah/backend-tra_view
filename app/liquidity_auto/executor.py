@@ -200,11 +200,16 @@ async def execute_signal(
         return ExecutionResult(status="skipped_duplicate", trade_id=existing.id,
                                reason_ar="إشارة منفذة/معالجة سابقاً (dedup_key)")
 
+    from app.services.strategy.live_registry import strategy_display_name as _sdn
+    _cand_sk = str(getattr(candidate, "strategy_key", None) or "rm1_v2")
+    _cand_sn = getattr(candidate, "strategy_name", None) or _sdn(_cand_sk)
+
     open_same = (
         await session.execute(
             select(storage.LiqAutoTrade).where(
                 storage.LiqAutoTrade.symbol == symbol,
                 storage.LiqAutoTrade.side == side,
+                storage.LiqAutoTrade.strategy_key == _cand_sk,
                 storage.LiqAutoTrade.status == "open",
             )
         )
@@ -212,11 +217,8 @@ async def execute_signal(
     if open_same is not None:
         trade = await record_skipped(
             session, candidate, account_id, "skipped_duplicate",
-            # ✅ HEDGE-LABEL-V5.4: صف قاعدة الحاجب بنفس (symbol, side) بحكم
-            # الاستعلام نفسه — التسمية القديمة كانت تعكس الاتجاه بالخطأ
-            # («يوجد مركز SHORT» عند تكرار LONG) فضلّلت المستخدم.
-            f"يوجد مركز {side} مفتوح على {symbol} "
-            f"بنفس الاتجاه — منع التكرار",
+            f"يوجد مركز {side} مفتوح على {symbol} لاستراتيجية {_cand_sn} "
+            f"— منع التكرار لنفس الاستراتيجية",
         )
         return ExecutionResult(status="skipped_duplicate", trade_id=trade.id,
                                reason_ar=trade.reason_ar)
@@ -323,6 +325,8 @@ async def execute_signal(
         account_id=account_id,
         source=candidate.source,
         dedup_key=candidate.dedup_key,
+        strategy_key=_cand_sk,
+        strategy_name=_cand_sn,
         symbol=symbol,
         side=side,
         timeframe=candidate.timeframe,
@@ -472,15 +476,19 @@ async def _execute_steps_5_to_8(
     trade.entry_time_ms = storage.now_ms()
     await session.commit()
 
-    # ✅ RM1-FUTURES-V1: صفقات مصدر rm1_2545 تُدار بنفس منظومة Spot (EXEC):
-    # جني جزئي (25% @ +5%/+10%/+15% عبر MARKET SELL reduceOnly=true) +
-    # تريلينق ستوب (-10% من القمة peak_price) — بدون TAKE_PROFIT_MARKET واحد
-    # closePosition=true يلغي الجني المقسّم!
+    # ✅ RM1-FUTURES-V1 + MULTI-STRATEGY-V1: كل صفقة تُدار بقواعد استراتيجيتها الخاصة بالكامل!
     if str(candidate.source) == "rm1_2545":
         from datetime import datetime, timezone
+        from app.services.strategy.live_registry import get_strategy_risk_profile
 
-        _levels = list(getattr(cfg, "rm1_partial_tp_levels", None) or storage.RM1_DEFAULT_PARTIAL_TP_LEVELS)
-        _trail_pct = float(getattr(cfg, "rm1_trailing_stop_pct", None) or storage.RM1_DEFAULT_TRAILING_STOP_PCT)
+        _tsk = str(getattr(trade, "strategy_key", None) or getattr(candidate, "strategy_key", None) or "rm1_v2")
+        _rp = get_strategy_risk_profile(_tsk)
+        if _tsk == "rm1_v2":
+            _levels = list(getattr(cfg, "rm1_partial_tp_levels", None) or _rp.get("partial_tp_levels") or storage.RM1_DEFAULT_PARTIAL_TP_LEVELS)
+            _trail_pct = float(getattr(cfg, "rm1_trailing_stop_pct", None) or _rp.get("trailing_stop_pct") or storage.RM1_DEFAULT_TRAILING_STOP_PCT)
+        else:
+            _levels = list(_rp.get("partial_tp_levels") or storage.RM1_DEFAULT_PARTIAL_TP_LEVELS)
+            _trail_pct = float(_rp.get("trailing_stop_pct") or 9.0)
         _first_tp_pct = float(_levels[0]["profit_pct"]) if _levels else 5.0
         _init_trail_px = float(dec_round_price(fill_price * (1.0 - _trail_pct / 100.0), tick_size))
         _tp1_px = float(dec_round_price(fill_price * (1.0 + _first_tp_pct / 100.0), tick_size))
@@ -489,20 +497,30 @@ async def _execute_steps_5_to_8(
         trade.tp_price = _tp1_px
         trade.sl_price = _init_trail_px
         trade.risk_state = {
+            "strategy_key": _tsk,
+            "strategy_name": _rp.get("display_name") or _tsk,
             "spot_symbol": str(candidate.symbol).upper().strip(),
             "initial_qty": float(executed_qty),
             "remaining_qty": float(executed_qty),
             "peak_price": float(fill_price),
             "tp_hits": [],
+            "partial_tp_levels": _levels,
+            "tp_step_sl_enabled": bool(_rp.get("tp_step_sl_enabled", False)),
+            "tp_step_sl_be_offset_pct": float(_rp.get("tp_step_sl_be_offset_pct") or 0.0),
+            "be_locked": False,
+            "be_stop_price": None,
+            "hard_sl_pct": _rp.get("hard_sl_pct"),
             "trailing_stop_pct": _trail_pct,
             "trailing_stop_price": _init_trail_px,
             "pnl_pct": 0.0,
             "last_price": float(fill_price),
             "last_check_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
+        _sn_lbl = _rp.get("short_name") or _tsk
         trade.reason_ar = (
-            f"فتح LONG RM1-2545 — إدارة الجني الجزئي ({len(_levels)} مستويات) "
+            f"فتح LONG [{_sn_lbl}] — إدارة الجني الجزئي ({len(_levels)} مستويات) "
             f"+ تريلينق -{_trail_pct:g}% من القمة"
+            + (f" + وقف خسارة -{_rp['hard_sl_pct']:g}%" if _rp.get("hard_sl_pct") else "")
         )
         await session.commit()
         return
@@ -747,15 +765,28 @@ async def close_rm1_trade_by_exit_sync(
         except Exception:  # noqa: BLE001
             live_qty = None
 
-        rem_qty = (
-            float(live_qty) if live_qty is not None
-            else float(rs.get("remaining_qty") if rs.get("remaining_qty") is not None else (trade.quantity or 0.0))
-        )
+        # ✅ MULTI-STRATEGY-V1: إذا كان هناك أكثر من استراتيجية مفتوحة على نفس الرمز،
+        # نغلق كمية هذه الاستراتيجية فقط (min(trade_rem, live_qty)) دون المساس بصفقة الاستراتيجية الأخرى!
+        _siblings_cnt = (
+            await session.execute(
+                select(storage.LiqAutoTrade.id).where(
+                    storage.LiqAutoTrade.symbol == symbol,
+                    storage.LiqAutoTrade.side == trade.side,
+                    storage.LiqAutoTrade.status == "open",
+                )
+            )
+        ).scalars().all()
+        _trade_rem = float(rs.get("remaining_qty") if rs.get("remaining_qty") is not None else (trade.quantity or 0.0))
+        if len(_siblings_cnt) > 1 and live_qty is not None:
+            rem_qty = min(_trade_rem, float(live_qty))
+        else:
+            rem_qty = float(live_qty) if live_qty is not None else _trade_rem
         qty_str = dec_floor_qty(rem_qty, step_size)
         avg_px = mark_px
         if float(qty_str) > 0:
             res = await client.market_close(symbol, close_side, qty_str, hedge_pside)
             avg_px = float(res.get("avgPrice") or 0.0) or avg_px
+            rs["close_order_id"] = int(res.get("orderId") or 0) or None
 
         rs["remaining_qty"] = 0.0
         rs["exit_sync_kind"] = exit_kind
