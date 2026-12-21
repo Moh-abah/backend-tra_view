@@ -74,8 +74,10 @@ def _utcnow() -> datetime:
 
 
 def new_client_order_id(symbol: str, side: str) -> str:
-    """معرّف فريد من عندنا — idempotency (قاعدة عدم التكرار §12.5)."""
-    return f"r70-{symbol[:10]}-{side[:1]}-{uuid.uuid4().hex[:16]}"
+    """معرّف فريد من عندنا — idempotency (قاعدة عدم التكرار §12.5 · ASCII آمن لـ Binance)."""
+    safe_sym = "".join(ch for ch in str(symbol or "") if ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("0" <= ch <= "9"))[:10] or "SYM"
+    safe_side = "".join(ch for ch in str(side or "") if ch.isascii() and ch.isalpha())[:1] or "X"
+    return f"r70-{safe_sym}-{safe_side}-{uuid.uuid4().hex[:16]}"
 
 
 async def _event(session, event_type: str, *, account_id=None, order_id=None,
@@ -844,8 +846,12 @@ class ExecSupervisor:
             "quote_amount": quote_amount, "quantity": qty,
             "source": order_spec.get("source", "manual"),
             "signal_id": order_spec.get("signal_id"),
-            # ✅ R70FIX9 — اللقطة المجمّدة لبابة قِدَم الإشارة
-            # (signal_candle_time + timeframe — البابة signal_freshness)
+            # ✅ MULTI-STRATEGY-V1: تمرير هوية الاستراتيجية لبوابة المخاطرة حتى لا تحجب
+            # استراتيجية جديدة (RM1-p25 / TITAN-V4.1) بسبب مركز مفتوح لاستراتيجية أخرى (RM1-p200)!
+            "strategy_key": _ord_sk,
+            "strategy_name": _ord_sn,
+            # ✅ R70FIX9 — اللقطة المجمّدة لبوابة قِدَم الإشارة
+            # (signal_candle_time + timeframe — البوابة signal_freshness)
             "signal_payload": order_spec.get("signal_payload"),
             "order_id": order_id,
             # R70FIX5 — وضع الإغلاق: تخفيض مخاطر (يُعفي من بوابات زيادة المخاطرة)

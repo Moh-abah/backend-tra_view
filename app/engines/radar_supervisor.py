@@ -1824,30 +1824,79 @@ class RadarSupervisor:
                 select(RadarSignal.symbol, RadarSignal.type).where(RadarSignal.state == "live")
             )).fetchall()
         live_entry_syms = {r[0] for r in live_rows if str(r[1] or "").lower() == "entry"}
-        # قراءة الصفقات المفتوحة (قراءة فقط — مصنّفة حسب strategy_key لدعم MULTI-STRATEGY-V1)
+        # ✅ CROSS-ENGINE-EXIT-WATCH1 + V4.2 PDD_MACD PEAK-TRACKING:
+        # قراءة الصفقات المفتوحة + (سعر الدخول · أعلى قمة) من كامل محركات التداول في المنظومة
+        # لضمان مراقبة خروج الماكد وخروج صائد القمم M25 الحي لكل مركز مفتوح بلا استثناء!
         open_pos_syms: Set[str] = set()
         open_pos_by_strat: Dict[str, Set[str]] = {}
+        open_pos_peaks: Dict[Tuple[str, str], Tuple[float, float]] = {}
+        def _reg_peak(_sym_k: str, _sk_k: str, _ep_v: float, _hp_v: float) -> None:
+            if _ep_v <= 0.0:
+                return
+            _hp_eff = max(_hp_v, _ep_v)
+            _cur = open_pos_peaks.get((_sym_k, _sk_k))
+            if _cur is None:
+                open_pos_peaks[(_sym_k, _sk_k)] = (_ep_v, _hp_eff)
+            else:
+                open_pos_peaks[(_sym_k, _sk_k)] = (min(_cur[0], _ep_v), max(_cur[1], _hp_eff))
         try:
             from sqlalchemy import text as _sa_text
             async with maker() as session:
                 _pr = (await session.execute(
-                    _sa_text("SELECT symbol, COALESCE(strategy_key, 'rm1_v2') FROM exec_positions WHERE status = 'open'")
+                    _sa_text(
+                        "SELECT symbol, COALESCE(strategy_key, 'rm1_v2'), "
+                        "COALESCE(avg_price, 0), risk_state "
+                        "FROM exec_positions WHERE status = 'open'"
+                    )
                 )).fetchall()
                 for r in _pr:
                     if r and r[0]:
-                        _s = str(r[0])
+                        _s = str(r[0]).upper().strip()
                         _sk = str(r[1] or "rm1_v2")
+                        _ep = float(r[2] or 0.0)
+                        _rs = r[3] if isinstance(r[3], dict) else {}
+                        _hp = float(_rs.get("highest_price") or _rs.get("peak_price") or _ep)
                         open_pos_syms.add(_s)
                         open_pos_by_strat.setdefault(_sk, set()).add(_s)
+                        _reg_peak(_s, _sk, _ep, _hp)
         except Exception:  # noqa: BLE001
-            open_pos_syms = set()
-            open_pos_by_strat = {}
+            pass
+        try:
+            from app.liquidity_auto import storage as _liq_st
+            from sqlalchemy import select as _sa_sel
+            _liq_maker = _liq_st.session_maker()
+            async with _liq_maker() as _lsess:
+                _lrows = (await _lsess.execute(
+                    _sa_sel(
+                        _liq_st.LiqAutoTrade.symbol,
+                        _liq_st.LiqAutoTrade.strategy_key,
+                        _liq_st.LiqAutoTrade.entry_price,
+                        _liq_st.LiqAutoTrade.risk_state,
+                    ).where(
+                        _liq_st.LiqAutoTrade.status == "open",
+                        _liq_st.LiqAutoTrade.source == "rm1_2545",
+                    )
+                )).fetchall()
+                for lr in _lrows:
+                    if lr and lr[0]:
+                        _ls = str(lr[0]).upper().strip()
+                        _lsk = str(lr[1] or "rm1_v2")
+                        _lep = float(lr[2] or 0.0)
+                        _lrs = lr[3] if isinstance(lr[3], dict) else {}
+                        _lhp = float(_lrs.get("peak_price") or _lrs.get("highest_price") or _lep)
+                        open_pos_syms.add(_ls)
+                        open_pos_by_strat.setdefault(_lsk, set()).add(_ls)
+                        _reg_peak(_ls, _lsk, _lep, _lhp)
+        except Exception:  # noqa: BLE001
+            pass
         # ✅ MULTI-STRATEGY-V1: قراءة الاستراتيجيات الإضافية المفعّلة (سبوت أو فيوتشر) من الكاش السريع (0.00ms إن كانت مطفأة)
         from app.services.strategy.live_registry import (
             evaluate_live_macd_strategies,
             get_all_live_strategies,
         )
         _all_live_strats = await get_all_live_strategies()
+        _rm1_v2_cfg = _all_live_strats.get("rm1_v2") or {}
+        _rm1_v2_enabled = bool(_rm1_v2_cfg.get("enabled_spot")) or bool(_rm1_v2_cfg.get("enabled_futures"))
         _extra_live_strats = [
             st for st in _all_live_strats.values()
             if st.get("engine") == "macd_matrix_v3"
@@ -1885,7 +1934,8 @@ class RadarSupervisor:
                 tier2_targets.append(_sym)
 
         # ✅ PG-CONN-GUARD1: سقف 14 متوازي يحمي max_connections في PostgreSQL من TooManyConnectionsError
-        _hot_conc = 14
+        # ✅ PERMANENT-STABILITY-V1: توازن التوازي (10) لمنع اختناق Python GIL وتجميد استجابة HTTP
+        _hot_conc = 10
         sem = asyncio.Semaphore(_hot_conc)
 
         async def _scan_one(sym: str) -> None:
@@ -1962,7 +2012,8 @@ class RadarSupervisor:
                     _hot_live_close = _r1m_hot[-1].get("close")
                 else:
                     _hot_live_close = r15[-1].get("close") if r15 else None
-                _need_exit_watch = bool(sym in exit_eligible_syms)
+                # ✅ RM1-V2-EXIT-ISOLATION1: بث خروج RM1-2545 فقط للعملات التي لها مركز rm1_v2 مفتوح فعلياً
+                _need_exit_watch = bool(sym in open_pos_by_strat.get("rm1_v2", set()) or sym in live_entry_syms)
                 try:
                     fres = await evaluate_rm1_hot_funnel(
                         sym, r15, c1h, c4h, c1d, c3d, _f1m, tr_state,
@@ -2027,7 +2078,8 @@ class RadarSupervisor:
                 # ✅ FRESH-TRANSITION1: لو تحوّلت العملة للتو من غير مكتملة → 6/6 + تريلينق في هذه النبضة،
                 # نضبط buy_candle_time على last_1m_time حتى لا يرفضها R70FIX9 كمتقادمة لأن الماكد سبق LL/EMA!
                 # ✅ ولا تُبث إشارة خروج SELL أبداً لعملة ليس لها دخول حي أو صفقة مفتوحة!
-                if fres.get("buy_signal") and (sym not in open_pos_by_strat.get("rm1_v2", set())):
+                # ✅ MUTE-DISABLED-BUY1: لا تُبث إشارة شراء ولا إشعار شراء لاستراتيجية موقوفة (OFF)
+                if _rm1_v2_enabled and fres.get("buy_signal") and (sym not in open_pos_by_strat.get("rm1_v2", set())):
                     _prev_gd = getattr(row, "gates_detail", None) or {}
                     _prev_all_ok = all(
                         (_prev_gd.get(g) or {}).get("passed") is True
@@ -2048,28 +2100,29 @@ class RadarSupervisor:
                 if _need_exit_watch and fres.get("sell_signal"):
                     counters["sells"] += await self._rm1_broadcast(sym, "exit", fres)
 
-                # ✅ MULTI-STRATEGY-V1 + FAST-PREFILTER-V41: تقييم الاستراتيجيات الإضافية المفعّلة
+                # ✅ MULTI-STRATEGY-V1 + FAST-PREFILTER-V41B: تقييم الاستراتيجيات الإضافية المفعّلة
                 # (RM1-P25 · TITAN-PRIME V4.1 · AEGIS-TITAN · APEX-SNIPER)
-                # تحسين سرعة صاروخية: لا نجلب شموع 1m عبر _f1m إلا إذا نجحت بوابة PPDD 4h + ماكد 4h/1h
-                # (أو كانت للعملة صفقة مفتوحة للمراقبة) ⇒ صفر نداءات 1m مهدرة على 95% من العملات!
+                # مستقل 100% عن اختصار RM1-p200 (ADX/p200) — يفحص 1h/4h MACD + PPDD 4h في الرام (<0.2ms)
+                # ولا يجلب 1m عبر _f1m إلا للعملات المجتازة فعلاً ⇒ رؤية 100% + سرعة نارية!
                 if _extra_live_strats:
                     try:
+                        from app.services.strategy.live_registry import fast_prefilter_extra_strategies
                         _exit_watch_keys = {
                             sk for sk, syms in open_pos_by_strat.items()
                             if sk != "rm1_v2" and sym in syms
                         }
-                        _ppdd_passed = bool((gd.get("gate8_ppdd_4h") or {}).get("passed", False))
-                        _macd4h1h_passed = bool((gd.get("gate5_macd_4h_1h") or {}).get("passed", False))
-                        _need_extra_eval = bool(_exit_watch_keys or (_ppdd_passed and _macd4h1h_passed))
-                        if _need_extra_eval:
+                        _pre_ok = fast_prefilter_extra_strategies(
+                            c1h=c1h, c4h=c4h, live_close=_hot_live_close, rm1_gates_detail=gd,
+                        )
+                        if _exit_watch_keys or _pre_ok:
                             _c1m_shared = self.ring_read(sym, "1m", limit=1500)
-                            if not _c1m_shared and (_ppdd_passed and _macd4h1h_passed):
+                            if not _c1m_shared and _pre_ok:
                                 _c1m_shared = await _f1m(sym)
                             if not _c1m_shared and _exit_watch_keys and r15:
-                                # للخروج فقط (S8 / RM1 exit) تكفي 1h/4h ولا يلزم جلب 1m من الشبكة
                                 _c1m_shared = [r15[-1]]
                             if _c1m_shared:
-                                _extra_res = evaluate_live_macd_strategies(
+                                _extra_res = await asyncio.to_thread(
+                                    evaluate_live_macd_strategies,
                                     symbol=sym,
                                     enabled_strategies=_extra_live_strats,
                                     c1m=_c1m_shared,
@@ -2081,6 +2134,7 @@ class RadarSupervisor:
                                     live_close=_hot_live_close,
                                     rm1_gates_detail=gd,
                                     exit_watch_keys=_exit_watch_keys,
+                                    open_pos_peaks=open_pos_peaks,
                                 )
                                 for _sk, _er in _extra_res.items():
                                     _lbl = _er["radar_label"]
@@ -2100,6 +2154,12 @@ class RadarSupervisor:
         if tier2_targets:
             await asyncio.gather(*(_scan_one(sym) for sym in tier2_targets))
         _total_sec = round(time.monotonic() - t0, 2)
+        # ✅ PERMANENT-STABILITY-V1: تحرير دوري للذاكرة المؤقتة بعد كل دورة لمنع تضخّم RAM إلى 5+ GiB
+        try:
+            import gc as _gc
+            _gc.collect()
+        except Exception:  # noqa: BLE001
+            pass
 
         # ✅ HOT-SNIPER-WATCHDOG1 — مراقب التأخير الذاتي
         _prev_slow = int(self.cycle_stats.get("sniper_slow_alerts", 0) or 0)

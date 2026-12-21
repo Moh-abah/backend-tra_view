@@ -2275,8 +2275,126 @@ class BacktestEngine:
         _mm_exit_on: bool = len(_mm_exit_rules) > 0
         _mm_entry_ok: Optional[List[bool]] = None
         _mm_exit_hit: Optional[List[bool]] = None
+        _pdd_exit_enabled: bool = bool(getattr(config, "pdd_macd_exit_enabled", False))
+        _pdd_mfe_min: float = float(getattr(config, "pdd_macd_mfe_min_pct", 25.0) or 25.0)
+        _pdd_dd_pct: float = float(getattr(config, "pdd_macd_dd_pct", 4.5) or 4.5)
+        _pdd_macd_pid: str = str(getattr(config, "pdd_macd_key", "15m_12_26_4") or "15m_12_26_4").strip()
+        _pdd_macd_hit: Optional[List[bool]] = None
+        # ✅ V4.3 BEARISH-FVG-GATE1 — بوابة منع الدخول تحت/داخل فجوة العرض الهابطة (1D + 1h)
+        _fvg_gate_enabled: bool = bool(getattr(config, "bearish_fvg_gate_enabled", False))
+        _fvg_blocked_mask = None
+        if _fvg_gate_enabled and len(data) > 0:
+            from app.services.indicators.fvg_gate import build_backtest_bearish_fvg_blocked_mask
+            _fvg_ts_ms = np.array([
+                int(t.timestamp() * 1000) if hasattr(t, "timestamp") else int(t)
+                for t in data.index
+            ], dtype=np.int64)
+            _fvg_blocked_mask = build_backtest_bearish_fvg_blocked_mask(
+                _fvg_ts_ms,
+                np.asarray(high_prices, dtype=np.float64),
+                np.asarray(low_prices, dtype=np.float64),
+                np.asarray(close_prices, dtype=np.float64),
+                timeframes=list(getattr(config, "bearish_fvg_timeframes", None) or ["1d", "1h"]),
+                max_dist_pct=float(getattr(config, "bearish_fvg_max_dist_pct", 3.0) or 3.0),
+                max_age_bars=int(getattr(config, "bearish_fvg_max_age_bars", 100) or 100),
+                max_boxes=int(getattr(config, "bearish_fvg_max_boxes", 10) or 10),
+            )
+        # ✅ V4.4 DAILY-SS-BB-GATE1 — بوابة منع الدخول بعد شمعة الشهاب الساقط اليومية فوق البولنجر العلوي (1d · L2)
+        _daily_ss_gate_enabled: bool = bool(getattr(config, "daily_shooting_star_gate_enabled", False))
+        _daily_ss_blocked_mask = None
+        if _daily_ss_gate_enabled and len(data) > 0:
+            from app.services.indicators.candlestick_gate import build_backtest_daily_shooting_star_blocked_mask
+            _ss_ts_ms = (
+                _fvg_ts_ms
+                if _fvg_gate_enabled
+                else np.array([
+                    int(t.timestamp() * 1000) if hasattr(t, "timestamp") else int(t)
+                    for t in data.index
+                ], dtype=np.int64)
+            )
+            _daily_ss_blocked_mask = build_backtest_daily_shooting_star_blocked_mask(
+                _ss_ts_ms,
+                np.asarray(open_prices, dtype=np.float64),
+                np.asarray(high_prices, dtype=np.float64),
+                np.asarray(low_prices, dtype=np.float64),
+                np.asarray(close_prices, dtype=np.float64),
+                lookback_bars=int(getattr(config, "daily_shooting_star_lookback_bars", 2) or 2),
+                bb_std=float(getattr(config, "daily_shooting_star_bb_std", 2.0) or 2.0),
+            )
+        # ✅ V4.6 VOL-CLIMAX-GATE1 — بوابة منع الدخول بعد ذروة الحجم الانفجاري (1h L3 + 1d UW L1)
+        _vol_climax_gate_enabled: bool = bool(getattr(config, "volume_climax_gate_enabled", False))
+        _vol_climax_blocked_mask = None
+        if _vol_climax_gate_enabled and len(data) > 0:
+            from app.services.indicators.v46_guards import build_backtest_volume_climax_blocked_mask
+            _vc_ts_ms = (
+                _fvg_ts_ms if _fvg_gate_enabled else (
+                    _ss_ts_ms if _daily_ss_gate_enabled else np.array([
+                        int(t.timestamp() * 1000) if hasattr(t, "timestamp") else int(t)
+                        for t in data.index
+                    ], dtype=np.int64)
+                )
+            )
+            _vol_arr = (
+                np.asarray(data["volume"].values, dtype=np.float64)
+                if "volume" in data.columns
+                else np.zeros(len(data), dtype=np.float64)
+            )
+            _vol_climax_blocked_mask = build_backtest_volume_climax_blocked_mask(
+                _vc_ts_ms,
+                np.asarray(open_prices, dtype=np.float64),
+                np.asarray(high_prices, dtype=np.float64),
+                np.asarray(low_prices, dtype=np.float64),
+                np.asarray(close_prices, dtype=np.float64),
+                _vol_arr,
+                h1_rvol_min=float(getattr(config, "volume_climax_h1_rvol", 7.0) or 7.0),
+                h1_lookback=int(getattr(config, "volume_climax_h1_lookback", 3) or 3),
+                d1_rvol_min=float(getattr(config, "volume_climax_d1_rvol", 3.0) or 3.0),
+                d1_uw_min=float(getattr(config, "volume_climax_d1_uw_min", 0.45) or 0.45),
+                d1_lookback=int(getattr(config, "volume_climax_d1_lookback", 1) or 1),
+            )
+        # ✅ V4.6 BTC-SHOCK-GATE1 — بوابة تبريد الشراء عند صدمة هبوط BTCUSDT (12h <= -2.5% · CD 8h)
+        _btc_shock_gate_enabled: bool = bool(getattr(config, "btc_shock_gate_enabled", False))
+        _btc_shock_blocked_mask = None
+        if _btc_shock_gate_enabled and len(data) > 0:
+            try:
+                from app.services.indicators.v46_guards import build_backtest_btc_shock_blocked_mask
+                _btc_ts_ms = (
+                    _fvg_ts_ms if _fvg_gate_enabled else (
+                        _ss_ts_ms if _daily_ss_gate_enabled else (
+                            _vc_ts_ms if _vol_climax_gate_enabled else np.array([
+                                int(t.timestamp() * 1000) if hasattr(t, "timestamp") else int(t)
+                                for t in data.index
+                            ], dtype=np.int64)
+                        )
+                    )
+                )
+                _btc_start = data.index[0] - timedelta(days=3)
+                _btc_end = data.index[-1] + timedelta(hours=1)
+                _btc_df = await self.data_service.get_historical_data(
+                    symbol="BTCUSDT",
+                    timeframe="15m",
+                    start_date=_btc_start,
+                    end_date=_btc_end,
+                    market="crypto",
+                )
+                if _btc_df is not None and len(_btc_df) > 50:
+                    _btc_open_ms = np.array([
+                        int(t.timestamp() * 1000) if hasattr(t, "timestamp") else int(t)
+                        for t in _btc_df.index
+                    ], dtype=np.int64)
+                    _btc_c = np.asarray(_btc_df["close"].values, dtype=np.float64)
+                    _btc_shock_blocked_mask = build_backtest_btc_shock_blocked_mask(
+                        _btc_ts_ms,
+                        _btc_open_ms,
+                        _btc_c,
+                        window_hours=int(getattr(config, "btc_shock_window_hours", 12) or 12),
+                        drop_pct=float(getattr(config, "btc_shock_drop_pct", -2.5) or -2.5),
+                        cooldown_hours=int(getattr(config, "btc_shock_cooldown_hours", 8) or 8),
+                    )
+            except Exception as _btc_exc:
+                logger.warning(f"BTC-SHOCK-GATE1 backtest fetch skipped (fail-open): {_btc_exc}")
         _mm_export_series: Dict[str, List[Optional[float]]] = {}
-        if (_mm_export_enabled or _mm_export_keys or _mm_entry_on or _mm_exit_on) and len(data) > 0:
+        if (_mm_export_enabled or _mm_export_keys or _mm_entry_on or _mm_exit_on or _pdd_exit_enabled) and len(data) > 0:
             from app.services.indicators.macd_matrix_rules import (
                 build_macd_matrix_backtest_summary,
                 evaluate_macd_matrix_rules,
@@ -2298,6 +2416,7 @@ class BacktestEngine:
                 list(_mm_export_ids)
                 + extract_used_preset_ids(_mm_entry_rules)
                 + extract_used_preset_ids(_mm_exit_rules)
+                + ([_pdd_macd_pid] if _pdd_exit_enabled else [])
             ))
             _mm_htf_tfs = required_htf_warmup_timeframes(_mm_needed_ids)
             _mm_htf_ctx = await self._fetch_macd_matrix_htf_candles(symbol, config, _mm_htf_tfs)
@@ -2328,6 +2447,11 @@ class BacktestEngine:
                 _mm_exit_hit = evaluate_macd_matrix_rules(
                     _mm_exit_rules, _mm_series, len(data),
                     mode=_mm_exit_mode, min_pass=_mm_exit_min_pass,
+                )
+            if _pdd_exit_enabled:
+                _pdd_macd_hit = evaluate_macd_matrix_rules(
+                    [{"left": _pdd_macd_pid, "op": "is_negative"}],
+                    _mm_series, len(data), mode="all",
                 )
             # تجهيز سلاسل الماكد المطلوبة للرسم لحقنها مباشرة في VisualCandle.indicators (أخف على الرام ومضمون 100%)
             if _mm_export_ids:
@@ -3280,10 +3404,25 @@ class BacktestEngine:
                 and (i - 1) < len(_mm_exit_hit)
                 and _mm_exit_hit[i - 1]
             )
+            _pdd_exit_trig = False
+            if (
+                _pdd_macd_hit is not None
+                and current_state == 'LONG'
+                and i > 0
+                and (i - 1) < len(_pdd_macd_hit)
+                and _pdd_macd_hit[i - 1]
+                and entry_price > 0.0
+                and trail_peak > 0.0
+            ):
+                _pdd_mfe = (trail_peak - entry_price) / entry_price * 100.0
+                _pdd_c_prev = float(close_prices[i - 1])
+                if _pdd_mfe >= _pdd_mfe_min and _pdd_c_prev <= trail_peak * (1.0 - _pdd_dd_pct / 100.0):
+                    _pdd_exit_trig = True
             should_close_position = (
                 (target_state != 'NEUTRAL' and current_state != 'NEUTRAL' and current_state != target_state)
                 or exit_signal_triggered
                 or _mm_exit_trig
+                or _pdd_exit_trig
             )
             # ✅ SMART-EXIT1 — الرئيسي الرابح لا يُغلق بإشارة «الخاسر فقط»
             # (الانعكاس يحتفظ بدلالته الكاملة). الإضافية الخاسرة تُغلق في
@@ -3319,7 +3458,11 @@ class BacktestEngine:
                     else (
                         "MACD Matrix Exit"
                         if _mm_exit_trig
-                        else f"Signal Reversal: {target_state}"
+                        else (
+                            "PDD MACD Exit"
+                            if _pdd_exit_trig
+                            else f"Signal Reversal: {target_state}"
+                        )
                     )
                 )
                 
@@ -3694,6 +3837,66 @@ class BacktestEngine:
                             f"PUMP-GUARD1: محظور {_pump_cooldown_hours:g}س — "
                             f"شمعة صاعدة +{_pg_val:.2f}% >= {_pump_max_jump_pct:g}%"
                         ),
+                    })
+                    target_state = 'NEUTRAL'
+            # ✅ V4.3 BEARISH-FVG-GATE1 — منع الدخول تحت/داخل Bearish FVG غير مُغلقة (1D + 1h)
+            if _fvg_gate_enabled and _fvg_blocked_mask is not None and target_state == 'LONG':
+                _fvg_sig_idx = max(0, i - 1)
+                if _fvg_sig_idx < len(_fvg_blocked_mask) and bool(_fvg_blocked_mask[_fvg_sig_idx]):
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": "long",
+                        "would_be_price": float(open_price),
+                        "position_type": "long",
+                        "decision_reason": (executed_decision.reason if executed_decision else None),
+                        "reason": "bearish_fvg_gate_blocked",
+                    })
+                    target_state = 'NEUTRAL'
+            # ✅ V4.4 DAILY-SS-BB-GATE1 — منع الدخول بعد شمعة الشهاب الساقط اليومية فوق البولنجر العلوي (1d · L2)
+            if _daily_ss_gate_enabled and _daily_ss_blocked_mask is not None and target_state == 'LONG':
+                _ss_sig_idx = max(0, i - 1)
+                if _ss_sig_idx < len(_daily_ss_blocked_mask) and bool(_daily_ss_blocked_mask[_ss_sig_idx]):
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": "long",
+                        "would_be_price": float(open_price),
+                        "position_type": "long",
+                        "decision_reason": (executed_decision.reason if executed_decision else None),
+                        "reason": "daily_shooting_star_bb_gate_blocked",
+                    })
+                    target_state = 'NEUTRAL'
+            # ✅ V4.6 VOL-CLIMAX-GATE1 — منع الدخول بعد ذروة الحجم الانفجاري (1h L3 + 1d UW L1)
+            if _vol_climax_gate_enabled and _vol_climax_blocked_mask is not None and target_state == 'LONG':
+                _vc_sig_idx = max(0, i - 1)
+                if _vc_sig_idx < len(_vol_climax_blocked_mask) and bool(_vol_climax_blocked_mask[_vc_sig_idx]):
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": "long",
+                        "would_be_price": float(open_price),
+                        "position_type": "long",
+                        "decision_reason": (executed_decision.reason if executed_decision else None),
+                        "reason": "volume_climax_gate_blocked",
+                    })
+                    target_state = 'NEUTRAL'
+            # ✅ V4.6 BTC-SHOCK-GATE1 — تجميد الشراء عند صدمة هبوط البيتكوين (BTC 12h <= -2.5% · CD 8h)
+            if _btc_shock_gate_enabled and _btc_shock_blocked_mask is not None and target_state == 'LONG':
+                _btc_sig_idx = max(0, i - 1)
+                if _btc_sig_idx < len(_btc_shock_blocked_mask) and bool(_btc_shock_blocked_mask[_btc_sig_idx]):
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": "long",
+                        "would_be_price": float(open_price),
+                        "position_type": "long",
+                        "decision_reason": (executed_decision.reason if executed_decision else None),
+                        "reason": "btc_shock_gate_blocked",
                     })
                     target_state = 'NEUTRAL'
             # ✅ MACD-MATRIX-RULES1 — بوابة شروط الدخول المرنة على الـ 26 ماكد (AND)
@@ -4731,6 +4934,20 @@ class BacktestEngine:
                                 f"PUMP-GUARD1: محظور {_pump_cooldown_hours:g}س — "
                                 f"شمعة صاعدة +{_pg_val_sc:.2f}% >= {_pump_max_jump_pct:g}%"
                             ),
+                        })
+                        target_state_sc = 'NEUTRAL'
+                # ✅ V4.3 BEARISH-FVG-GATE1 — مسار signal_close
+                if _fvg_gate_enabled and _fvg_blocked_mask is not None and target_state_sc == 'LONG':
+                    if i < len(_fvg_blocked_mask) and bool(_fvg_blocked_mask[i]):
+                        _skipped_store.append({
+                            "timestamp": current_time,
+                            "type": "skipped_entry",
+                            "symbol": symbol,
+                            "direction": "long",
+                            "would_be_price": float(fill_price_sc),
+                            "position_type": "long",
+                            "decision_reason": (decision_sc.reason if decision_sc is not None else None),
+                            "reason": "bearish_fvg_gate_blocked",
                         })
                         target_state_sc = 'NEUTRAL'
                 # ✅ MACD-MATRIX-RULES1 — بوابة شروط الدخول المرنة على الـ 26 ماكد (مسار signal_close)

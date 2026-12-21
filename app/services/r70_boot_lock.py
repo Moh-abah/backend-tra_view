@@ -36,7 +36,9 @@ CATALOG_LOCK_KEY = 47071      # كتابة سجل السوق/بذر البلاك
 RADAR_ENGINE_LOCK_KEY = 47072 # إقلاع محرك الماسح — مرة واحدة عبر كل العمال
 EXEC_ENGINE_LOCK_KEY = 47073  # إقلاع محرك التنفيذ — مرة واحدة عبر كل العمال
 # ✅ EVAL-FIX1 (E3) — استشفاء إقلاع التقييم: قلب اليتيمة إلى paused مرة واحدة
-EVAL_BOOT_LOCK_KEY = 47074    # عبر كل عمال uvicorn (خامس الأقفال)
+# ✅ DEADLOCK-FIX1 (2026-12-20): تغيير المفتاح من 47074 → 47076 لمنع التصادم القاتل
+# مع LIQUIDITY_ENGINE_LOCK_KEY = 47074 الذي كان يعلّق أحد عمال uvicorn إلى الأبد!
+EVAL_BOOT_LOCK_KEY = 47076    # عبر كل عمال uvicorn (مفتاح مستقل تماماً)
 
 _IS_SQLITE_URL = (settings.DATABASE_URL or "").startswith("sqlite")
 

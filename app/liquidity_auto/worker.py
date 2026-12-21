@@ -1052,7 +1052,11 @@ class LiquidityAutoWorker:
     # ⚠️ ملاحظة مقصودة (قرار صاحب القرار 2026-12-18):
     # الإغلاق اليدوي في السبوت ("manual_close") مُستبعد عمداً ولا يُغلق صفقة الفيوتشر تلقائياً.
     # لتفعيل مزامنة الإغلاق اليدوي لاحقاً، يكفي إضافة "manual_close" إلى هذه المجموعة فقط.
-    RM1_SPOT_SYNC_ALLOWED_SOURCES = frozenset({"trailing_stop", "signal", "be_stop", "hard_stop_loss"})
+    # ✅ LIQ-REAL-PRICE-INDEPENDENCE1 (2026-12-20):
+    # استبعاد المخارج السعرية (trailing_stop / be_stop / hard_stop_loss) من المزامنة القسرية
+    # حتى لا تتأثر صفقات liquidity_auto بذيول أسعار testnet في engining (حادثة DODOXUSDT #361)،
+    # وتُدار بالكامل بأسعارها الحقيقية (جنيها الجزئي + تعادلها + تريلينقها في reconciler.py) + خروج الماكد فقط!
+    RM1_SPOT_SYNC_ALLOWED_SOURCES = frozenset({"signal"})
 
     async def _rm1_loop(self) -> None:
         while not self._stop_flag.is_set():

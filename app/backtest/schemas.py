@@ -780,6 +780,89 @@ class BacktestConfig(BaseModel):
         False,
         description="TRAIL-RECLAIM-PERSIST1: عند True لا يُلغى خط كسر التريلينق عند الاسترداد بل يبقى ممتداً وفعّالاً ويعيد القفل إذا عاد السعر تحته، ولا يُلغى إلا في حالتين: (1) ظهور خط تريلينق جديد، أو (2) ظهور خط قمة أدنى قاع (LL) جديد. الافتراضي False يحفظ السلوك التاريخي بت-بت.",
     )
+    # ✅ V4.2 PDD-MACD-EXIT1 — خروج إرهاق القمم بالماكد (صائد القمم M25 · افتراضياً False = بت-بت):
+    pdd_macd_exit_enabled: bool = Field(
+        False,
+        description="PDD-MACD-EXIT1: تفعيل خروج إرهاق القمم بعد بلوغ ربح قمة >= pdd_macd_mfe_min_pct وتراجع >= pdd_macd_dd_pct بالتزامن مع سلبية الماكد المحدد.",
+    )
+    pdd_macd_mfe_min_pct: float = Field(
+        25.0,
+        ge=1.0,
+        le=500.0,
+        description="PDD-MACD-EXIT1: الحد الأدنى لربح القمة المسلّح لصائد القمم (افتراضياً 25.0%).",
+    )
+    pdd_macd_dd_pct: float = Field(
+        4.5,
+        ge=0.5,
+        le=50.0,
+        description="PDD-MACD-EXIT1: نسبة التراجع عن القمة المطلوبة لتأكيد الخروج مع سلبية الماكد (افتراضياً 4.5%).",
+    )
+    pdd_macd_key: str = Field(
+        "15m_12_26_4",
+        description="PDD-MACD-EXIT1: معرّف الماكد في مصفوفة الماكدات لتأكيد انكسار القمة (افتراضياً 15m_12_26_4 حيّاً).",
+    )
+    # ✅ V4.3 BEARISH-FVG-GATE1 — بوابة منع الدخول تحت/داخل فجوة العرض الهابطة (1D + 1h · افتراضياً False = بت-بت):
+    bearish_fvg_gate_enabled: bool = Field(
+        False,
+        description="BEARISH-FVG-GATE1: منع الدخول إذا كان السعر داخل أو أسفل بمسافة <= bearish_fvg_max_dist_pct من Bearish FVG غير مُغلقة.",
+    )
+    bearish_fvg_timeframes: List[str] = Field(
+        default_factory=lambda: ["1d", "1h"],
+        description="BEARISH-FVG-GATE1: الفريمات المفحوصة لفجوات العرض الهابطة (افتراضياً ['1d', '1h']).",
+    )
+    bearish_fvg_max_dist_pct: float = Field(
+        3.0,
+        ge=0.0,
+        le=20.0,
+        description="BEARISH-FVG-GATE1: أقصى مسافة تحت قاع الفجوة يُمنع فيها الدخول (افتراضياً 3.0%).",
+    )
+    bearish_fvg_max_age_bars: int = Field(
+        100,
+        ge=5,
+        le=2000,
+        description="BEARISH-FVG-GATE1: أقصى عمر للفجوة بعدد شموع نفس الفريم (افتراضياً 100).",
+    )
+    bearish_fvg_max_boxes: int = Field(
+        10,
+        ge=1,
+        le=100,
+        description="BEARISH-FVG-GATE1: أقصى عدد فجوات نشطة متتبَّعة (مطابق لـ fvgMaxBoxSet=10 في OB.txt).",
+    )
+    # ✅ V4.4 DAILY-SS-BB-GATE1 — بوابة منع الدخول بعد شمعة الشهاب الساقط اليومية فوق البولنجر العلوي (افتراضياً False = بت-بت):
+    daily_shooting_star_gate_enabled: bool = Field(
+        False,
+        description="DAILY-SS-BB-GATE1: منع الدخول إذا أغلقت شمعة يومية 1d شهاباً ساقطاً فوق BB_upper(20, 2) خلال آخر L يوم.",
+    )
+    daily_shooting_star_lookback_bars: int = Field(
+        2,
+        ge=1,
+        le=10,
+        description="DAILY-SS-BB-GATE1: عدد الأيام المغلقة المفحوصة بعد الشهاب الساقط اليومي (افتراضياً 2 — وسط الهضبة).",
+    )
+    daily_shooting_star_bb_std: float = Field(
+        2.0,
+        ge=1.0,
+        le=4.0,
+        description="DAILY-SS-BB-GATE1: معامل الانحراف المعياري لخط البولنجر العلوي اليومي (افتراضياً 2.0).",
+    )
+    # ✅ V4.6 VOL-CLIMAX-GATE1 — بوابة منع الشراء بعد ذروة الحجم الانفجاري (1h L3 + 1d UW L1 · افتراضياً False = بت-بت):
+    volume_climax_gate_enabled: bool = Field(
+        False,
+        description="VOL-CLIMAX-GATE1: منع الدخول بعد شمعة 1h بحجم >= 7x (3 ساعات) أو 1d بحجم >= 3x مع ذيل علوي >= 45% (يوم واحد).",
+    )
+    volume_climax_h1_rvol: float = Field(7.0, ge=1.5, le=30.0)
+    volume_climax_h1_lookback: int = Field(3, ge=1, le=24)
+    volume_climax_d1_rvol: float = Field(3.0, ge=1.2, le=20.0)
+    volume_climax_d1_uw_min: float = Field(0.45, ge=0.1, le=0.95)
+    volume_climax_d1_lookback: int = Field(1, ge=1, le=5)
+    # ✅ V4.6 BTC-SHOCK-GATE1 — بوابة تبريد الشراء عند صدمة هبوط البيتكوين (BTC 12h <= -2.5% · CD 8h · افتراضياً False = بت-بت):
+    btc_shock_gate_enabled: bool = Field(
+        False,
+        description="BTC-SHOCK-GATE1: تجميد فتح صفقات شراء جديدة لمدة 8 ساعات عند هبوط BTCUSDT <= -2.5% خلال 12 ساعة.",
+    )
+    btc_shock_window_hours: int = Field(12, ge=1, le=72)
+    btc_shock_drop_pct: float = Field(-2.5, ge=-20.0, le=-0.5)
+    btc_shock_cooldown_hours: int = Field(8, ge=1, le=48)
     # غير مقروء من أي محرك — يُحفظ كما أُرسل فقط (null عند الغياب)
     max_daily_loss_percent: Optional[float] = Field(None, ge=0.1, le=50.0)
 

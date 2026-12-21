@@ -2255,6 +2255,15 @@ APEX_SNIPER_V1: Dict[str, Any] = {'name': 'APEX-SNIPER V4 (أبيكس-سنايب
  'trailing_reclaim_auto_buy': False,
  'trailing_reclaim_require_green': False,
  'trailing_reclaim_persist': False,
+ 'pdd_macd_exit_enabled': True,
+ 'pdd_macd_mfe_min_pct': 25.0,
+ 'pdd_macd_dd_pct': 4.5,
+ 'pdd_macd_key': '15m_12_26_4',
+ 'bearish_fvg_gate_enabled': True,
+ 'bearish_fvg_timeframes': ['1d', '1h'],
+ 'bearish_fvg_max_dist_pct': 3.0,
+ 'bearish_fvg_max_age_bars': 100,
+ 'bearish_fvg_max_boxes': 10,
  'max_daily_loss_percent': None,
  'enable_short_selling': False,
  'enable_margin': False,
@@ -2263,6 +2272,7 @@ APEX_SNIPER_V1: Dict[str, Any] = {'name': 'APEX-SNIPER V4 (أبيكس-سنايب
  'execution_timeframe': None,
  'green_confirm_candles': 2,
  'exit_strategy': None}
+
 
 AEGIS_TITAN_V1: Dict[str, Any] = {'name': 'AEGIS-TITAN V4 (إيجيس-تايتن) — PG 4%/12h · SL -5% · 95% Mega-Runner · S8+TR9',
  'description': 'استراتيجية AEGIS-TITAN V4 المعتمدة (البطل #2): ترقية V4 بحارس الشمعات الصاروخية '
@@ -2415,6 +2425,15 @@ AEGIS_TITAN_V1: Dict[str, Any] = {'name': 'AEGIS-TITAN V4 (إيجيس-تايتن
  'trailing_reclaim_auto_buy': False,
  'trailing_reclaim_require_green': False,
  'trailing_reclaim_persist': False,
+ 'pdd_macd_exit_enabled': True,
+ 'pdd_macd_mfe_min_pct': 25.0,
+ 'pdd_macd_dd_pct': 4.5,
+ 'pdd_macd_key': '15m_12_26_4',
+ 'bearish_fvg_gate_enabled': True,
+ 'bearish_fvg_timeframes': ['1d', '1h'],
+ 'bearish_fvg_max_dist_pct': 3.0,
+ 'bearish_fvg_max_age_bars': 100,
+ 'bearish_fvg_max_boxes': 10,
  'max_daily_loss_percent': None,
  'enable_short_selling': False,
  'enable_margin': False,
@@ -2423,6 +2442,7 @@ AEGIS_TITAN_V1: Dict[str, Any] = {'name': 'AEGIS-TITAN V4 (إيجيس-تايتن
  'execution_timeframe': None,
  'green_confirm_candles': 2,
  'exit_strategy': None}
+
 
 
 # 🛡️ RM1-V2 LIVE CHAMPION — القالب الرسمي للاستراتيجية الحية المتداولة حالياً في الرادار والمنفّذ
@@ -2666,6 +2686,7 @@ RM1_V2_LIVE_CHAMPION: Dict[str, Any] = {'name': 'RM1-V2 LIVE CHAMPION — الا
  'exit_strategy': None}
 
 
+
 # 🏆 TITAN-PRIME V4.1 (تايتن-برايم V4.1) — البطل المطلق المعتمد (+851.99% خام / +761.79% صافي · PF 2.46 · MDD 3.77%)
 #   📌 ترقية V4 → V4.1 (100% Zero-Code · إثبات محرك BacktestEngine الحقيقي على 22 عملة):
 #     • max_entry_candle_jump_pct: 4.0% → 3.5% (مع تبريد 12 ساعة)
@@ -2678,11 +2699,11 @@ RM1_V2_LIVE_CHAMPION: Dict[str, Any] = {'name': 'RM1-V2 LIVE CHAMPION — الا
 #     • إجمالي 20 عملة أساسية: +693.27% خام (+611.47% صافي · +38.27% فوق V4!)
 #     • الصفقات: 451 (240✅ / 211❌ · WR 53.22%) · عامل الربح PF = 2.46 (+0.17!) · MDD = 3.77% (-0.31%!)
 #     • كفاءة رأس المال: +6.09%/يوم خام (+5.45%/يوم صافي) · ENA +78.79% (PF 5.82) · OP +67.15% · INIT +121.6%
-TITAN_PRIME_V1: Dict[str, Any] = {'name': 'TITAN-PRIME V4.1 (تايتن-برايم V4.1) — PG 3.5%/12h · +851.99% · PF 2.46 · 95% Runner',
- 'description': 'المتصدّر الأول المطلق V4.1 المعتمد (+851.99% خام / +761.79% صافي · PF 2.46 · MDD 3.77%): '
-                'ترقية V4.1 بحارس الشمعات PG 3.5%/12h + استرداد تريلينق 3 شموع + اختراق PPDD شمعتين '
-                '+ H5 (5m_6_13.hist < 15m_12_26.signal) + H2b (15m فوق الصفر) فوق S1 + F08 + 1m/5m '
-                '+ جني 5% عند +5% لقفل التعادل BE 0% مع ترك 95% للصاروخ + خروج S8 + تريلينق 9%.',
+TITAN_PRIME_V1: Dict[str, Any] = {'name': 'TITAN-PRIME V4.6 (تايتن-برايم V4.6 · Vol + BTC + FVG + M25) — +1083.22% · PF 3.43 · MDD 2.91%!',
+ 'description': 'المتصدّر الأول المطلق V4.6 المعتمد (+1,083.22% خام / +1,005.62% صافي · PF 3.43 · MDD 2.91% · WR 56.70% · 22/22 عملة رابحة صافي!): '
+                'V4.4 (FVG 1D+1h + 1d Shooting Star + BB L2) + حارس ذروة الحجم الانفجاري (1h RVOL≥7× L3 + 1d RVOL≥3× UW≥45% L1) '
+                '+ حارس صدمة البيتكوين (BTC 12h ≤ -2.5% · تبريد 8س) '
+                '+ صائد القمم PDD_MACD الحيّ (15m · MFE≥25% · DD≥4.5%) + جني 5% عند +5% (BE 0%) وتريلينق 9% + S8.',
  'mode': 'standard',
  'start_date': '2026-01-01T00:00:00Z',
  'end_date': '2026-12-17T18:00:00Z',
@@ -2692,7 +2713,7 @@ TITAN_PRIME_V1: Dict[str, Any] = {'name': 'TITAN-PRIME V4.1 (تايتن-براي
  'tz_offset_minutes': 0,
  'market': 'crypto',
  'symbols': ['ARBUSDT'],
- 'strategy_config': {'name': 'TITAN-PRIME V4.1 [PG 3.5%/12h + RB3 + BB2 + H5/H2b + S1-BE]',
+ 'strategy_config': {'name': 'TITAN-PRIME V4.6 [Vol-Climax + BTC-Shock + 1D-SS L2 + FVG 1D+1h + M25 DD4.5% 15m-Live + PG 3.5%/12h]',
                      'version': '2.0',
                      'indicators': [{'name': 'ppdd_ob_gate',
                                      'enabled': True,
@@ -2830,6 +2851,28 @@ TITAN_PRIME_V1: Dict[str, Any] = {'name': 'TITAN-PRIME V4.1 (تايتن-براي
  'trailing_reclaim_auto_buy': False,
  'trailing_reclaim_require_green': False,
  'trailing_reclaim_persist': False,
+ 'pdd_macd_exit_enabled': True,
+ 'pdd_macd_mfe_min_pct': 25.0,
+ 'pdd_macd_dd_pct': 4.5,
+ 'pdd_macd_key': '15m_12_26_4',
+ 'bearish_fvg_gate_enabled': True,
+ 'bearish_fvg_timeframes': ['1d', '1h'],
+ 'bearish_fvg_max_dist_pct': 3.0,
+ 'bearish_fvg_max_age_bars': 100,
+ 'bearish_fvg_max_boxes': 10,
+ 'daily_shooting_star_gate_enabled': True,
+ 'daily_shooting_star_lookback_bars': 2,
+ 'daily_shooting_star_bb_std': 2.0,
+ 'volume_climax_gate_enabled': True,
+ 'volume_climax_h1_rvol': 7.0,
+ 'volume_climax_h1_lookback': 3,
+ 'volume_climax_d1_rvol': 3.0,
+ 'volume_climax_d1_uw_min': 0.45,
+ 'volume_climax_d1_lookback': 1,
+ 'btc_shock_gate_enabled': True,
+ 'btc_shock_window_hours': 12,
+ 'btc_shock_drop_pct': -2.5,
+ 'btc_shock_cooldown_hours': 8,
  'max_daily_loss_percent': None,
  'enable_short_selling': False,
  'enable_margin': False,
@@ -2838,6 +2881,37 @@ TITAN_PRIME_V1: Dict[str, Any] = {'name': 'TITAN-PRIME V4.1 (تايتن-براي
  'execution_timeframe': None,
  'green_confirm_candles': 2,
  'exit_strategy': None}
+
+
+
+def _build_titan_prime_6m5_preset() -> Dict[str, Any]:
+    """⚡ TITAN-PRIME V4.6-6M (5/6) — نسخة منفصلة خالية تماماً من 1w_18_39_4 و 2w_12_26_2 و 1mo_12_26_2."""
+    from copy import deepcopy
+    p = deepcopy(TITAN_PRIME_V1)
+    p["name"] = "TITAN-PRIME V4.6-6M ⚡ (5/6 · بدون 1w18/2w/1mo · Vol + BTC + FVG + M25)"
+    p["description"] = (
+        "الاستراتيجية الحية المعتمدة الجديدة (V4.6-6M · 5/6 · +1,102.64% خام / +1,011.44% صافي · +20.72% في الـ 20 عملة الأساسية · PF 3.04 · MDD 3.19%): "
+        "إزالة الماكدات الثلاثة البطيئة (1w_18_39_4 · 2w_12_26_2 · 1mo_12_26_2) نهائياً والاعتماد على تناغم 5/6 من الـ 6 ماكدات السريعة فقط "
+        "+ كامل دروع V4.6 (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + صائد القمم الحيّ PDD_MACD 15m + جني 5% BE 0% وتريلينق 9% + S8)."
+    )
+    if isinstance(p.get("strategy_config"), dict):
+        p["strategy_config"]["name"] = "TITAN-PRIME V4.6-6M (5/6)"
+    _FAST_6M = [
+        {"left": "1h_6_13_4", "op": "is_positive"},
+        {"left": "1d_6_13_4", "op": "is_positive"},
+        {"left": "2d_6_13_4", "op": "is_positive"},
+        {"left": "2d_12_26_4", "op": "is_positive"},
+        {"left": "3d_12_26_4", "op": "is_positive"},
+        {"left": "1w_6_13_4", "op": "is_positive"},
+    ]
+    for r in p.get("macd_matrix_entry_rules") or []:
+        if isinstance(r, dict) and r.get("mode") == "min_pass":
+            r["min_pass"] = 5
+            r["rules"] = deepcopy(_FAST_6M)
+    return p
+
+
+TITAN_PRIME_6M5_V1: Dict[str, Any] = _build_titan_prime_6m5_preset()
 
 
 def get_presets() -> List[Dict[str, Any]]:
@@ -3192,20 +3266,33 @@ def get_presets() -> List[Dict[str, Any]]:
             "payload": RM1_V2_LIVE_CHAMPION,
             "notes": "قالب RM1-V2 الحي — يُشكّل مع APEX-SNIPER وAEGIS-TITAN الثلاثي الأسطوري المعتمد في المنظومة.",
         },
-        # 🏆 TITAN-PRIME V4.1 (تايتن-برايم V4.1) — البطل المطلق المعتمد (+851.99% خام / +761.79% صافي · PF 2.46)
+        # 🏆 TITAN-PRIME V4.6 (مؤرشفة — ثقيلة 8/9) — المرجع التاريخي المصان (+1,083.22% خام / +1,005.62% صافي · PF 3.43 · MDD 2.91% · 22/22 صافي!)
         {
             "id": "titan_prime_v1",
-            "title": "TITAN-PRIME V4.1 (تايتن-برايم V4.1) — PG 3.5%/12h · +851.99% · PF 2.46 · MDD 3.77% — ZERO FEE",
-            "description": "المتصدّر الأول المطلق المعتمد V4.1 (100% Zero-Code · إثبات المحرك الحقيقي على 22 عملة + مفعّل حياً في المنظومة): "
-                           "ترقية V4.1 بحارس الشمعات PG 3.5%/12h + استرداد تريلينق 3 شموع + اختراق PPDD 4h بشمعتين "
-                           "+ H5 (5m_6_13.hist < 15m_12_26.signal) + H2b (ماكد 15m فوق الصفر) فوق S1 + F08 + بوابة 1m/5m "
-                           "+ جني 5% عند +5% لقفل التعادل BE 0% وإبقاء 95% للصاروخ + خروج S8 + تريلينق 9%.",
-            "source": "اعتماد صاحب القرار (2026-12-20 · ترقية V4.1 الرسمية والمفعّلة حيّاً في المحرك)",
-            "reference_result": "🏆 المتصدّر الأول المطلق V4.1 (22 عملة · محرك BacktestEngine الحقيقي · 139.8 يوم نشاط فعلي فقط = 60.4% كاش آمن!): "
-                                "إجمالي 22 عملة = +851.99% خام (+761.79% صافي بعد عمولة 0.20%!) · 20 عملة أساسية = +693.27% (+611.47% صافي) · "
-                                "WR = 53.22% (240W/211L · 451 صفقة) · PF = 2.46 (+0.17!) · MDD = 3.77% (-0.31%!) · "
-                                "كفاءة رأس المال = +6.09%/يوم خام (+5.45%/يوم صافي) · ENA +78.79% (PF 5.82!) · OP +67.15% · ARB +75.17% · INIT +121.6%!",
+            "title": "TITAN-PRIME V4.6 📦 [مؤرشفة — ثقيلة 8/9] — +1,083.22% · PF 3.43 · MDD 2.91% · 22/22 صافي — ZERO FEE",
+            "description": "📦 [مؤرشفة بتاريخ 2026-12-21 بأمر المالك — محفوظة كمرجع تاريخي دون أي تعديل]: "
+                           "V4.6 الثقيلة (تناغم 8/9 مع 1w_18/2w/1mo) + حارس ذروة الحجم + حارس صدمة البيتكوين + 1D-SS + FVG 1D+1h + صائد القمم PDD_MACD 15m.",
+            "source": "مرجع مؤرشف (2026-12-21) — محفوظة كاملة دون مساس، واستُبدلت حيّاً بالنسخة السريعة TITAN-PRIME V4.6-6M (5/6)",
+            "reference_result": "📦 مرجع V4.6 المؤرشف (22 عملة · محرك BacktestEngine الحقيقي · 8/8 بوابات النقد العدائي · 22/22 عملة رابحة خام وصافي!): "
+                                "إجمالي 22 عملة = +1,083.22% خام (+1,005.62% صافي بعد عمولة 0.20% · +61.73% فوق V4.4!) · 21 عملة بدون LISTA = +957.08% صافي · "
+                                "WR = 56.70% (220W/168L · 388 صفقة) · PF = 3.43 (+0.455!) · MDD = 2.91% (-0.51%!) · "
+                                "ناجح في H1/H2 والفردي/الزوجي · 14↑ / 5= / 3↓ · INIT +152.97% · ARB +91.82% · ENA +87.70% · INJ +66.62%!",
             "payload": TITAN_PRIME_V1,
-            "notes": "قالب TITAN-PRIME V4.1 المعتمد والمفعّل حيّاً في المحرك — يعمل 100% أصلياً بدون أي كود إضافي.",
+            "notes": "قالب TITAN-PRIME V4.6 المؤرشف (موقوف للدخول الجديد في المحرك الحي — محفوظ للمقارنة المرجعية).",
+        },
+        # ⚡ TITAN-PRIME V4.6-6M (5/6) — البطل الحي الجديد المعتمد (+1,102.64% خام / +1,011.44% صافي · بدون 1w_18/2w/1mo!)
+        {
+            "id": "titan_prime_6m5_v1",
+            "title": "TITAN-PRIME V4.6-6M ⚡ (5/6 · بدون 1w18/2w/1mo) — +1,102.64% خام / +1,011.44% صافي — ZERO FEE",
+            "description": "البطل الحي الجديد المعتمد V4.6-6M (5/6 · مفعّل حيّاً على مستوى المنظومة كلها): "
+                           "خالٍ تماماً من الماكدات الثلاثة البطيئة (1w_18_39_4 · 2w_12_26_2 · 1mo_12_26_2) ويعتمد على تناغم 5/6 من الـ 6 ماكدات السريعة فقط "
+                           "+ كامل دروع V4.6 (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + صائد القمم الحيّ PDD_MACD 15m + جني 5% BE 0% وتريلينق 9% + S8).",
+            "source": "اعتماد صاحب القرار (2026-12-21 · إطلاق V4.6-6M (5/6) حيّاً وأرشفة V4.6 الثقيلة)",
+            "reference_result": "⚡ نتائج V4.6-6M (5/6) المثبتة على المحرك الحقيقي BacktestEngine (22 عملة · عمولة 0.20%): "
+                                "إجمالي 22 عملة = +1,102.64% خام (+1,011.44% صافي · +19.43% خام / +5.83% صافي فوق V4.6!) · "
+                                "الـ 20 عملة الأساسية = +831.24% صافي (+20.72% فوق V4.6!) · 456 صفقة · WR 53.51% · PF 3.04 · MDD 3.19% · "
+                                "ARB +93.12% · ENA +81.91% · NEAR +45.35% · HBAR +39.69% · AAVE +25.76% · يعمل بسلاسة على العملات الحديثة!",
+            "payload": TITAN_PRIME_6M5_V1,
+            "notes": "قالب TITAN-PRIME V4.6-6M (5/6) المفعّل حيّاً الآن في كامل محركات التداول — خالٍ من 1w_18/2w/1mo ويعمل لحظياً (live).",
         },
     ]
