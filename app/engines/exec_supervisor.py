@@ -1470,6 +1470,15 @@ class ExecSupervisor:
                         "position_id": int(pos.id),
                     })
                     if str(getattr(order, "status", "")) not in ("submitted", "partially_filled", "filled"):
+                        _err_msg = str(getattr(order, "error_message", "") or "").upper()
+                        # ✅ TP-NOTIONAL-NOSPAM1: لو رُفض الجني الجزئي الصغير (مثل 5%) بسبب حد NOTIONAL في البورصة،
+                        # لا نعيد إرساله في حلقة لا نهائية كل 6 ثوانٍ — نُبقي قفل التعادل BE مفعّلاً ونُبقي كامل الكمية لركوب الموجة!
+                        if cp < 99.9 and ("NOTIONAL" in _err_msg or "MIN_NOTIONAL" in _err_msg):
+                            logger.warning(
+                                "TP جزئي +%s%% (%s%%) على %s (%s) أقل من حد NOTIONAL للبورصة — تخطّي الجني الصغير مع إبقاء قفل التعادل BE وركوب الموجة بكامل الكمية",
+                                pp, cp, pos.symbol, pos_sk,
+                            )
+                            continue
                         tp_hits = [h for h in tp_hits if abs(h - pp) >= 1e-6]
                         rs["tp_hits"] = tp_hits
                         async with maker() as session:

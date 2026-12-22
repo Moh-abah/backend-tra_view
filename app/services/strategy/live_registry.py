@@ -77,8 +77,8 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "tp_step_sl_be_offset_pct": 0.0,
             "hard_sl_pct": None,
             "exit_mode": "rm1_4h1h_45m_or_pdd_m25_15m_live",
-            "max_entry_candle_jump_pct": 5.0,
-            "pump_guard_cooldown_hours": 12.0,
+            "max_entry_candle_jump_pct": 10.0,
+            "pump_guard_cooldown_hours": 1.0,
             "trailing_reclaim_bars": 3,
             "pdd_macd_exit_enabled": True,
             "pdd_macd_mfe_min_pct": 25.0,
@@ -106,7 +106,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "require_di_bull_1h": True,
         },
         "entry_variant": "rm1_p25",
-        "description": "🛡️ بطل المسار (أ) المعتمد حيّاً — RM1-p25 V2 (A5_UltraClean_V2 · +385.77% خام / +345.37% صافي · WR 55.94% · PF 2.33 · MDD 2.91% · H1 +79.94%): قمع RM1-p25 الهيكلي + (+DI > -DI على 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · PG 5%/12h) + جني 5%×5% وقفل BE 0% + تريلينق 9% + صائد القمم PDD 15m + خروج 4h+1h 45د.",
+        "description": "🛡️ بطل المسار (أ) المعتمد حيّاً — RM1-p25 V2 (+377.48% خام · نسبة النجاح 56.0% · معامل الربح PF 2.30 = $2.30 ربح لكل $1 خسارة · أقصى تراجع MDD 2.93%): قمع RM1-p25 الهيكلي + (+DI > -DI على 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · حارس قفزة دقيقة PG 10%/1h) + جني 5%×5% وقفل تعادل BE 0% + تريلينق 9% + صائد القمم PDD 15m + خروج 4h+1h 45د.",
     },
     "rm1_b4_v2": {
         "strategy_key": "rm1_b4_v2",
@@ -161,7 +161,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "relax_no3d": True,
         },
         "entry_variant": "rm1_b4",
-        "description": "🚀 بطل المسار (ب) الموثّق وجاهز للتشغيل عند الحاجة — RM1-B4 V2 (B4_No3D_EMA2_ADX15_Exit45m · +405.66% خام / +341.86% صافي · 319 صفقة · تداخل 34.5% فقط مع TITAN): بدون 3D MACD (1D+4h+1h فقط) + السعر فوق EMA50/100 (1h) + ADX 1h>15 و(+DI>-DI) + 5 دروع غير ماكدية (PG 4%/12h) + جني 5%×5% BE 0% + تريلينق 9% + PDD 15m + خروج 45د.",
+        "description": "🚀 بطل المسار (ب) الموثّق وجاهز للتشغيل عند الحاجة — RM1-B4 V2 (+405.66% خام / +341.86% صافي · 319 صفقة · نسبة النجاح 48.3% · معامل الربح PF 1.77 = $1.77 ربح لكل $1 خسارة · تداخل 34.5% فقط مع TITAN): بدون 3D MACD (1D+4h+1h فقط) + السعر فوق EMA50/100 (1h) + ADX 1h>15 و(+DI>-DI) + 5 دروع غير ماكدية (PG 4%/12h) + جني 5%×5% وقفل تعادل BE 0% + تريلينق 9% + PDD 15m + خروج 45د.",
     },
     "titan_prime_v1": {
         "strategy_key": "titan_prime_v1",
@@ -213,7 +213,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "btc_shock_cooldown_hours": 8,
         },
         "entry_variant": "titan_prime",
-        "description": "📦 [مؤرشفة بتاريخ 2026-12-21 بأمر المالك — النسخة الثقيلة ذات الـ 9 ماكدات 8/9]: +1,083.22% خام / +1,005.62% صافي · PF 3.43 · MDD 2.91% · WR 56.70% · 22/22 صافي. أُوقفت وأُرشفت لاحتوائها على 3 ماكدات بطيئة (1w_18/2w/1mo) واستُبدلت حيّاً بـ TITAN-PRIME V4.6-6M (5/6) مع بقاء مراكزها المفتوحة تحت مراقبة الخروج.",
+        "description": "📦 [مؤرشفة بتاريخ 2026-12-21 بأمر المالك — النسخة الثقيلة ذات الـ 9 ماكدات 8/9]: +1,083.22% خام / +1,005.62% صافي · معامل الربح PF 3.43 ($3.43 ربح لكل $1 خسارة) · أقصى تراجع MDD 2.91% · نسبة النجاح 56.7% · 22/22 صافي. أُوقفت وأُرشفت لاحتوائها على 3 ماكدات بطيئة واستُبدلت حيّاً بـ TITAN-PRIME V4.6-6M (5/6) مع بقاء مراكزها المفتوحة تحت مراقبة الخروج.",
     },
     "titan_prime_6m5_v1": {
         "strategy_key": "titan_prime_6m5_v1",
@@ -264,7 +264,58 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "btc_shock_cooldown_hours": 8,
         },
         "entry_variant": "titan_prime_6m5",
-        "description": "⚡ البطل الحي الجديد المعتمد V4.6-6M (5/6 · +1,102.64% خام / +1,011.44% صافي · +20.72% بالـ 20 عملة الأساسية · PF 3.04 · MDD 3.19%): خالٍ تماماً من الماكدات الثلاثة البطيئة (1w_18/2w/1mo) ويعتمد على تناغم 5/6 من الـ 6 ماكدات السريعة لحظياً (live) + كامل دروع V4.6 (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + صائد القمم PDD_MACD 15m + جني 5% BE 0% وتريلينق 9% + S8).",
+        "description": "⚡ البطل الحي المعتمد V4.6-6M (+1,102.64% خام / +1,011.44% صافي · نسبة النجاح 53.5% · معامل الربح PF 3.04 = $3.04 ربح لكل $1 خسارة · أقصى تراجع MDD 3.19%): خالٍ تماماً من الماكدات الثلاثة البطيئة (1w_18/2w/1mo) ويعتمد على تناغم 5/6 من الـ 6 ماكدات السريعة لحظياً (live) + كامل دروع V4.6 (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + صائد القمم PDD 15m + جني 5% وقفل تعادل BE 0% وتريلينق 9% + S8).",
+    },
+    "titan_scalp_34_v1": {
+        "strategy_key": "titan_scalp_34_v1",
+        "radar_label": "RADAR-TITAN-SCALP",
+        "display_name": "⚡ TITAN-SCALP 3/4 (سكالبينق تايتن · TP +3% / SL -4% · +794.43%)",
+        "short_name": "⚡ TITAN-SCALP 3/4",
+        "engine": "macd_matrix_v3",
+        "enabled_spot": True,
+        "enabled_futures": True,
+        "max_open_positions": None,
+        "quote_per_order": None,
+        "symbol_whitelist": [],
+        "risk_profile": {
+            "partial_tp_levels": [
+                {"profit_pct": 3.0, "close_pct": 100.0},
+            ],
+            "trailing_stop_enabled": True,
+            "trailing_stop_pct": 9.0,
+            "tp_step_sl_enabled": False,
+            "tp_step_sl_be_offset_pct": 0.0,
+            "hard_sl_pct": 4.0,
+            "exit_mode": "s8_cb45_or_4h613_neg_or_pdd_m25_15m_live",
+            "max_entry_candle_jump_pct": 3.5,
+            "pump_guard_cooldown_hours": 12.0,
+            "trailing_reclaim_bars": 3,
+            "pdd_macd_exit_enabled": True,
+            "pdd_macd_mfe_min_pct": 25.0,
+            "pdd_macd_dd_pct": 4.5,
+            "pdd_macd_key": "15m_12_26_4",
+            "bearish_fvg_gate_enabled": True,
+            "bearish_fvg_timeframes": ["1d", "1h"],
+            "bearish_fvg_max_dist_pct": 3.0,
+            "bearish_fvg_max_age_bars": 100,
+            "bearish_fvg_max_boxes": 10,
+            "daily_shooting_star_gate_enabled": True,
+            "daily_shooting_star_lookback_bars": 2,
+            "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": True,
+            "volume_climax_gate_enabled": True,
+            "volume_climax_h1_rvol": 7.0,
+            "volume_climax_h1_lookback": 3,
+            "volume_climax_d1_rvol": 3.0,
+            "volume_climax_d1_uw_min": 0.45,
+            "volume_climax_d1_lookback": 1,
+            "btc_shock_gate_enabled": True,
+            "btc_shock_window_hours": 12,
+            "btc_shock_drop_pct": -2.5,
+            "btc_shock_cooldown_hours": 8,
+        },
+        "entry_variant": "titan_prime_6m5",
+        "description": "⚡ محرك السكالبينق السريع المستقل — TITAN-SCALP 3/4 (+794.43% خام / +542.23% صافي · 1,261 صفقة · نسبة النجاح 61.9% · معامل الربح PF 1.53 = $1.53 ربح لكل $1 خسارة · أقصى تراجع MDD 4.36% · 21/22 رابحة): نفس دخول ودروع TITAN-PRIME V4.6-6M (5/6) لحظياً مع إغلاق كامل 100% عند هدف +3.0% ووقف خسارة ثابت صلب -4.0% بقرارات ومراكز مستقلة تماماً.",
     },
     "aegis_titan_v1": {
         "strategy_key": "aegis_titan_v1",
@@ -291,7 +342,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "pump_guard_cooldown_hours": 12.0,
         },
         "entry_variant": "aegis_titan",
-        "description": "البطل #2 V4 (+809.68% / +714.68% صافي · PF 2.27 · أقل MDD 3.84% · درع SL -5%): ترقية V4 بحارس PG 4%/12h + نفس دخول وخروج TITAN-PRIME V4 + وقف خسارة ثابت -5.0%.",
+        "description": "البطل #2 V4 (+809.68% خام / +714.68% صافي · معامل الربح PF 2.27 = $2.27 ربح لكل $1 خسارة · أقصى تراجع MDD 3.84% · وقف خسارة -5%): ترقية V4 بحارس PG 4%/12h + نفس دخول وخروج TITAN-PRIME V4 + وقف خسارة ثابت -5.0%.",
     },
     "apex_sniper_v1": {
         "strategy_key": "apex_sniper_v1",
@@ -319,7 +370,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "pump_guard_cooldown_hours": 12.0,
         },
         "entry_variant": "apex_sniper",
-        "description": "البطل #4 V4 (+721.13% · WR 55.14% · ARB +87.25%/94.4% · ENA +97.98%): ترقية V4 بحارس PG 4%/12h + S1 + F08 + 1m_12_26<1h + جني مرحلتين 3.5%/8% (5%+5%) وقفل BE 0% وإبقاء 90% + تريلينق 9% + خروج S8.",
+        "description": "البطل #4 V4 (+721.13% خام · نسبة النجاح 55.1% · ARB +87.25% · ENA +97.98%): ترقية V4 بحارس PG 4%/12h + S1 + F08 + 1m_12_26<1h + جني مرحلتين 3.5%/8% (5%+5%) وقفل تعادل BE 0% وإبقاء 90% + تريلينق 9% + خروج S8.",
     },
 }
 
@@ -350,6 +401,11 @@ _LABEL_TO_KEY["TITAN-PRIME-6M5"] = "titan_prime_6m5_v1"
 _LABEL_TO_KEY["TITAN-6M-5/6"] = "titan_prime_6m5_v1"
 _LABEL_TO_KEY["TITAN-V4.6-6M"] = "titan_prime_6m5_v1"
 _LABEL_TO_KEY["RADAR-TITAN-6M5"] = "titan_prime_6m5_v1"
+_LABEL_TO_KEY["TITAN_SCALP_34"] = "titan_scalp_34_v1"
+_LABEL_TO_KEY["TITAN-SCALP-34"] = "titan_scalp_34_v1"
+_LABEL_TO_KEY["TITAN-SCALP 3/4"] = "titan_scalp_34_v1"
+_LABEL_TO_KEY["⚡ TITAN-SCALP 3/4"] = "titan_scalp_34_v1"
+_LABEL_TO_KEY["RADAR-TITAN-SCALP"] = "titan_scalp_34_v1"
 _LABEL_TO_KEY["AEGIS_TITAN"] = "aegis_titan_v1"
 _LABEL_TO_KEY["AEGIS-TITAN"] = "aegis_titan_v1"
 _LABEL_TO_KEY["APEX_SNIPER"] = "apex_sniper_v1"
@@ -736,6 +792,61 @@ def fast_prefilter_extra_strategies(
     return bool(ppdd_ok)
 
 
+TITAN_INDEPENDENT_COLD_KEYS = frozenset({
+    "titan_prime_6m5_v1",
+    "titan_scalp_34_v1",
+    "titan_prime_v1",
+    "aegis_titan_v1",
+    "apex_sniper_v1",
+})
+
+
+def titan_cold_prefilter_4h(
+    *,
+    c4h: List[Dict[str, Any]],
+    live_close: Optional[float],
+) -> bool:
+    """✅ TITAN-COLD-PROMOTE1 (المرحلة 1 — 4h فقط · <0.1ms في الرام):
+    يفحص شروط 4h الإلزامية في TITAN (4h 12/26/4 > 0 و 4h 6/13/4 > 0 وفوق الصفر + PPDD OB 4h مفتوح)
+    لتصفية ~85% من السوق قبل جلب فريم 1d."""
+    if not c4h or len(c4h) < 35:
+        return False
+    px = float(live_close) if (live_close and live_close > 0) else float(c4h[-1].get("close") or 0.0)
+    if px <= 0.0:
+        return False
+    now_ms_ref = int(time.time() * 1000)
+    cl_4h = _closes_from_candles(c4h, live_close=px, bucket_ms=14_400_000, now_ms=now_ms_ref)
+    m4_12 = _macd_tuple(cl_4h, 12, 26, 4)
+    if not (len(m4_12[2]) > 0 and m4_12[2][-1] > 0.0):
+        return False
+    m4_6 = _macd_tuple(cl_4h, 6, 13, 4)
+    if not (len(m4_6[2]) > 0 and m4_6[2][-1] > 0.0 and m4_6[0][-1] > 0.0):
+        return False
+    ppdd_ok, _ = _ppdd_4h_ok(c4h, live_close=px)
+    return bool(ppdd_ok)
+
+
+def titan_cold_prefilter(
+    *,
+    c4h: List[Dict[str, Any]],
+    c1d: List[Dict[str, Any]],
+    live_close: Optional[float],
+) -> bool:
+    """✅ TITAN-COLD-PROMOTE1 (المرحلة الكاملة 4h + 1d · مستقل 100% عن gate1_ll و EMA 50/100/200):
+    يُرقّي العملة إلى HOT لمحركات TITAN إذا كانت شروط TITAN العليا متحققة (4h MACD + PPDD 4h + 1d MACD > 0)."""
+    if not titan_cold_prefilter_4h(c4h=c4h, live_close=live_close):
+        return False
+    if not c1d or len(c1d) < 35:
+        return False
+    px = float(live_close) if (live_close and live_close > 0) else float(c1d[-1].get("close") or 0.0)
+    if px <= 0.0:
+        return False
+    now_ms_ref = int(time.time() * 1000)
+    cl_1d = _closes_from_candles(c1d, live_close=px, bucket_ms=86_400_000, now_ms=now_ms_ref)
+    m1d_12 = _macd_tuple(cl_1d, 12, 26, 4)
+    return bool(len(m1d_12[2]) > 0 and m1d_12[2][-1] > 0.0)
+
+
 def _pump_guard_ok(c1h: List[Dict[str, Any]], live_close: Optional[float] = None, max_pct: float = 15.0) -> bool:
     """حارس البمب (أقل من +15% خلال آخر 24 ساعة)."""
     if len(c1h) < 25:
@@ -911,7 +1022,7 @@ def evaluate_live_macd_strategies(
     pump_ok = _pump_guard_ok(c1h, live_close=px, max_pct=15.0)
     spike_guard_v4_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=4.0, cooldown_hours=12.0)
     spike_guard_v41_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=3.5, cooldown_hours=12.0)
-    spike_guard_pg5_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=5.0, cooldown_hours=12.0)
+    spike_guard_pg5_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=10.0, cooldown_hours=1.0)
     p25_ok, p25_upper = _trf_p25_bullish(c1m, live_close=px)
 
     # 3أ) حساب ADX(14)/+DI/-DI و EMA(50/100) لحظياً على فريم الساعة (<0.05ms في الرام لـ RM1-p25 V2 A5 و RM1-B4 V2)
@@ -1137,7 +1248,7 @@ def evaluate_live_macd_strategies(
         sk = st["strategy_key"]
         variant = st.get("entry_variant", "titan_prime")
         if variant == "rm1_p25":
-            # ✅ RM1-P25 V2 (A5_UltraClean_V2): قمع RM1-p25 + DI+>DI- + 5 دروع غير ماكدية (PG 5%/12h) + خروج 45د + PDD 15m
+            # ✅ RM1-P25 V2 (A5_UltraClean_V2): قمع RM1-p25 + DI+>DI- + 5 دروع غير ماكدية (PG 10%/1h) + خروج 45د + PDD 15m
             buy_ok = bool(
                 rm1_p25_base_ok and fvg_ok and ss_1d_l3_ok
                 and vol_climax_ok and btc_shock_ok and spike_guard_pg5_ok

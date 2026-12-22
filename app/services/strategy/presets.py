@@ -2915,6 +2915,27 @@ def _build_titan_prime_6m5_preset() -> Dict[str, Any]:
 TITAN_PRIME_6M5_V1: Dict[str, Any] = _build_titan_prime_6m5_preset()
 
 
+def _build_titan_scalp_34_preset() -> Dict[str, Any]:
+    """⚡ TITAN-SCALP 3/4 — محرك السكالبينق السريع المستقل (+794.43% خام / +542.23% صافي · TP +3% 100% / SL -4%)."""
+    from copy import deepcopy
+    p = deepcopy(TITAN_PRIME_6M5_V1)
+    p["name"] = "⚡ TITAN-SCALP 3/4 (TP +3% / SL -4%)"
+    p["description"] = (
+        "⚡ محرك السكالبينق السريع المستقل TITAN-SCALP 3/4 (+794.43% خام / +542.23% صافي · 1,261 صفقة · WR 61.86% · PF 1.53 · MDD 4.36% · 21/22 رابحة): "
+        "نفس دخول ودروع TITAN-PRIME V4.6-6M (5/6) لحظياً مع إغلاق كامل 100% عند +3.0% ووقف خسارة ثابت -4.0%."
+    )
+    if isinstance(p.get("strategy_config"), dict):
+        p["strategy_config"]["name"] = "⚡ TITAN-SCALP 3/4"
+    p["take_profit_percent"] = None
+    p["take_profit_splits"] = [{"gain_percent": 3.0, "size_percent": 100.0}]
+    p["stop_loss_percent"] = 4.0
+    p["tp_step_sl_enabled"] = False
+    return p
+
+
+TITAN_SCALP_34_V1: Dict[str, Any] = _build_titan_scalp_34_preset()
+
+
 def _build_rm1_v2_upgraded_preset(
     *,
     name: str,
@@ -2923,6 +2944,7 @@ def _build_rm1_v2_upgraded_preset(
     adx_min: float,
     relax_ema2: bool,
     relax_no3d: bool,
+    pg_cooldown: float = 12.0,
 ) -> Dict[str, Any]:
     """بناء قوالب RM1-p25 V2 المعتمدة والموثّقة (A5_UltraClean_V2 و B4_No3D_EMA2_ADX15_Exit45m)."""
     from copy import deepcopy
@@ -2934,7 +2956,7 @@ def _build_rm1_v2_upgraded_preset(
     p["trailing_stop_percent"] = 9.0
     p["tp_step_sl_enabled"] = True
     p["max_entry_candle_jump_pct"] = pg_jump
-    p["pump_guard_cooldown_hours"] = 12.0
+    p["pump_guard_cooldown_hours"] = pg_cooldown
     p["trailing_reclaim_gate"] = True
     p["trailing_reclaim_bars"] = 3
     p["pdd_macd_exit_enabled"] = True
@@ -2989,12 +3011,13 @@ def _build_rm1_v2_upgraded_preset(
 
 
 RM1_P25_A5_V2: Dict[str, Any] = _build_rm1_v2_upgraded_preset(
-    name="RM1-P25 V2 🛡️ (A5_UltraClean_V2 · +385.77% خام · PF 2.33 · MDD 2.91%)",
-    description="بطل المسار (أ) المعتمد حيّاً في المحرك: RM1-p25 + (+DI>-DI 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · PG 5%/12h) + جني 5%×5% BE 0% + تريلينق 9% + PDD 15m + خروج 4h+1h 45د.",
-    pg_jump=5.0,
+    name="RM1-P25 V2 🛡️ (A5_UltraClean_V2 · PG 10%/1h)",
+    description="بطل المسار (أ) المعتمد حيّاً في المحرك: RM1-p25 + (+DI>-DI 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · PG 10%/1h) + جني 5%×5% BE 0% + تريلينق 9% + PDD 15m + خروج 4h+1h 45د.",
+    pg_jump=10.0,
     adx_min=20.0,
     relax_ema2=False,
     relax_no3d=False,
+    pg_cooldown=1.0,
 )
 
 RM1_B4_V2: Dict[str, Any] = _build_rm1_v2_upgraded_preset(
@@ -3388,12 +3411,24 @@ def get_presets() -> List[Dict[str, Any]]:
             "payload": TITAN_PRIME_6M5_V1,
             "notes": "قالب TITAN-PRIME V4.6-6M (5/6) المفعّل حيّاً الآن في كامل محركات التداول — خالٍ من 1w_18/2w/1mo ويعمل لحظياً (live).",
         },
+        # ⚡ TITAN-SCALP 3/4 — محرك السكالبينق السريع المستقل (+794.43% خام / +542.23% صافي · TP +3% 100% / SL -4%)
+        {
+            "id": "titan_scalp_34_v1",
+            "title": "⚡ TITAN-SCALP 3/4 (TP +3% / SL -4%) — +794.43% خام / +542.23% صافي — ZERO FEE",
+            "description": "محرك السكالبينق السريع المستقل والمفعّل حيّاً على مستوى المنظومة كلها: "
+                           "نفس دخول ودروع TITAN-PRIME V4.6-6M (5/6) لحظياً (live) مع إغلاق كامل 100% عند +3.0% ووقف خسارة ثابت صلب -4.0%.",
+            "source": "اعتماد صاحب القرار (2026-12-22 · مختبر السكالبينق الرسمي 220 باك-تست على المحرك الحقيقي)",
+            "reference_result": "⚡ نتائج TITAN-SCALP 3/4 المثبتة على المحرك الحقيقي (22 عملة · عمولة 0.20%): "
+                                "إجمالي 22 عملة = +794.43% خام (+542.23% صافي) · 1,261 صفقة (780W/481L · WR 61.86%) · PF 1.53 · MDD 4.36% · 21/22 عملة رابحة خام.",
+            "payload": TITAN_SCALP_34_V1,
+            "notes": "قالب ⚡ TITAN-SCALP 3/4 المفعّل حيّاً الآن بجوار TITAN-6M-5/6 بقرارات ومراكز مستقلة تماماً.",
+        },
         # 🛡️ RM1-P25 V2 (A5_UltraClean_V2) — بطل المسار (أ) المعتمد حيّاً (+385.77% خام / +345.37% صافي · PF 2.33 · MDD 2.91%!)
         {
             "id": "rm1_p25_a5_v2",
             "title": "RM1-P25 V2 🛡️ (A5_UltraClean_V2) — +385.77% خام · PF 2.33 · MDD 2.91% · WR 55.94% — ZERO FEE",
             "description": "النسخة المطوّرة والمعتمدة حيّاً من RM1-p25 (بطل المسار أ · صفر ماكدات جديدة): "
-                           "قمع RM1-p25 الهيكلي + (+DI > -DI على 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · PG 5%/12h) "
+                           "قمع RM1-p25 الهيكلي + (+DI > -DI على 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · PG 10%/1h) "
                            "+ جني 5%×5% وقفل BE 0% + تريلينق 9% + صائد القمم PDD 15m + خروج 4h+1h 45د.",
             "source": "اعتماد صاحب القرار (2026-12-22 · مختبر ترقية RM1-p25 الرسمي · 198 باك-تست على المحرك الحقيقي)",
             "reference_result": "🛡️ نتائج A5_UltraClean_V2 المثبتة على المحرك الحقيقي (22 عملة): "

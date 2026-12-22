@@ -1451,134 +1451,184 @@ class RadarSupervisor:
                     if row is not None:
                         row.bound = sym in bound_map
                         await session.commit()
-        checked = passed = 0
-        for sym in universe:
+        checked = passed = titan_promoted = 0
+        # ✅ TITAN-COLD-PROMOTE1: فحص هل توجد استراتيجية TITAN مستقلة مفعّلة (لا تشترط gate1_ll ولا EMA)
+        from app.services.strategy.live_registry import (
+            TITAN_INDEPENDENT_COLD_KEYS,
+            get_all_live_strategies,
+            titan_cold_prefilter,
+            titan_cold_prefilter_4h,
+        )
+        _cold_all_strats = await get_all_live_strategies()
+        _titan_cold_enabled = any(
+            (st.get("strategy_key") or st.get("key")) in TITAN_INDEPENDENT_COLD_KEYS
+            and (bool(st.get("enabled_spot")) or bool(st.get("enabled_futures")))
+            for st in _cold_all_strats.values()
+        )
+        # ✅ COLD-PARALLEL-SEM3: توازي متوازن (3 عملات بالتوازي) يسرّع الدورة الباردة دون مزاحمة HOT-SNIPER على الـ GIL أو البوابة!
+        cold_sem = asyncio.Semaphore(3)
+
+        async def _eval_one_cold(sym: str) -> None:
+            nonlocal checked, passed, titan_promoted
             if self._stop_flag.is_set():
-                break
+                return
             state = existing.get(sym)
             if state is None:
-                continue
-            self._touch(f"cold:{sym}")
-            # البوابة 1 — LL 15m على النافذة الكبرى + ترقية فورية عند السعر الحي >= ll_level (LL-BREAK-1M-FIX1)
-            g1w = await self._gate1_window(sym, s)
-            _r1m_last = self.ring_read(sym, "1m", limit=1)
-            live_close = (
-                (_r1m_last[-1].get("close") if _r1m_last else None)
-                or (g1w["candles"][-1].get("close") if g1w["candles"] else None)
-            )
-            g1 = await asyncio.to_thread(
-                evaluate_rm1_gate1_ll, g1w["candles"],
-                live_close=live_close, allow_live_break_promote=True, **RM1_LL_PARAMS)
-            g1["window_candles"] = g1w["window_candles"]
-            g1["candles_used"] = g1w["candles_used"]
-            g1["sources"] = g1w["sources"]
-            # ✅ COLD-SKIP-G2: توفير ~90% من طلبات الدورة الباردة — أي عملة باردة
-            # تفشل في البوابة 1 (LL 15m) لا حاجة لجلب 750 شمعة 1h لها ولا فحص EMA!
-            # (العملات التي كانت في الحارة HOT تُفحص لتحديد سبب الطرد الدقيق broke_both/broke_ll_gate).
-            if not g1["passed"] and state.section != "hot":
-                g2 = {
-                    "passed": False, "close": live_close,
-                    "ema_50": None, "ema_100": None, "ema_200": None,
-                    "reason": "skipped_gate1_failed", "ema_values": [],
-                }
-            else:
-                # البوابة 2 — السعر فوق EMA 50/100/200 على 60m (بلا ترتيب — خيط خلفي)
+                return
+            async with cold_sem:
+                if self._stop_flag.is_set():
+                    return
                 try:
-                    g2ring = await self._ensure_ring_rm1(sym, "1h", min_candles=750)
-                    c1h = list(g2ring.candles)
+                    self._touch(f"cold:{sym}")
+                    # البوابة 1 — LL 15m على النافذة الكبرى + ترقية فورية عند السعر الحي >= ll_level (LL-BREAK-1M-FIX1)
+                    g1w = await self._gate1_window(sym, s)
+                    _r1m_last = self.ring_read(sym, "1m", limit=1)
+                    _t1m_c = int((_r1m_last[-1].get("open_time") or 0)) if _r1m_last else 0
+                    _t15_c = int((g1w["candles"][-1].get("open_time") or 0)) if g1w["candles"] else 0
+                    live_close = (
+                        (_r1m_last[-1].get("close") if (_r1m_last and _t1m_c >= _t15_c) else None)
+                        or (g1w["candles"][-1].get("close") if g1w["candles"] else None)
+                    )
+                    g1 = await asyncio.to_thread(
+                        evaluate_rm1_gate1_ll, g1w["candles"],
+                        live_close=live_close, allow_live_break_promote=True, **RM1_LL_PARAMS)
+                    g1["window_candles"] = g1w["window_candles"]
+                    g1["candles_used"] = g1w["candles_used"]
+                    g1["sources"] = g1w["sources"]
+                    # ✅ COLD-SKIP-G2: توفير ~90% من طلبات الدورة الباردة — أي عملة باردة
+                    # تفشل في البوابة 1 (LL 15m) لا حاجة لجلب 750 شمعة 1h لها ولا فحص EMA!
+                    if not g1["passed"] and state.section != "hot":
+                        g2 = {
+                            "passed": False, "close": live_close,
+                            "ema_50": None, "ema_100": None, "ema_200": None,
+                            "reason": "skipped_gate1_failed", "ema_values": [],
+                        }
+                    else:
+                        # البوابة 2 — السعر فوق EMA 50/100/200 على 60m (بلا ترتيب — خيط خلفي)
+                        try:
+                            g2ring = await self._ensure_ring_rm1(sym, "1h", min_candles=750)
+                            c1h = list(g2ring.candles)
+                        except Exception:  # noqa: BLE001
+                            c1h = []
+                        g2 = await asyncio.to_thread(
+                            evaluate_rm1_gate2_ema_price, c1h, live_close=live_close)
+                    await asyncio.sleep(0)
+                    both = bool(g1["passed"] and g2["passed"])
+                    # ✅ TITAN-COLD-PROMOTE1: مسار ترقية مستقل لـ TITAN من COLD→HOT (بفحص 4h أولاً ثم 1d للناجحين فقط)
+                    titan_promote = False
+                    if not both and _titan_cold_enabled:
+                        try:
+                            _r4h = await self._ensure_ring_rm1(sym, "4h", min_candles=120)
+                            _c4h = list(_r4h.candles)
+                            if _c4h and titan_cold_prefilter_4h(c4h=_c4h, live_close=live_close):
+                                _r1d = await self._ensure_ring_rm1(sym, "1d", min_candles=80)
+                                _c1d = list(_r1d.candles)
+                                if _c1d and titan_cold_prefilter(c4h=_c4h, c1d=_c1d, live_close=live_close):
+                                    titan_promote = True
+                        except Exception:  # noqa: BLE001
+                            titan_promote = False
+                    promote_ok = bool(both or titan_promote)
+                    checked += 1
+                    if promote_ok:
+                        passed += 1
+                    if titan_promote:
+                        titan_promoted += 1
+                    now = _utcnow()
+                    gates_detail = {
+                        "profile": RM1_PROFILE,
+                        "checked_at": _iso(now),
+                        "gate1_ll": {k: g1.get(k) for k in (
+                            "passed", "zone_on", "ll_level", "close", "reason",
+                            "window_candles", "candles_used")},
+                        "gate2_ema_price": {k: g2.get(k) for k in (
+                            "passed", "close", "ema_50", "ema_100", "ema_200",
+                            "reason")},
+                        "titan_cold_promote": {
+                            "passed": bool(titan_promote),
+                            "reason": ("titan_4h_1d_ppdd_ok" if titan_promote else "not_matched"),
+                        },
+                    }
+                    g1_info = {
+                        "zone_on": g1.get("zone_on"), "ll_level": g1.get("ll_level"),
+                        "close": g1.get("close"), "checked_at": _iso(now),
+                        "reason": g1.get("reason"),
+                        "candles_used": g1.get("candles_used"),
+                        "window_candles": g1.get("window_candles"),
+                        "pivots_count": len(g1.get("pivots_confirmed_bars") or []),
+                        "sources": g1.get("sources"),
+                    }
+                    g2_info = {
+                        "ema_values": g2.get("ema_values"),
+                        "checked_at": _iso(now), "reason": g2.get("reason"),
+                    }
+                    async with maker() as session:
+                        row = await session.get(RadarCoinState, sym)
+                        if row is None:
+                            return
+                        was_hot = row.section == "hot"
+                        row.gate1_passed = bool(g1["passed"])
+                        row.gate2_passed = bool(g2["passed"])
+                        row.gate1_info = g1_info
+                        row.gate2_info = g2_info
+                        if was_hot and promote_ok:
+                            _merged_gd = dict(getattr(row, "gates_detail", None) or {})
+                            _merged_gd.update(gates_detail)
+                            row.gates_detail = _merged_gd
+                        else:
+                            row.gates_detail = gates_detail
+                        row.last_cold_check_at = now
+                        row.last_gate_eval_at = now
+                        if not was_hot and promote_ok:
+                            row.section = "hot"
+                            row.entered_hot_at = now
+                            row.exited_hot_at = None
+                            _enter_reason = (
+                                "عبور بوابتي rm1_2545: تجاوز قمة أدنى قاع "
+                                "LL 15m + السعر فوق EMA 50/100/200 على 60m "
+                                "(بلا ترتيب)"
+                                if both else
+                                "⚡ عبور مسار TITAN المستقل (4h+1d MACD > 0 + PPDD OB 4h مفتوح · بدون اشتراط LL/EMA)"
+                            )
+                            session.add(RadarHotLog(
+                                symbol=sym, event="entered_hot",
+                                reason=_enter_reason,
+                                gates_snapshot={"gate1": bool(g1["passed"]),
+                                                "gate2": bool(g2["passed"]),
+                                                "titan_cold_promote": bool(titan_promote)},
+                            ))
+                        elif was_hot and not promote_ok:
+                            reason = (
+                                "broke_both" if (not g1["passed"] and not g2["passed"])
+                                else ("broke_ll_gate" if not g1["passed"]
+                                      else "broke_ema_price_gate"))
+                            why_ar = {
+                                "broke_ll_gate":
+                                    "كسر بوابة ١ rm1: إغلاق تحت ll_level (LL-RELOCK1)",
+                                "broke_ema_price_gate":
+                                    "كسر بوابة ٢ rm1: السعر تحت EMA 50/100/200 على 60m",
+                                "broke_both":
+                                    "كسر بوابتي rm1 معاً (LL + EMA)",
+                            }[reason]
+                            row.section = "cold"
+                            row.exited_hot_at = now
+                            session.add(RadarHotLog(
+                                symbol=sym, event="exited_hot", reason=why_ar,
+                                gates_snapshot={"gate1": bool(g1["passed"]),
+                                                "gate2": bool(g2["passed"])},
+                            ))
+                        await session.commit()
+                    if checked % 100 == 0:
+                        logger.info(
+                            "🛰️ R70 دورة باردة rm1 جارية [×3]: %d/%d · مؤهل %d (TITAN %d) · %.0fs",
+                            checked, len(universe), passed, titan_promoted, time.monotonic() - t0)
                 except Exception:  # noqa: BLE001
-                    c1h = []
-                g2 = await asyncio.to_thread(
-                    evaluate_rm1_gate2_ema_price, c1h, live_close=live_close)
-            await asyncio.sleep(0)
-            checked += 1
-            both = bool(g1["passed"] and g2["passed"])
-            if both:
-                passed += 1
-            now = _utcnow()
-            gates_detail = {
-                "profile": RM1_PROFILE,
-                "checked_at": _iso(now),
-                "gate1_ll": {k: g1.get(k) for k in (
-                    "passed", "zone_on", "ll_level", "close", "reason",
-                    "window_candles", "candles_used")},
-                "gate2_ema_price": {k: g2.get(k) for k in (
-                    "passed", "close", "ema_50", "ema_100", "ema_200",
-                    "reason")},
-            }
-            g1_info = {
-                "zone_on": g1.get("zone_on"), "ll_level": g1.get("ll_level"),
-                "close": g1.get("close"), "checked_at": _iso(now),
-                "reason": g1.get("reason"),
-                "candles_used": g1.get("candles_used"),
-                "window_candles": g1.get("window_candles"),
-                "pivots_count": len(g1.get("pivots_confirmed_bars") or []),
-                "sources": g1.get("sources"),
-            }
-            g2_info = {
-                "ema_values": g2.get("ema_values"),
-                "checked_at": _iso(now), "reason": g2.get("reason"),
-            }
-            async with maker() as session:
-                row = await session.get(RadarCoinState, sym)
-                if row is None:
-                    continue
-                was_hot = row.section == "hot"
-                row.gate1_passed = bool(g1["passed"])
-                row.gate2_passed = bool(g2["passed"])
-                row.gate1_info = g1_info
-                row.gate2_info = g2_info
-                # ✅ COLD-PRESERVE-HOT-GATES1: عند بقاء العملة في HOT ندمج G1/G2 فقط
-                # دون مسح نتائج G3..G8 والتريلينق المحسوبة في نبضة HOT (يمنع وميض — وتصفير _prev_all_ok).
-                if was_hot and both:
-                    _merged_gd = dict(getattr(row, "gates_detail", None) or {})
-                    _merged_gd.update(gates_detail)
-                    row.gates_detail = _merged_gd
-                else:
-                    row.gates_detail = gates_detail
-                row.last_cold_check_at = now
-                row.last_gate_eval_at = now
-                if not was_hot and both:
-                    row.section = "hot"
-                    row.entered_hot_at = now
-                    row.exited_hot_at = None
-                    session.add(RadarHotLog(
-                        symbol=sym, event="entered_hot",
-                        reason="عبور بوابتي rm1_2545: تجاوز قمة أدنى قاع "
-                               "LL 15m + السعر فوق EMA 50/100/200 على 60m "
-                               "(بلا ترتيب)",
-                        gates_snapshot={"gate1": bool(g1["passed"]),
-                                        "gate2": bool(g2["passed"])},
-                    ))
-                elif was_hot and not both:
-                    reason = (
-                        "broke_both" if (not g1["passed"] and not g2["passed"])
-                        else ("broke_ll_gate" if not g1["passed"]
-                              else "broke_ema_price_gate"))
-                    why_ar = {
-                        "broke_ll_gate":
-                            "كسر بوابة ١ rm1: إغلاق تحت ll_level (LL-RELOCK1)",
-                        "broke_ema_price_gate":
-                            "كسر بوابة ٢ rm1: السعر تحت EMA 50/100/200 على 60m",
-                        "broke_both":
-                            "كسر بوابتي rm1 معاً (LL + EMA)",
-                    }[reason]
-                    row.section = "cold"
-                    row.exited_hot_at = now
-                    session.add(RadarHotLog(
-                        symbol=sym, event="exited_hot", reason=why_ar,
-                        gates_snapshot={"gate1": bool(g1["passed"]),
-                                        "gate2": bool(g2["passed"])},
-                    ))
-                await session.commit()
-            if checked % 100 == 0:
-                logger.info(
-                    "🛰️ R70 دورة باردة rm1 جارية: %d/%d · مؤهل %d · %.0fs",
-                    checked, len(universe), passed, time.monotonic() - t0)
+                    logger.debug("🛰️ R70 cold eval error for %s", sym, exc_info=True)
+
+        await asyncio.gather(*(_eval_one_cold(sym) for sym in universe), return_exceptions=True)
         logger.info(
-            "🛰️ R70 دورة باردة rm1 اكتملت: %d عملة · مؤهل %d · حار %d · "
+            "🛰️ R70 دورة باردة rm1 اكتملت: %d عملة · مؤهل %d (منها TITAN مستقل %d) · حار %d · "
             "%.1fs · بوابة١ [نافذة %d]: أقل استخدام %d · أخطاء قراءة %d",
-            checked, passed,
+            checked, passed, titan_promoted,
             sum(1 for r in existing.values() if r.section == "hot"),
             time.monotonic() - t0, self._gate1_window_target(),
             self._gate1_min_used if self._gate1_min_used < 10 ** 9 else 0,
@@ -2025,9 +2075,27 @@ class RadarSupervisor:
                 gd = dict(fres.get("gates_detail") or {})
                 gd["profile"] = RM1_PROFILE
                 now = _utcnow()
-                # الطرد الفوري HOT → COLD (كسر 1 أو 2 فقط — §4) مع عدم تفويت إشارة الخروج SELL!
+                # الطرد الفوري HOT → COLD (كسر 1 أو 2 فقط — §4) مع حماية مسار TITAN المستقل وعدم تفويت SELL!
                 lane = fres.get("lane") or {}
+                _titan_keep_hot = False
                 if row.section == "hot" and lane.get("evict"):
+                    from app.services.strategy.live_registry import (
+                        TITAN_INDEPENDENT_COLD_KEYS,
+                        titan_cold_prefilter,
+                    )
+                    _titan_hot_on = any(
+                        (st.get("strategy_key") or st.get("key")) in TITAN_INDEPENDENT_COLD_KEYS
+                        for st in _extra_live_strats
+                    )
+                    if _titan_hot_on and titan_cold_prefilter(
+                        c4h=c4h, c1d=c1d, live_close=_hot_live_close
+                    ):
+                        _titan_keep_hot = True
+                        gd["titan_cold_promote"] = {
+                            "passed": True,
+                            "reason": "titan_4h_1d_ppdd_ok",
+                        }
+                if row.section == "hot" and lane.get("evict") and not _titan_keep_hot:
                     why_ar = {
                         "broke_ll_gate":
                             "كسر بوابة ١ rm1 أثناء الفحص الحي: إغلاق تحت ll_level",
@@ -2079,7 +2147,7 @@ class RadarSupervisor:
                 # نضبط buy_candle_time على last_1m_time حتى لا يرفضها R70FIX9 كمتقادمة لأن الماكد سبق LL/EMA!
                 # ✅ ولا تُبث إشارة خروج SELL أبداً لعملة ليس لها دخول حي أو صفقة مفتوحة!
                 # ✅ MUTE-DISABLED-BUY1: لا تُبث إشارة شراء ولا إشعار شراء لاستراتيجية موقوفة (OFF)
-                if _rm1_v2_enabled and fres.get("buy_signal") and (sym not in open_pos_by_strat.get("rm1_v2", set())):
+                if _rm1_v2_enabled and not _titan_keep_hot and fres.get("buy_signal") and (sym not in open_pos_by_strat.get("rm1_v2", set())):
                     _prev_gd = getattr(row, "gates_detail", None) or {}
                     _prev_all_ok = all(
                         (_prev_gd.get(g) or {}).get("passed") is True
