@@ -126,9 +126,12 @@ def build_backtest_daily_shooting_star_blocked_mask(
     bb_period: int = 20,
     bb_std: float = 2.0,
     atr_period: int = 14,
+    invalidate_above_high: bool = False,
 ) -> np.ndarray:
     """بناء قناع بولياني (طول N مساوٍ لشموع 1m) يحدد عند كل شمعة 1m
     هل الدخول محجوب بظهور 1d Shooting Star + BB_upper خلال آخر lookback_bars يوماً مغلقاً (صفر تسرّب مستقبلي).
+    عند invalidate_above_high=True: إغلاق أي شمعة دقيقة واحدة فوق أعلى قمة لشهاب اليومي النشط (c_1m > ss_high)
+    يُلغي حظر الشهاب لباقي نافذة الـ lookback_bars حتى ظهور شهاب يومي جديد.
     """
     n = len(c_1m)
     blocked = np.zeros(n, dtype=bool)
@@ -161,6 +164,46 @@ def build_backtest_daily_shooting_star_blocked_mask(
     last_closed = np.searchsorted(htf_close_ms, ts_ms + 60_000, side="right") - 1
     valid_idx = last_closed >= 0
     blocked[valid_idx] = rolled[last_closed[valid_idx]]
+
+    if not invalidate_above_high or not np.any(blocked):
+        return blocked
+
+    # لكل يوم مغلق d فيه حظر شهاب نشط، نحدد أعلى قمة ss_high ووقت إغلاق أحدث شهاب ss_end_ms
+    m = len(raw_flags)
+    lb = int(lookback_bars)
+    day_ss_high = np.full(m, np.nan, dtype=np.float64)
+    day_ss_end_ms = np.zeros(m, dtype=np.int64)
+    for d in range(m):
+        if not rolled[d]:
+            continue
+        hi_max = -1.0
+        end_max = 0
+        lo_j = max(0, d - lb + 1)
+        for j in range(lo_j, d + 1):
+            if raw_flags[j]:
+                if hh[j] > hi_max:
+                    hi_max = float(hh[j])
+                if htf_close_ms[j] > end_max:
+                    end_max = int(htf_close_ms[j])
+        if hi_max > 0.0:
+            day_ss_high[d] = hi_max
+            day_ss_end_ms[d] = end_max
+
+    # مسح سببي O(N): بمجرد إغلاق شمعة دقيقة فوق ss_high بعد ss_end_ms يُفك الحظر لباقي نفس الشهاب
+    broken_for_end_ms = -1
+    for i in range(n):
+        if not blocked[i]:
+            continue
+        d = int(last_closed[i])
+        end_ms = int(day_ss_end_ms[d])
+        ss_hi = float(day_ss_high[d])
+        if end_ms <= 0 or not np.isfinite(ss_hi):
+            continue
+        if broken_for_end_ms == end_ms:
+            blocked[i] = False
+        elif int(ts_ms[i]) >= end_ms and float(c_1m[i]) > ss_hi:
+            broken_for_end_ms = end_ms
+            blocked[i] = False
     return blocked
 
 
@@ -172,11 +215,15 @@ def check_live_daily_shooting_star_ok(
     bb_period: int = 20,
     bb_std: float = 2.0,
     atr_period: int = 14,
+    c1m: Optional[List[Dict[str, Any]]] = None,
+    invalidate_above_high: bool = False,
 ) -> Tuple[bool, Optional[Dict[str, Any]]]:
     """فحص فوري في الرام (<0.05ms · صفر نداءات شبكة!) للماسح الحي.
 
     يستخدم الشموع اليومية المغلقة فقط (open_time + 86_400_000 <= now_ms + 60_000) من c1d،
     ويعيد (passed, blocking_info) حيث passed=True يعني لا توجد شمعة 1d Shooting Star + BB_upper مانعة.
+    عند invalidate_above_high=True وتمرير c1m: إذا أغلقت أي شمعة دقيقة مغلقة بعد إغلاق أحدث شهاب
+    فوق أعلى قمة للشهاب (close > ss_high) ⇒ يُلغى المنع ويعيد passed=True.
     """
     if not c1d or lookback_bars <= 0:
         return True, None
@@ -213,14 +260,39 @@ def check_live_daily_shooting_star_ok(
         atr_period=atr_period,
     )
     lb = min(int(lookback_bars), m)
+    active_indices: List[Tuple[int, int]] = []
     for offset in range(1, lb + 1):
         idx = m - offset
         if bool(flags[idx]):
-            return False, {
-                "tf": "1d",
-                "days_ago": offset,
-                "open_time": cts[idx],
-                "high": round(float(h_arr[idx]), 8),
-                "close": round(float(c_arr[idx]), 8),
-            }
-    return True, None
+            active_indices.append((offset, idx))
+    if not active_indices:
+        return True, None
+
+    ss_high = max(float(h_arr[idx]) for _, idx in active_indices)
+    ss_end_ms = max(int(cts[idx]) + _TF_1D_MS for _, idx in active_indices)
+
+    if invalidate_above_high and c1m and ss_high > 0.0:
+        # فحص شموع الدقيقة المغلقة فقط بعد إغلاق أحدث شهاب يومي (صفر استشراف)
+        closed_1m = c1m[:-1] if len(c1m) > 1 else []
+        for bar in closed_1m:
+            bot = int(bar.get("open_time") or bar.get("timestamp") or 0)
+            if bot < ss_end_ms:
+                continue
+            bc = float(bar.get("close") or 0.0)
+            if bc > ss_high:
+                return True, {
+                    "tf": "1d",
+                    "invalidated_by_1m_close": True,
+                    "ss_high": round(ss_high, 8),
+                    "break_close": round(bc, 8),
+                    "break_time": bot,
+                }
+
+    first_offset, first_idx = active_indices[0]
+    return False, {
+        "tf": "1d",
+        "days_ago": first_offset,
+        "open_time": cts[first_idx],
+        "high": round(float(ss_high), 8),
+        "close": round(float(c_arr[first_idx]), 8),
+    }

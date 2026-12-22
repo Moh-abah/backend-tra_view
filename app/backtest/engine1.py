@@ -2320,6 +2320,7 @@ class BacktestEngine:
                 np.asarray(close_prices, dtype=np.float64),
                 lookback_bars=int(getattr(config, "daily_shooting_star_lookback_bars", 2) or 2),
                 bb_std=float(getattr(config, "daily_shooting_star_bb_std", 2.0) or 2.0),
+                invalidate_above_high=bool(getattr(config, "daily_shooting_star_invalidate_above_high", False)),
             )
         # ✅ V4.6 VOL-CLIMAX-GATE1 — بوابة منع الدخول بعد ذروة الحجم الانفجاري (1h L3 + 1d UW L1)
         _vol_climax_gate_enabled: bool = bool(getattr(config, "volume_climax_gate_enabled", False))

@@ -59,8 +59,8 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
     "rm1_p25_v1": {
         "strategy_key": "rm1_p25_v1",
         "radar_label": "RADAR-RM1-P25",
-        "display_name": "RM1-P25 ⚡ (المتوازن p25)",
-        "short_name": "RM1-p25",
+        "display_name": "RM1-P25 V2 🛡️ (A5 UltraClean · +385.77% خام · PF 2.33)",
+        "short_name": "RM1-p25 V2",
         "engine": "macd_matrix_v3",
         "enabled_spot": True,
         "enabled_futures": True,
@@ -69,19 +69,99 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
         "symbol_whitelist": [],
         "risk_profile": {
             "partial_tp_levels": [
-                {"profit_pct": 5.0, "close_pct": 25.0},
-                {"profit_pct": 10.0, "close_pct": 25.0},
-                {"profit_pct": 15.0, "close_pct": 25.0},
+                {"profit_pct": 5.0, "close_pct": 5.0},
             ],
             "trailing_stop_enabled": True,
-            "trailing_stop_pct": 10.0,
-            "tp_step_sl_enabled": False,
+            "trailing_stop_pct": 9.0,
+            "tp_step_sl_enabled": True,
             "tp_step_sl_be_offset_pct": 0.0,
             "hard_sl_pct": None,
-            "exit_mode": "macd_4h_1h_2bars",
+            "exit_mode": "rm1_4h1h_45m_or_pdd_m25_15m_live",
+            "max_entry_candle_jump_pct": 5.0,
+            "pump_guard_cooldown_hours": 12.0,
+            "trailing_reclaim_bars": 3,
+            "pdd_macd_exit_enabled": True,
+            "pdd_macd_mfe_min_pct": 25.0,
+            "pdd_macd_dd_pct": 4.5,
+            "pdd_macd_key": "15m_12_26_4",
+            "bearish_fvg_gate_enabled": True,
+            "bearish_fvg_timeframes": ["1d", "1h"],
+            "bearish_fvg_max_dist_pct": 3.0,
+            "bearish_fvg_max_age_bars": 100,
+            "bearish_fvg_max_boxes": 10,
+            "daily_shooting_star_gate_enabled": True,
+            "daily_shooting_star_lookback_bars": 3,
+            "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": False,
+            "volume_climax_gate_enabled": True,
+            "volume_climax_h1_rvol": 7.0,
+            "volume_climax_h1_lookback": 3,
+            "volume_climax_d1_rvol": 3.0,
+            "volume_climax_d1_uw_min": 0.45,
+            "volume_climax_d1_lookback": 1,
+            "btc_shock_gate_enabled": True,
+            "btc_shock_window_hours": 12,
+            "btc_shock_drop_pct": -2.5,
+            "btc_shock_cooldown_hours": 8,
+            "require_di_bull_1h": True,
         },
         "entry_variant": "rm1_p25",
-        "description": "النسخة المطوّرة من RM1 (ترند p25 السريع · +306.54% على 22 عملة · 18/22 رابحة · PF 1.53 · MDD 4.42%): نفس قمع RM1 ذي الـ 9 بوابات مع ترند فركتالي p25 لالتقاط الاختراقات أبكر في المناطق الصاعدة.",
+        "description": "🛡️ بطل المسار (أ) المعتمد حيّاً — RM1-p25 V2 (A5_UltraClean_V2 · +385.77% خام / +345.37% صافي · WR 55.94% · PF 2.33 · MDD 2.91% · H1 +79.94%): قمع RM1-p25 الهيكلي + (+DI > -DI على 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · PG 5%/12h) + جني 5%×5% وقفل BE 0% + تريلينق 9% + صائد القمم PDD 15m + خروج 4h+1h 45د.",
+    },
+    "rm1_b4_v2": {
+        "strategy_key": "rm1_b4_v2",
+        "radar_label": "RADAR-RM1-B4",
+        "display_name": "RM1-B4 V2 🚀 (موثّقة · No3D + EMA2 + ADX15 · +405.66% خام)",
+        "short_name": "RM1-B4 V2",
+        "engine": "macd_matrix_v3",
+        "enabled_spot": False,
+        "enabled_futures": False,
+        "max_open_positions": None,
+        "quote_per_order": None,
+        "symbol_whitelist": [],
+        "risk_profile": {
+            "partial_tp_levels": [
+                {"profit_pct": 5.0, "close_pct": 5.0},
+            ],
+            "trailing_stop_enabled": True,
+            "trailing_stop_pct": 9.0,
+            "tp_step_sl_enabled": True,
+            "tp_step_sl_be_offset_pct": 0.0,
+            "hard_sl_pct": None,
+            "exit_mode": "rm1_4h1h_45m_or_pdd_m25_15m_live",
+            "max_entry_candle_jump_pct": 4.0,
+            "pump_guard_cooldown_hours": 12.0,
+            "trailing_reclaim_bars": 3,
+            "pdd_macd_exit_enabled": True,
+            "pdd_macd_mfe_min_pct": 25.0,
+            "pdd_macd_dd_pct": 4.5,
+            "pdd_macd_key": "15m_12_26_4",
+            "bearish_fvg_gate_enabled": True,
+            "bearish_fvg_timeframes": ["1d", "1h"],
+            "bearish_fvg_max_dist_pct": 3.0,
+            "bearish_fvg_max_age_bars": 100,
+            "bearish_fvg_max_boxes": 10,
+            "daily_shooting_star_gate_enabled": True,
+            "daily_shooting_star_lookback_bars": 3,
+            "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": False,
+            "volume_climax_gate_enabled": True,
+            "volume_climax_h1_rvol": 7.0,
+            "volume_climax_h1_lookback": 3,
+            "volume_climax_d1_rvol": 3.0,
+            "volume_climax_d1_uw_min": 0.45,
+            "volume_climax_d1_lookback": 1,
+            "btc_shock_gate_enabled": True,
+            "btc_shock_window_hours": 12,
+            "btc_shock_drop_pct": -2.5,
+            "btc_shock_cooldown_hours": 8,
+            "require_di_bull_1h": True,
+            "adx_1h_min": 15.0,
+            "relax_ema2": True,
+            "relax_no3d": True,
+        },
+        "entry_variant": "rm1_b4",
+        "description": "🚀 بطل المسار (ب) الموثّق وجاهز للتشغيل عند الحاجة — RM1-B4 V2 (B4_No3D_EMA2_ADX15_Exit45m · +405.66% خام / +341.86% صافي · 319 صفقة · تداخل 34.5% فقط مع TITAN): بدون 3D MACD (1D+4h+1h فقط) + السعر فوق EMA50/100 (1h) + ADX 1h>15 و(+DI>-DI) + 5 دروع غير ماكدية (PG 4%/12h) + جني 5%×5% BE 0% + تريلينق 9% + PDD 15m + خروج 45د.",
     },
     "titan_prime_v1": {
         "strategy_key": "titan_prime_v1",
@@ -120,6 +200,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "daily_shooting_star_gate_enabled": True,
             "daily_shooting_star_lookback_bars": 2,
             "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": False,
             "volume_climax_gate_enabled": True,
             "volume_climax_h1_rvol": 7.0,
             "volume_climax_h1_lookback": 3,
@@ -170,6 +251,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "daily_shooting_star_gate_enabled": True,
             "daily_shooting_star_lookback_bars": 2,
             "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": True,
             "volume_climax_gate_enabled": True,
             "volume_climax_h1_rvol": 7.0,
             "volume_climax_h1_lookback": 3,
@@ -250,6 +332,11 @@ _LABEL_TO_KEY["RM1_V2"] = "rm1_v2"
 _LABEL_TO_KEY["RM1_P25"] = "rm1_p25_v1"
 _LABEL_TO_KEY["RM1-P25"] = "rm1_p25_v1"
 _LABEL_TO_KEY["RADAR-RM1-P25"] = "rm1_p25_v1"
+_LABEL_TO_KEY["RM1-P25 V2"] = "rm1_p25_v1"
+_LABEL_TO_KEY["RM1_B4"] = "rm1_b4_v2"
+_LABEL_TO_KEY["RM1-B4"] = "rm1_b4_v2"
+_LABEL_TO_KEY["RM1-B4 V2"] = "rm1_b4_v2"
+_LABEL_TO_KEY["RADAR-RM1-B4"] = "rm1_b4_v2"
 _LABEL_TO_KEY["TITAN_PRIME"] = "titan_prime_v1"
 _LABEL_TO_KEY["TITAN-PRIME"] = "titan_prime_v1"
 _LABEL_TO_KEY["TITAN-PRIME-V4.1"] = "titan_prime_v1"
@@ -824,16 +911,76 @@ def evaluate_live_macd_strategies(
     pump_ok = _pump_guard_ok(c1h, live_close=px, max_pct=15.0)
     spike_guard_v4_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=4.0, cooldown_hours=12.0)
     spike_guard_v41_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=3.5, cooldown_hours=12.0)
+    spike_guard_pg5_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=5.0, cooldown_hours=12.0)
     p25_ok, p25_upper = _trf_p25_bullish(c1m, live_close=px)
 
-    # 3ب) بوابات RM1-P25 (نفس قمع RM1 باستبدال p200 بـ p25 — ومطابقة 100% لبوابة lmr_gates الحيّة في الشارت!)
-    rm1_p25_ok = (
+    # 3أ) حساب ADX(14)/+DI/-DI و EMA(50/100) لحظياً على فريم الساعة (<0.05ms في الرام لـ RM1-p25 V2 A5 و RM1-B4 V2)
+    adx_1h_val, pdi_1h_val, mdi_1h_val = 0.0, 0.0, 0.0
+    ema50_1h_val, ema100_1h_val = 0.0, 0.0
+    if c1h and len(c1h) >= 20:
+        _h1 = np.array([float(b.get("high") or 0.0) for b in c1h], dtype=np.float64)
+        _l1 = np.array([float(b.get("low") or 0.0) for b in c1h], dtype=np.float64)
+        _c1 = np.array([float(b.get("close") or 0.0) for b in c1h], dtype=np.float64)
+        if px > 0.0:
+            _c1[-1] = px
+            if px > _h1[-1]:
+                _h1[-1] = px
+            if px < _l1[-1]:
+                _l1[-1] = px
+        _n1 = len(_c1)
+        _tr = np.zeros(_n1, dtype=np.float64)
+        _pdm = np.zeros(_n1, dtype=np.float64)
+        _mdm = np.zeros(_n1, dtype=np.float64)
+        for _k in range(1, _n1):
+            _tr[_k] = max(_h1[_k] - _l1[_k], abs(_h1[_k] - _c1[_k - 1]), abs(_l1[_k] - _c1[_k - 1]))
+            _up = _h1[_k] - _h1[_k - 1]
+            _dn = _l1[_k - 1] - _l1[_k]
+            _pdm[_k] = _up if (_up > _dn and _up > 0.0) else 0.0
+            _mdm[_k] = _dn if (_dn > _up and _dn > 0.0) else 0.0
+        _per = 14
+        _atr_w = float(np.sum(_tr[1:_per + 1]))
+        _p_w = float(np.sum(_pdm[1:_per + 1]))
+        _m_w = float(np.sum(_mdm[1:_per + 1]))
+        _dx_list = []
+        for _k in range(_per + 1, _n1):
+            _atr_w = _atr_w - (_atr_w / _per) + _tr[_k]
+            _p_w = _p_w - (_p_w / _per) + _pdm[_k]
+            _m_w = _m_w - (_m_w / _per) + _mdm[_k]
+            _pdi = (100.0 * _p_w / _atr_w) if _atr_w > 1e-12 else 0.0
+            _mdi = (100.0 * _m_w / _atr_w) if _atr_w > 1e-12 else 0.0
+            _dx = (100.0 * abs(_pdi - _mdi) / (_pdi + _mdi)) if (_pdi + _mdi) > 1e-12 else 0.0
+            _dx_list.append(_dx)
+        if _atr_w > 1e-12:
+            pdi_1h_val = 100.0 * _p_w / _atr_w
+            mdi_1h_val = 100.0 * _m_w / _atr_w
+        if len(_dx_list) >= _per:
+            _adx = float(np.mean(_dx_list[:_per]))
+            for _dxv in _dx_list[_per:]:
+                _adx = ((_adx * (_per - 1)) + _dxv) / _per
+            adx_1h_val = _adx
+        elif _dx_list:
+            adx_1h_val = float(_dx_list[-1])
+        # EMA 50 & EMA 100 على إغلاقات الساعة الحيّة
+        for _span, _tgt in ((50, "e50"), (100, "e100")):
+            _alpha = 2.0 / (_span + 1.0)
+            _e = float(_c1[0])
+            for _cv in _c1[1:]:
+                _e = _alpha * float(_cv) + (1.0 - _alpha) * _e
+            if _tgt == "e50":
+                ema50_1h_val = _e
+            else:
+                ema100_1h_val = _e
+    di_bull_1h_ok = (pdi_1h_val > mdi_1h_val)
+
+    # 3ب) بوابات RM1-P25 الأساسية (يُضاف عليها لاحقاً دروع A5_UltraClean_V2 غير الماكدية + DI+>DI-)
+    rm1_p25_base_ok = (
         p25_ok
         and ppdd_ok
         and _pos(m_4h_12)
         and _pos(m_1h_12)
         and _pos(m_1d_12)
         and _pos(m_3d_5)
+        and di_bull_1h_ok
         and all(
             (gd.get(g) or {}).get("passed") is True
             for g in ("gate1_ll", "gate2_ema_price", "gate3_rsi_hold",
@@ -841,6 +988,19 @@ def evaluate_live_macd_strategies(
                       "gate7_adx_4h", "trailing_reclaim")
         )
         and ((gd.get("gate9_pump_guard") or {}).get("passed", True) is True)
+    )
+    # 3ج) بوابات RM1-B4 V2 الموثّقة (بدون 3D MACD + EMA 50/100 + ADX 1h > 15 + DI+ > DI-)
+    rm1_b4_base_ok = (
+        p25_ok
+        and ppdd_ok
+        and _pos(m_4h_12)
+        and _pos(m_1h_12)
+        and _pos(m_1d_12)
+        and di_bull_1h_ok
+        and (adx_1h_val > 15.0)
+        and (ema50_1h_val > 0.0 and px > ema50_1h_val and ema100_1h_val > 0.0 and px > ema100_1h_val)
+        and ((gd.get("gate1_ll") or {}).get("passed") is True)
+        and ((gd.get("trailing_reclaim") or {}).get("passed") is True)
     )
 
     # 4) شروط S1 الأساسية + التناغم (8/9)
@@ -898,6 +1058,26 @@ def evaluate_live_macd_strategies(
         bb_std=2.0,
         atr_period=14,
     )
+    # ✅ DAILY-SS-INVAL1 لـ TITAN-PRIME V4.6-6M (5/6): إغلاق شمعة دقيقة فوق أعلى 1d Shooting Star يُلغي الحظر!
+    ss_1d_inval_ok, ss_1d_inval_block_info = check_live_daily_shooting_star_ok(
+        c1d=c1d,
+        now_ms=last_1m_ts,
+        lookback_bars=2,
+        bb_period=20,
+        bb_std=2.0,
+        atr_period=14,
+        c1m=c1m,
+        invalidate_above_high=True,
+    )
+    # ✅ DAILY-SS-BB L3 لـ RM1-p25 V2 (A5_UltraClean_V2) و RM1-B4 V2 (3 أيام مغلقة)
+    ss_1d_l3_ok, ss_1d_l3_block_info = check_live_daily_shooting_star_ok(
+        c1d=c1d,
+        now_ms=last_1m_ts,
+        lookback_bars=3,
+        bb_period=20,
+        bb_std=2.0,
+        atr_period=14,
+    )
     # ✅ V4.6 VOL-CLIMAX-GATE1 + BTC-SHOCK-GATE1 (1h RVOL>=7 L3 + 1d UW>=45% RVOL>=3 L1 + BTC 12h<=-2.5% CD 8h)
     from app.services.indicators.v46_guards import (
         check_live_btc_shock_ok,
@@ -921,53 +1101,68 @@ def evaluate_live_macd_strategies(
         cooldown_hours=8,
     )
 
-    # 7) شروط الخروج (S8 للأبطال: 45د سلبية 4h+1h أو 5د سلبية 4h_6<0+1h_6 · و2د لـ RM1-P25 — مطابق 100% للباك-تست!)
+    # 7) شروط الخروج (S8 للأبطال: 45د سلبية 4h+1h أو 5د سلبية 4h_6<0+1h_6 · ولـ RM1-P25 V2 & B4: 45د 4h+1h + PDD 15m!)
     s8_exit_fired = False
-    rm1_exit_fired = False
+    rm1_45m_exit_fired = False
     need_any_exit = bool(exit_watch_keys)
     if need_any_exit:
         now_mono = time.monotonic()
         both_12_neg = (not _pos(m_4h_12)) and (not _pos(m_1h_12))
-        rm1_exit_fired = _check_exit_streak(sym_u, "rm1_4h1h_2m", both_12_neg, 120.0, now_mono)
         s8_branch_a = _check_exit_streak(sym_u, "s8_4h1h_45m", both_12_neg, 45.0 * 60.0, now_mono)
+        rm1_45m_exit_fired = s8_branch_a
         fast_4h_neg = (float(m_4h_6[0][-1]) < 0.0) and (not _pos(m_1h_6))
         s8_branch_b = _check_exit_streak(sym_u, "s8_4h6_5m", fast_4h_neg, 5.0 * 60.0, now_mono)
         s8_exit_fired = bool(s8_branch_a or s8_branch_b)
     else:
         _clear_exit_streaks(sym_u)
 
+    def _check_pdd_15m_live(sk_key: str, st_cfg: Dict[str, Any]) -> bool:
+        if not (exit_watch_keys and (sk_key in exit_watch_keys) and open_pos_peaks):
+            return False
+        _pk_info = open_pos_peaks.get((sym_u, sk_key))
+        if not _pk_info:
+            return False
+        _ep, _hp = float(_pk_info[0] or 0.0), float(_pk_info[1] or 0.0)
+        _peak = max(_hp, px)
+        if _ep <= 0.0 or _peak <= 0.0:
+            return False
+        _rp_st = st_cfg.get("risk_profile") or {}
+        _mfe_min = float(_rp_st.get("pdd_macd_mfe_min_pct") or 25.0)
+        _dd_min = float(_rp_st.get("pdd_macd_dd_pct") or 4.5)
+        _mfe_pct = (_peak - _ep) / _ep * 100.0
+        _dd_pct = (_peak - px) / _peak * 100.0
+        return bool(_mfe_pct >= _mfe_min and _dd_pct >= _dd_min and (not _pos(m_15m_12)))
+
     for st in active_for_sym:
         sk = st["strategy_key"]
         variant = st.get("entry_variant", "titan_prime")
         if variant == "rm1_p25":
-            buy_ok = bool(rm1_p25_ok)
-            sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and rm1_exit_fired)
+            # ✅ RM1-P25 V2 (A5_UltraClean_V2): قمع RM1-p25 + DI+>DI- + 5 دروع غير ماكدية (PG 5%/12h) + خروج 45د + PDD 15m
+            buy_ok = bool(
+                rm1_p25_base_ok and fvg_ok and ss_1d_l3_ok
+                and vol_climax_ok and btc_shock_ok and spike_guard_pg5_ok
+            )
+            pdd_exit_fired = _check_pdd_15m_live(sk, st)
+            sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
+        elif variant == "rm1_b4":
+            # ✅ RM1-B4 V2 (B4_No3D_EMA2_ADX15_Exit45m · موثّقة): 1D+4h+1h (بدون 3D) + EMA50/100 + ADX>15 + DI+>DI- + PG 4%/12h + 5 دروع + خروج 45د + PDD 15m
+            buy_ok = bool(
+                rm1_b4_base_ok and fvg_ok and ss_1d_l3_ok
+                and vol_climax_ok and btc_shock_ok and spike_guard_v4_ok
+            )
+            pdd_exit_fired = _check_pdd_15m_live(sk, st)
+            sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
         elif variant in ("titan_prime", "titan_prime_6m5"):
             # ✅ TITAN-PRIME V4.6 (مؤرشفة 8/9) أو TITAN-PRIME V4.6-6M (5/6 الحية الجديدة · بدون 1w_18/2w/1mo نهائياً):
-            #   • الدخول: دروع V4.6 الكاملة (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + H5 + H2b + F08 + PPDD bb2 + p25)
-            #   • الخروج: S8 (45د/5د) أو صائد القمم PDD_MACD الحيّ (MFE>=25% + تراجع>=4.5% + سلبية ماكد 15m 12/26/4 لحظياً!)
             _s1_use = s1_6m5_ok if variant == "titan_prime_6m5" else s1_ok
+            _ss_use = ss_1d_inval_ok if variant == "titan_prime_6m5" else ss_1d_ok
             buy_ok = bool(
                 ppdd_bb2_ok and spike_guard_v41_ok and p25_ok
                 and _s1_use and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
-                and v41_h5_ok and v41_h2b_ok and fvg_ok and ss_1d_ok
+                and v41_h5_ok and v41_h2b_ok and fvg_ok and _ss_use
                 and vol_climax_ok and btc_shock_ok
             )
-            pdd_exit_fired = False
-            if exit_watch_keys and (sk in exit_watch_keys) and open_pos_peaks:
-                _pk_info = open_pos_peaks.get((sym_u, sk))
-                if _pk_info:
-                    _ep, _hp = float(_pk_info[0] or 0.0), float(_pk_info[1] or 0.0)
-                    _peak = max(_hp, px)
-                    if _ep > 0.0 and _peak > 0.0:
-                        _rp_st = st.get("risk_profile") or {}
-                        _mfe_min = float(_rp_st.get("pdd_macd_mfe_min_pct") or 25.0)
-                        _dd_min = float(_rp_st.get("pdd_macd_dd_pct") or 4.5)
-                        _mfe_pct = (_peak - _ep) / _ep * 100.0
-                        _dd_pct = (_peak - px) / _peak * 100.0
-                        # قراءة ماكد 15m (12/26/4) لحظياً (live) مع السعر الحي px!
-                        if _mfe_pct >= _mfe_min and _dd_pct >= _dd_min and (not _pos(m_15m_12)):
-                            pdd_exit_fired = True
+            pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (s8_exit_fired or pdd_exit_fired))
         elif variant == "aegis_titan":
             buy_ok = bool(ppdd_ok and spike_guard_v4_ok and p25_ok and s1_ok and f08_ok and gate_1m_lt_1h and gate_1m5m_pos)
@@ -1002,8 +1197,8 @@ def evaluate_live_macd_strategies(
                 "v41_h2b_ok": v41_h2b_ok,
                 "fvg_ok": fvg_ok,
                 "fvg_block": fvg_block_info,
-                "ss_1d_ok": ss_1d_ok,
-                "ss_1d_block": ss_1d_block_info,
+                "ss_1d_ok": ss_1d_inval_ok if variant == "titan_prime_6m5" else ss_1d_ok,
+                "ss_1d_block": ss_1d_inval_block_info if variant == "titan_prime_6m5" else ss_1d_block_info,
                 "vol_climax_ok": vol_climax_ok,
                 "vol_climax_block": vol_climax_block_info,
                 "btc_shock_ok": btc_shock_ok,

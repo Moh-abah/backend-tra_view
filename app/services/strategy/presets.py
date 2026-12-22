@@ -2904,6 +2904,7 @@ def _build_titan_prime_6m5_preset() -> Dict[str, Any]:
         {"left": "3d_12_26_4", "op": "is_positive"},
         {"left": "1w_6_13_4", "op": "is_positive"},
     ]
+    p["daily_shooting_star_invalidate_above_high"] = True
     for r in p.get("macd_matrix_entry_rules") or []:
         if isinstance(r, dict) and r.get("mode") == "min_pass":
             r["min_pass"] = 5
@@ -2912,6 +2913,98 @@ def _build_titan_prime_6m5_preset() -> Dict[str, Any]:
 
 
 TITAN_PRIME_6M5_V1: Dict[str, Any] = _build_titan_prime_6m5_preset()
+
+
+def _build_rm1_v2_upgraded_preset(
+    *,
+    name: str,
+    description: str,
+    pg_jump: float,
+    adx_min: float,
+    relax_ema2: bool,
+    relax_no3d: bool,
+) -> Dict[str, Any]:
+    """بناء قوالب RM1-p25 V2 المعتمدة والموثّقة (A5_UltraClean_V2 و B4_No3D_EMA2_ADX15_Exit45m)."""
+    from copy import deepcopy
+    p = deepcopy(RM1_V2_LIVE_CHAMPION)
+    p["name"] = name
+    p["description"] = description
+    p["stop_loss_percent"] = None
+    p["take_profit_splits"] = [{"gain_percent": 5.0, "size_percent": 5.0}]
+    p["trailing_stop_percent"] = 9.0
+    p["tp_step_sl_enabled"] = True
+    p["max_entry_candle_jump_pct"] = pg_jump
+    p["pump_guard_cooldown_hours"] = 12.0
+    p["trailing_reclaim_gate"] = True
+    p["trailing_reclaim_bars"] = 3
+    p["pdd_macd_exit_enabled"] = True
+    p["pdd_macd_mfe_min_pct"] = 25.0
+    p["pdd_macd_dd_pct"] = 4.5
+    p["pdd_macd_key"] = "15m_12_26_4"
+    p["bearish_fvg_gate_enabled"] = True
+    p["bearish_fvg_timeframes"] = ["1d", "1h"]
+    p["bearish_fvg_max_dist_pct"] = 3.0
+    p["bearish_fvg_max_age_bars"] = 100
+    p["bearish_fvg_max_boxes"] = 10
+    p["daily_shooting_star_gate_enabled"] = True
+    p["daily_shooting_star_lookback_bars"] = 3
+    p["daily_shooting_star_bb_std"] = 2.0
+    p["daily_shooting_star_invalidate_above_high"] = False
+    p["volume_climax_gate_enabled"] = True
+    p["volume_climax_h1_rvol"] = 7.0
+    p["volume_climax_h1_lookback"] = 3
+    p["volume_climax_d1_rvol"] = 3.0
+    p["volume_climax_d1_uw_min"] = 0.45
+    p["volume_climax_d1_lookback"] = 1
+    p["btc_shock_gate_enabled"] = True
+    p["btc_shock_window_hours"] = 12
+    p["btc_shock_drop_pct"] = -2.5
+    p["btc_shock_cooldown_hours"] = 8
+
+    sc = p.get("strategy_config") or {}
+    sc["name"] = name
+    for ind in sc.get("indicators") or []:
+        if ind.get("name") == "lmr_gates":
+            ind["params"]["exit_macd_neg_bars"] = 45
+            if relax_no3d:
+                ind["params"]["macd_upper_timeframe"] = "1D"
+                ind["params"]["macd_upper_fast"] = 12
+                ind["params"]["macd_upper_slow"] = 26
+                ind["params"]["macd_upper_signal"] = 4
+        elif ind.get("name") == "zigzag_fib_e2e_trendy_quantum_ema" and relax_ema2:
+            ind["params"]["ema_lengths"] = [50, 100]
+    for g in sc.get("execution_gates") or []:
+        if g.get("column") == "ind_adx_1h_value":
+            g["value"] = adx_min
+    sc.setdefault("execution_gates", []).append({
+        "enabled": True,
+        "on": "entry",
+        "side": "long",
+        "column": "ind_adx_1h_pdi_gt_mdi",
+        "require": "value_above",
+        "value": 0.5,
+        "name": "ADX-1H-DI-BULL",
+    })
+    return p
+
+
+RM1_P25_A5_V2: Dict[str, Any] = _build_rm1_v2_upgraded_preset(
+    name="RM1-P25 V2 🛡️ (A5_UltraClean_V2 · +385.77% خام · PF 2.33 · MDD 2.91%)",
+    description="بطل المسار (أ) المعتمد حيّاً في المحرك: RM1-p25 + (+DI>-DI 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · PG 5%/12h) + جني 5%×5% BE 0% + تريلينق 9% + PDD 15m + خروج 4h+1h 45د.",
+    pg_jump=5.0,
+    adx_min=20.0,
+    relax_ema2=False,
+    relax_no3d=False,
+)
+
+RM1_B4_V2: Dict[str, Any] = _build_rm1_v2_upgraded_preset(
+    name="RM1-B4 V2 🚀 (B4_No3D_EMA2_ADX15_Exit45m · +405.66% خام · تداخل 34.5%)",
+    description="بطل المسار (ب) الموثّق وجاهز للتفعيل عند الحاجة: بدون 3D MACD (1D+4h+1h) + EMA50/100 + ADX 1h>15 مع (+DI>-DI) + 5 دروع غير ماكدية (PG 4%/12h) + جني 5%×5% BE 0% + تريلينق 9% + PDD 15m + خروج 45د.",
+    pg_jump=4.0,
+    adx_min=15.0,
+    relax_ema2=True,
+    relax_no3d=True,
+)
 
 
 def get_presets() -> List[Dict[str, Any]]:
@@ -3294,5 +3387,33 @@ def get_presets() -> List[Dict[str, Any]]:
                                 "ARB +93.12% · ENA +81.91% · NEAR +45.35% · HBAR +39.69% · AAVE +25.76% · يعمل بسلاسة على العملات الحديثة!",
             "payload": TITAN_PRIME_6M5_V1,
             "notes": "قالب TITAN-PRIME V4.6-6M (5/6) المفعّل حيّاً الآن في كامل محركات التداول — خالٍ من 1w_18/2w/1mo ويعمل لحظياً (live).",
+        },
+        # 🛡️ RM1-P25 V2 (A5_UltraClean_V2) — بطل المسار (أ) المعتمد حيّاً (+385.77% خام / +345.37% صافي · PF 2.33 · MDD 2.91%!)
+        {
+            "id": "rm1_p25_a5_v2",
+            "title": "RM1-P25 V2 🛡️ (A5_UltraClean_V2) — +385.77% خام · PF 2.33 · MDD 2.91% · WR 55.94% — ZERO FEE",
+            "description": "النسخة المطوّرة والمعتمدة حيّاً من RM1-p25 (بطل المسار أ · صفر ماكدات جديدة): "
+                           "قمع RM1-p25 الهيكلي + (+DI > -DI على 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · PG 5%/12h) "
+                           "+ جني 5%×5% وقفل BE 0% + تريلينق 9% + صائد القمم PDD 15m + خروج 4h+1h 45د.",
+            "source": "اعتماد صاحب القرار (2026-12-22 · مختبر ترقية RM1-p25 الرسمي · 198 باك-تست على المحرك الحقيقي)",
+            "reference_result": "🛡️ نتائج A5_UltraClean_V2 المثبتة على المحرك الحقيقي (22 عملة): "
+                                "خام +385.77% (+85.78% فوق RM1-p25!) · صافي +345.37% (+111.18%!) · 202 صفقة · WR 55.94% (+12.47%!) · "
+                                "PF 2.33 (+0.81!) · MDD 2.91% (-34%!) · H1 +79.94% (كان -7.41%!) · 18/22 رابحة · MANTA +33.16% (+72.5% تحسّن!).",
+            "payload": RM1_P25_A5_V2,
+            "notes": "قالب RM1-p25 V2 (A5_UltraClean_V2) المعتمد والمفعّل حيّاً الآن في كامل محركات التداول.",
+        },
+        # 🚀 RM1-B4 V2 (B4_No3D_EMA2_ADX15_Exit45m) — بطل المسار (ب) الموثّق (+405.66% خام · 319 صفقة · تداخل 34.5% فقط مع TITAN!)
+        {
+            "id": "rm1_b4_v2",
+            "title": "RM1-B4 V2 🚀 (B4_No3D_EMA2_ADX15 · موثّقة) — +405.66% خام · 319 صفقة · تداخل 34.5% — ZERO FEE",
+            "description": "بطل المسار (ب) الموثّق وجاهز للتفعيل بضغطة زر عند الحاجة (فرص أكثر + بُعد مستقل عن TITAN): "
+                           "بدون 3D MACD (1D+4h+1h فقط) + السعر فوق EMA50/100 (1h) + ADX 1h>15 مع (+DI>-DI) "
+                           "+ 5 دروع غير ماكدية (PG 4%/12h) + جني 5%×5% وقفل BE 0% + تريلينق 9% + PDD 15m + خروج 45د.",
+            "source": "توثيق صاحب القرار (2026-12-22 · مختبر ترقية RM1-p25 الرسمي · بطل المسار ب)",
+            "reference_result": "🚀 نتائج B4_No3D_EMA2_ADX15 المثبتة على المحرك الحقيقي (22 عملة): "
+                                "أعلى خام +405.66% (+105.67% فوق RM1-p25!) · صافي +341.86% (+107.67%!) · 319 صفقة (97% فرص!) · "
+                                "WR 48.28% · PF 1.77 · تداخل 34.5% فقط مع TITAN-6M-5/6 (40 صفقة رابحة فريدة!) · INIT +51.76% · ARB +59.33% · NEAR +47.49%.",
+            "payload": RM1_B4_V2,
+            "notes": "قالب RM1-B4 V2 موثّق بالكامل في المحرك والكتالوج (OFF افتراضياً — جاهز للتشغيل الفوري عند الحاجة).",
         },
     ]

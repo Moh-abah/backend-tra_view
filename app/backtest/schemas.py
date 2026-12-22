@@ -845,6 +845,10 @@ class BacktestConfig(BaseModel):
         le=4.0,
         description="DAILY-SS-BB-GATE1: معامل الانحراف المعياري لخط البولنجر العلوي اليومي (افتراضياً 2.0).",
     )
+    daily_shooting_star_invalidate_above_high: bool = Field(
+        False,
+        description="DAILY-SS-INVAL1: عند True، إغلاق أي شمعة دقيقة واحدة فوق أعلى قمة لشمعة 1d Shooting Star يُلغي حظرها لباقي نافذة L.",
+    )
     # ✅ V4.6 VOL-CLIMAX-GATE1 — بوابة منع الشراء بعد ذروة الحجم الانفجاري (1h L3 + 1d UW L1 · افتراضياً False = بت-بت):
     volume_climax_gate_enabled: bool = Field(
         False,
