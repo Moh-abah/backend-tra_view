@@ -2930,6 +2930,8 @@ def _build_titan_scalp_34_preset() -> Dict[str, Any]:
     p["take_profit_splits"] = [{"gain_percent": 3.0, "size_percent": 100.0}]
     p["stop_loss_percent"] = 4.0
     p["tp_step_sl_enabled"] = False
+    p["max_entry_candle_jump_pct"] = 3.5
+    p["pump_guard_cooldown_hours"] = 1.0
     return p
 
 

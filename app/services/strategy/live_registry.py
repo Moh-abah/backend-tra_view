@@ -269,7 +269,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
     "titan_scalp_34_v1": {
         "strategy_key": "titan_scalp_34_v1",
         "radar_label": "RADAR-TITAN-SCALP",
-        "display_name": "⚡ TITAN-SCALP 3/4 (سكالبينق تايتن · TP +3% / SL -4% · +794.43%)",
+        "display_name": "⚡ TITAN-SCALP 3/4 (سكالبينق تايتن · TP +3% / SL -4% · PG 3.5%/1h · +823.95%)",
         "short_name": "⚡ TITAN-SCALP 3/4",
         "engine": "macd_matrix_v3",
         "enabled_spot": True,
@@ -288,7 +288,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "hard_sl_pct": 4.0,
             "exit_mode": "s8_cb45_or_4h613_neg_or_pdd_m25_15m_live",
             "max_entry_candle_jump_pct": 3.5,
-            "pump_guard_cooldown_hours": 12.0,
+            "pump_guard_cooldown_hours": 1.0,
             "trailing_reclaim_bars": 3,
             "pdd_macd_exit_enabled": True,
             "pdd_macd_mfe_min_pct": 25.0,
@@ -315,7 +315,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "btc_shock_cooldown_hours": 8,
         },
         "entry_variant": "titan_prime_6m5",
-        "description": "⚡ محرك السكالبينق السريع المستقل — TITAN-SCALP 3/4 (+794.43% خام / +542.23% صافي · 1,261 صفقة · نسبة النجاح 61.9% · معامل الربح PF 1.53 = $1.53 ربح لكل $1 خسارة · أقصى تراجع MDD 4.36% · 21/22 رابحة): نفس دخول ودروع TITAN-PRIME V4.6-6M (5/6) لحظياً مع إغلاق كامل 100% عند هدف +3.0% ووقف خسارة ثابت صلب -4.0% بقرارات ومراكز مستقلة تماماً.",
+        "description": "⚡ محرك السكالبينق السريع المستقل — TITAN-SCALP 3/4 (+823.95% خام / +562.75% صافي · 1,306 صفقة · نسبة النجاح 62.0% · معامل الربح PF 1.53 = $1.53 ربح لكل $1 خسارة · أقصى تراجع MDD 4.42% · 21/22 رابحة · حارس قفزات PG 3.5%/1h): نفس دخول ودروع TITAN-PRIME V4.6-6M (5/6) لحظياً مع حظر قفزات ساعة واحدة فقط وإغلاق كامل 100% عند هدف +3.0% ووقف خسارة ثابت صلب -4.0% بقرارات ومراكز مستقلة تماماً.",
     },
     "aegis_titan_v1": {
         "strategy_key": "aegis_titan_v1",
@@ -488,7 +488,7 @@ def invalidate_strategy_cache() -> None:
 
 
 def get_all_live_strategies_sync(force: bool = False) -> Dict[str, Dict[str, Any]]:
-    """قراءة سريعة (Cached 2s) لجميع الاستراتيجيات الحية — مناسبة لخيط  المتزامن."""
+    """قراءة سريعة (Cached 2s) لجميع الاستراتيجيات الحية — مناسبة لخيط الفيوتشر المتزامن."""
     global _cfg_cache_ts, _cfg_cache_val
     now = time.monotonic()
     if not force and _cfg_cache_val is not None and (now - _cfg_cache_ts) < _CFG_CACHE_TTL_SEC:
@@ -1038,6 +1038,7 @@ def evaluate_live_macd_strategies(
     pump_ok = _pump_guard_ok(c1h, live_close=px, max_pct=15.0)
     spike_guard_v4_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=4.0, cooldown_hours=12.0)
     spike_guard_v41_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=3.5, cooldown_hours=12.0)
+    spike_guard_scalp_1h_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=3.5, cooldown_hours=1.0)
     spike_guard_pg5_ok = _spike_guard_v4_ok(c1m, live_close=px, max_jump_pct=10.0, cooldown_hours=1.0)
     p25_ok, p25_upper = _trf_p25_bullish(c1m, live_close=px)
 
@@ -1293,11 +1294,12 @@ def evaluate_live_macd_strategies(
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
         elif variant in ("titan_prime", "titan_prime_6m5"):
-            # ✅ TITAN-PRIME V4.6 (مؤرشفة 8/9) أو TITAN-PRIME V4.6-6M (5/6 الحية الجديدة · بدون 1w_18/2w/1mo نهائياً):
+            # ✅ TITAN-PRIME V4.6 (مؤرشفة 8/9) أو TITAN-PRIME V4.6-6M (5/6 · PG 3.5%/12h) أو TITAN-SCALP 3/4 (PG 3.5%/1h):
             _s1_use = s1_6m5_ok if variant == "titan_prime_6m5" else s1_ok
             _ss_use = ss_1d_inval_ok if variant == "titan_prime_6m5" else ss_1d_ok
+            _pg_use = spike_guard_scalp_1h_ok if sk == "titan_scalp_34_v1" else spike_guard_v41_ok
             buy_ok = bool(
-                ppdd_bb2_ok and spike_guard_v41_ok and p25_ok
+                ppdd_bb2_ok and _pg_use and p25_ok
                 and _s1_use and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
                 and v41_h5_ok and v41_h2b_ok and fvg_ok and _ss_use
                 and vol_climax_ok and btc_shock_ok
