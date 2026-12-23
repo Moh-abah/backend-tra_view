@@ -1028,20 +1028,62 @@ def lmr_gates(
             & ~np.isnan(up_sig) & ~np.isnan(lo_sig)
             & (up_line > up_sig) & (lo_line > lo_sig)
         )
+    # ✅ NEW-LISTING-GRACE2 (قرار المالك 2026-12-23): فريمات 1D و3D (≥ يومي)
+    # تُتجاوز تلقائياً عند عدم تكوّنها بسبب حداثة الإدراج (بشرط تكوّن فريم 4h وإيجابيته):
+    #   - إذا غاب 3D فقط بينما 1D متكوّن ← يُكتفى بشروط 1D الإلزامية.
+    #   - إذا غاب 1D أيضاً بسبب حداثة الإدراج بينما 4h متكوّن وإيجابي ← يُتجاوز 1D/3D ويُكتفى بـ 4h وما دونه.
+    _u_ms = int(u_res.get("step_ms") or 0) if isinstance(u_res, dict) else 0
+    _l_ms = int(l_res.get("step_ms") or 0) if isinstance(l_res, dict) else 0
+    if _u_ms > 86_400_000:
+        _up_missing = np.isnan(up_line) | (np.isnan(up_sig) if _m_req_sig else False)
+        _lo_ok = ~np.isnan(lo_line)
+        if _m_req_pos:
+            _lo_ok = _lo_ok & (lo_line > 0.0)
+        if _m_req_sig:
+            _lo_ok = _lo_ok & ~np.isnan(lo_sig) & (lo_line > lo_sig)
+        _macd_ok_bool = _macd_ok_bool | (_up_missing & _lo_ok)
+    if _l_ms >= 86_400_000:
+        _lo_missing = np.isnan(lo_line) | (np.isnan(lo_sig) if _m_req_sig else False)
+        if en_on:
+            # إثبات تكوّن 4h و1h (صحة الجلب لا فشل API)
+            _h4_ready = ~np.isnan(en1_line) & ~np.isnan(en1_sig) & (en_ok_np > 0.5)
+            _macd_ok_bool = _macd_ok_bool | (_lo_missing & _h4_ready)
     macd_ok_np = _macd_ok_bool.astype(float)
-    # ✅ LMR-RSI-MA1: إيجابية الـ RSI فوق الـ MA (للدخول والتظليل فقط — لا يؤثر على الخروج الفوري)
+    # ✅ LMR-RSI-MA1 + NEW-LISTING-GRACE2: إيجابية الـ RSI فوق الـ MA مع تجاوز RSI 1D / RSI_MA 1D
+    # غير المتكوّن بعد بسبب حداثة الإدراج (بشرط تكوّن فريم 4h و1H RSI إثباتاً لصحة الجلب لا فشل API).
+    _r_ms = int(r_res.get("step_ms") or 0) if isinstance(r_res, dict) else 0
+    _h4_formed_mask = (~np.isnan(en1_line) & ~np.isnan(en1_sig)) if en_on else np.zeros(N, dtype=bool)
     if rc_on:
         _ma_vld = ~np.isnan(rc_fast_v) & ~np.isnan(rc_fast_ma) & ~np.isnan(rc_slow_v) & ~np.isnan(rc_slow_ma)
-        rsi_ma_ok_np = (_ma_vld & (rc_fast_v > rc_fast_ma) & (rc_slow_v > rc_slow_ma)).astype(float)
+        _ma_ok_b = _ma_vld & (rc_fast_v > rc_fast_ma) & (rc_slow_v > rc_slow_ma)
+        if _r_ms >= 86_400_000 and en_on:
+            _slow_unformed = np.isnan(rc_slow_v) | np.isnan(rc_slow_ma)
+            _fast_ok = ~np.isnan(rc_fast_v) & ~np.isnan(rc_fast_ma) & (rc_fast_v > rc_fast_ma)
+            _ma_ok_b = _ma_ok_b | (_slow_unformed & _h4_formed_mask & _fast_ok)
+            # عند غياب RSI 1D كلياً أو غياب MAه بسبب حداثة الإدراج، نكتفي بـ 1H RSI > 50 و1H RSI > MA
+            _rc_grace = _slow_unformed & _h4_formed_mask & _fast_ok & (rc_fast_v > r_lvl)
+            rc_ok_np = np.where(_rc_grace, 1.0, rc_ok_np)
+        rsi_ma_ok_np = _ma_ok_b.astype(float)
     else:
         _ma_vld = ~np.isnan(rsi_v) & ~np.isnan(rsi_ma)
-        rsi_ma_ok_np = (_ma_vld & (rsi_v > rsi_ma)).astype(float)
+        _ma_ok_b = _ma_vld & (rsi_v > rsi_ma)
+        if _r_ms >= 86_400_000 and en_on:
+            _ma_ok_b = _ma_ok_b | ((~_ma_vld) & _h4_formed_mask)
+        rsi_ma_ok_np = _ma_ok_b.astype(float)
     if warmup_neutral:
         rsi_ma_ok_np = np.where(~_ma_vld, 1.0, rsi_ma_ok_np)
-    rsi_above_np = (
+    _rsi_abv_b = (
         ~np.isnan(rsi_v) & (rsi_v > r_lvl)
         & ((rsi_ma_ok_np > 0.5) if _r_req_ma else True)
-    ).astype(float)
+    )
+    if _r_ms >= 86_400_000 and en_on:
+        if rc_on:
+            _slow_unformed = np.isnan(rc_slow_v) | np.isnan(rc_slow_ma)
+            _fast_abv = ~np.isnan(rc_fast_v) & (rc_fast_v > r_lvl) & ((rsi_ma_ok_np > 0.5) if _r_req_ma else True)
+            _rsi_abv_b = _rsi_abv_b | (_slow_unformed & _h4_formed_mask & _fast_abv)
+        else:
+            _rsi_abv_b = _rsi_abv_b | (np.isnan(rsi_v) & _h4_formed_mask)
+    rsi_above_np = _rsi_abv_b.astype(float)
     if warmup_neutral:
         # حياد الإحماء (غير افتراضي): القيم الغائبة لا تحجب — عقد mtf_gates
         miss = (np.isnan(up_line) | np.isnan(lo_line) | np.isnan(rsi_v))

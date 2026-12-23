@@ -836,8 +836,12 @@ def titan_cold_prefilter(
     يُرقّي العملة إلى HOT لمحركات TITAN إذا كانت شروط TITAN العليا متحققة (4h MACD + PPDD 4h + 1d MACD > 0)."""
     if not titan_cold_prefilter_4h(c4h=c4h, live_close=live_close):
         return False
-    if not c1d or len(c1d) < 35:
+    # ✅ NEW-LISTING-GRACE2: إذا فشل جلب c1d كلياً (قائمة فارغة) نرفض، أما إذا كانت العملة حديثة الإدراج
+    # (عدد شموعها اليومية 1..28 أقل من طول ماكد اليومي 29) وفريم 4h متكوّن وإيجابي ← نرقّيها إلى HOT فوراً!
+    if not c1d:
         return False
+    if len(c1d) < 29:
+        return True
     px = float(live_close) if (live_close and live_close > 0) else float(c1d[-1].get("close") or 0.0)
     if px <= 0.0:
         return False
@@ -1003,6 +1007,18 @@ def evaluate_live_macd_strategies(
     def _pos(m: Tuple[np.ndarray, np.ndarray, np.ndarray]) -> bool:
         return bool(len(m[2]) > 0 and m[2][-1] > 0.0)
 
+    # ✅ NEW-LISTING-GRACE2 (قرار المالك 2026-12-23): فريمات 1d / 2d / 3d / 1w تُتجاوز تلقائياً
+    # عند عدم تكوّنها بسبب حداثة الإدراج بشرط تكوّن فريم 4h وما دونه (إثبات صحة الجلب لا فشل API).
+    def _formed(cl: np.ndarray, slow: int, sig: int) -> bool:
+        return bool(len(cl) >= (slow + sig - 1))
+
+    _h4_formed = _formed(cl_4h, 26, 4)
+
+    def _pos_htf(m: Tuple[np.ndarray, np.ndarray, np.ndarray], cl: np.ndarray, slow: int, sig: int) -> bool:
+        if _formed(cl, slow, sig):
+            return _pos(m)
+        return _h4_formed
+
     def _sign_safe_lt(lhs: float, rhs: float) -> bool:
         return True if rhs <= 0.0 else (lhs < rhs)
 
@@ -1089,8 +1105,8 @@ def evaluate_live_macd_strategies(
         and ppdd_ok
         and _pos(m_4h_12)
         and _pos(m_1h_12)
-        and _pos(m_1d_12)
-        and _pos(m_3d_5)
+        and _pos_htf(m_1d_12, cl_1d, 26, 4)
+        and _pos_htf(m_3d_5, cl_3d, 11, 4)
         and di_bull_1h_ok
         and all(
             (gd.get(g) or {}).get("passed") is True
@@ -1114,27 +1130,40 @@ def evaluate_live_macd_strategies(
         and ((gd.get("trailing_reclaim") or {}).get("passed") is True)
     )
 
-    # 4) شروط S1 الأساسية + التناغم (8/9)
+    # 4) شروط S1 الأساسية + التناغم (8/9 و 5/6) مع NEW-LISTING-GRACE2 لـ 1d/2d/3d/1w (والحد الأدنى 4h وما دونه)
+    _d1_12_formed = _formed(cl_1d, 26, 4)
+    _m3d5_ok = (
+        (_pos(m_3d_5) and ((not _d1_12_formed) or float(m_3d_5[0][-1]) > float(m_1d_12[0][-1])))
+        if _formed(cl_3d, 11, 4)
+        else _h4_formed
+    )
     core_s1_ok = (
         _pos(m_1h_12)
         and _pos(m_4h_12)
         and _pos(m_4h_6) and float(m_4h_6[0][-1]) > 0.0
         and float(m_5m_6[1][-1]) > 0.0
-        and _pos(m_1d_12)
-        and _pos(m_3d_5) and (float(m_3d_5[0][-1]) > float(m_1d_12[0][-1]))
-        and _pos(m_3d_6)
-        and _pos(m_1w_12)
+        and _pos_htf(m_1d_12, cl_1d, 26, 4)
+        and _m3d5_ok
+        and _pos_htf(m_3d_6, cl_3d, 13, 4)
+        and _pos_htf(m_1w_12, cl_1w, 26, 4)
     )
-    coherence_6m_votes = sum(
-        1 for m in (m_1h_6, m_1d_6, m_2d_6, m_2d_12, m_3d_12, m_1w_6)
-        if _pos(m)
+    _coh6_items = (
+        (m_1h_6, True),
+        (m_1d_6, _formed(cl_1d, 13, 4)),
+        (m_2d_6, _formed(cl_2d, 13, 4)),
+        (m_2d_12, _formed(cl_2d, 26, 4)),
+        (m_3d_12, _formed(cl_3d, 26, 4)),
+        (m_1w_6, _formed(cl_1w, 13, 4)),
     )
+    _coh6_avail = sum(1 for _, f in _coh6_items if f or not _h4_formed)
+    coherence_6m_votes = sum(1 for m, f in _coh6_items if (f or not _h4_formed) and _pos(m))
+    _coh6_req = 5 if _coh6_avail >= 6 else min(_coh6_avail, max(1, int(round(_coh6_avail * 5 / 6))))
     coherence_votes = coherence_6m_votes + sum(
         1 for m in (m_1w_18, m_2w_12, m_1mo_12)
         if _pos(m)
     )
     s1_ok = core_s1_ok and (coherence_votes >= 8)
-    s1_6m5_ok = core_s1_ok and (coherence_6m_votes >= 5)
+    s1_6m5_ok = core_s1_ok and (_coh6_avail > 0 and coherence_6m_votes >= _coh6_req)
 
     # 5) سُلّم منع القمم F08 (Sign-Safe)
     f08_ok = (

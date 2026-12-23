@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.envelope import (
     AppError,
@@ -2099,10 +2099,22 @@ async def exec_performance_summary(
             positions.append(p)
 
         syms = {p.symbol for p in positions}
-        trades_by_key: Dict[tuple, List[ExecTrade]] = {}
+        pos_ids = {int(p.id) for p in positions}
+        trades_by_pos_id: Dict[int, List[ExecTrade]] = {}
+        legacy_trades_by_key: Dict[tuple, List[ExecTrade]] = {}
         orders_by_id: Dict[int, ExecOrder] = {}
+        acc_modes: Dict[int, str] = {}
+        if positions:
+            _acc_ids = {int(p.account_id) for p in positions if p.account_id is not None}
+            if _acc_ids:
+                for _a in (await session.execute(select(TradingAccount).where(TradingAccount.id.in_(_acc_ids)))).scalars().all():
+                    acc_modes[int(_a.id)] = str(getattr(_a, "mode", "") or "").lower()
         if syms:
-            tq = select(ExecTrade).where(ExecTrade.symbol.in_(syms)).order_by(ExecTrade.traded_at.asc())
+            # ✅ EXEC-PERF-ISOLATE1: جلب كل صفقات هذه المراكز بالمعرّف الدقيق position_id
+            # لمنع خلط صفقات الاستراتيجيات المتوازية على نفس العملة (ومنع مضاعفة invested_usd)
+            tq = select(ExecTrade).where(
+                or_(ExecTrade.position_id.in_(pos_ids), ExecTrade.symbol.in_(syms))
+            ).order_by(ExecTrade.traded_at.asc())
             if account_id is not None:
                 tq = tq.where(ExecTrade.account_id == int(account_id))
             all_tr = (await session.execute(tq)).scalars().all()
@@ -2112,20 +2124,38 @@ async def exec_performance_summary(
                 for o in (await session.execute(oq)).scalars().all():
                     orders_by_id[int(o.id)] = o
             for t in all_tr:
-                trades_by_key.setdefault((int(t.account_id), str(t.symbol)), []).append(t)
+                if t.position_id is not None:
+                    trades_by_pos_id.setdefault(int(t.position_id), []).append(t)
+                else:
+                    # احتياط تاريخي فقط للسجلات القديمة التي لا تحمل position_id
+                    legacy_trades_by_key.setdefault((int(t.account_id), str(t.symbol)), []).append(t)
 
-    # جلب أسعار حية للمراكز المفتوحة فقط (طلب عام واحد سريع)
-    open_syms = sorted({p.symbol for p in positions if p.status == "open" and float(p.qty or 0) > 0})
-    live_prices: Dict[str, float] = {}
-    if open_syms:
+    # جلب أسعار حية للمراكز المفتوحة فقط مع فصل صارم بين Testnet وMainnet
+    live_open_syms = sorted({
+        p.symbol for p in positions
+        if p.status == "open" and float(p.qty or 0) > 0 and acc_modes.get(int(p.account_id), "") != "testnet"
+    })
+    test_open_syms = sorted({
+        p.symbol for p in positions
+        if p.status == "open" and float(p.qty or 0) > 0 and acc_modes.get(int(p.account_id), "") == "testnet"
+    })
+    live_prices_mainnet: Dict[str, float] = {}
+    live_prices_testnet: Dict[str, float] = {}
+    if live_open_syms or test_open_syms:
         try:
             async with httpx.AsyncClient(timeout=5.0) as hc:
-                for osym in open_syms:
+                for osym in live_open_syms:
                     resp = await hc.get("https://api.binance.com/api/v3/ticker/price", params={"symbol": osym})
                     if resp.status_code == 200:
                         px = float((resp.json() or {}).get("price") or 0.0)
                         if px > 0:
-                            live_prices[osym] = px
+                            live_prices_mainnet[osym] = px
+                for osym in test_open_syms:
+                    resp = await hc.get("https://testnet.binance.vision/api/v3/ticker/price", params={"symbol": osym})
+                    if resp.status_code == 200:
+                        px = float((resp.json() or {}).get("price") or 0.0)
+                        if px > 0:
+                            live_prices_testnet[osym] = px
         except Exception:  # noqa: BLE001
             pass
 
@@ -2151,10 +2181,18 @@ async def exec_performance_summary(
             int((p.closed_at.replace(tzinfo=timezone.utc).timestamp()) * 1000) + 15_000
             if p.closed_at else int(time.time() * 1000) + 60_000
         )
-        ptrades = [
-            t for t in trades_by_key.get((int(p.account_id), str(p.symbol)), [])
-            if op_ms <= int(t.traded_at or 0) <= cl_ms
-        ]
+        # ✅ EXEC-PERF-ISOLATE1: ربط صارم بـ position_id أولاً لمنع خلط صفقات الاستراتيجيات المتوازية
+        ptrades = list(trades_by_pos_id.get(int(p.id), []))
+        if not ptrades:
+            p_sk = str(getattr(p, "strategy_key", None) or "rm1_v2")
+            for t in legacy_trades_by_key.get((int(p.account_id), str(p.symbol)), []):
+                if not (op_ms <= int(t.traded_at or 0) <= cl_ms):
+                    continue
+                ord_obj = orders_by_id.get(int(t.order_id)) if t.order_id is not None else None
+                ord_sk = str(getattr(ord_obj, "strategy_key", None) or "") if ord_obj is not None else ""
+                if ord_sk and ord_sk != p_sk:
+                    continue
+                ptrades.append(t)
         buys = [t for t in ptrades if str(t.side or "").upper() == "BUY"]
         sells = [t for t in ptrades if str(t.side or "").upper() == "SELL"]
 
@@ -2214,7 +2252,12 @@ async def exec_performance_summary(
         if realized_usd == 0.0 and sells:
             realized_usd = sum(float(st.pnl or 0.0) for st in sells)
 
-        live_px = live_prices.get(p.symbol) or rs.get("last_price")
+        _is_tnet_pos = acc_modes.get(int(p.account_id), "") == "testnet"
+        live_px = (
+            (live_prices_testnet.get(p.symbol) or rs.get("last_price"))
+            if _is_tnet_pos
+            else (live_prices_mainnet.get(p.symbol) or rs.get("last_price"))
+        )
         unrealized_usd = 0.0
         if p.status == "open" and rem_qty > 0 and avg_p > 0 and live_px:
             unrealized_usd = (float(live_px) - avg_p) * rem_qty

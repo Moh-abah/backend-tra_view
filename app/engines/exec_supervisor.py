@@ -1318,42 +1318,64 @@ class ExecSupervisor:
                 )).fetchall()
             }
 
-        # ✅ EXEC-MAINNET-PRICE1: قراءة أسعار Binance Mainnet الحقيقية (دفعة واحدة سريعة)
-        # لفحص التريلينق والأهداف TP بدقة 100% مطابقة للشارت المركزي حتى في حسابات Testnet،
-        # مع رجوع تلقائي إلى client.get_ticker_price عند تعذّر أي رمز.
+        # ✅ EXEC-ENV-PRICE2: فصل صارم بين أسعار Testnet وMainnet في حارس المخاطرة!
+        # حسابات Mainnet (الحقيقية) تقرأ سعر Mainnet الدفعي، بينما حسابات Testnet تقرأ من
+        # دفتر Testnet نفسه (أو client.get_ticker_price) المطابق لسعر التنفيذ الحقيقي،
+        # لمنع إطلاق TP/SL/BE وهمي خلال ثوانٍ بسبب فارق دفتر Testnet عن Mainnet.
         _mainnet_prices: Dict[str, float] = {}
+        _testnet_prices: Dict[str, float] = {}
         try:
-            _uniq_syms = sorted({str(p.symbol).upper() for p in open_positions if getattr(p, "symbol", None)})
-            if _uniq_syms:
-                import json as _json
-                import httpx as _httpx
+            _live_syms = sorted({
+                str(p.symbol).upper()
+                for p in open_positions
+                if getattr(p, "symbol", None)
+                and str(getattr(accounts.get(int(p.account_id)), "mode", "") or "").lower() != "testnet"
+            })
+            _test_syms = sorted({
+                str(p.symbol).upper()
+                for p in open_positions
+                if getattr(p, "symbol", None)
+                and str(getattr(accounts.get(int(p.account_id)), "mode", "") or "").lower() == "testnet"
+            })
+            import json as _json
+            import httpx as _httpx
+
+            async def _fetch_batch(_hc, _base_url: str, _syms: list[str], _out: Dict[str, float]):
+                if not _syms:
+                    return
+                _r = await _hc.get(
+                    f"{_base_url}/api/v3/ticker/price",
+                    params={"symbols": _json.dumps(_syms, separators=(",", ":"))},
+                )
+                if _r.status_code == 200:
+                    _arr = _r.json()
+                    if isinstance(_arr, list):
+                        for _it in _arr:
+                            _s = str(_it.get("symbol") or "").upper()
+                            _px = float(_it.get("price") or 0.0)
+                            if _s and _px > 0:
+                                _out[_s] = _px
+                else:
+                    async def _one_px(_sym: str):
+                        try:
+                            _r1 = await _hc.get(f"{_base_url}/api/v3/ticker/price", params={"symbol": _sym})
+                            if _r1.status_code == 200:
+                                _p1 = float((_r1.json() or {}).get("price") or 0.0)
+                                if _p1 > 0:
+                                    _out[_sym] = _p1
+                        except Exception:
+                            pass
+                    await asyncio.gather(*(_one_px(_s) for _s in _syms))
+
+            if _live_syms or _test_syms:
                 async with _httpx.AsyncClient(timeout=4.0) as _hc:
-                    _r = await _hc.get(
-                        "https://api.binance.com/api/v3/ticker/price",
-                        params={"symbols": _json.dumps(_uniq_syms, separators=(",", ":"))},
+                    await asyncio.gather(
+                        _fetch_batch(_hc, "https://api.binance.com", _live_syms, _mainnet_prices),
+                        _fetch_batch(_hc, "https://testnet.binance.vision", _test_syms, _testnet_prices),
                     )
-                    if _r.status_code == 200:
-                        _arr = _r.json()
-                        if isinstance(_arr, list):
-                            for _it in _arr:
-                                _s = str(_it.get("symbol") or "").upper()
-                                _px = float(_it.get("price") or 0.0)
-                                if _s and _px > 0:
-                                    _mainnet_prices[_s] = _px
-                    else:
-                        # لو رفضت بايننس الدفعة بسبب رمز Testnet غير مدرج في Mainnet، نجلب كل رمز على حدة بالتوازي
-                        async def _one_px(_sym: str):
-                            try:
-                                _r1 = await _hc.get("https://api.binance.com/api/v3/ticker/price", params={"symbol": _sym})
-                                if _r1.status_code == 200:
-                                    _p1 = float((_r1.json() or {}).get("price") or 0.0)
-                                    if _p1 > 0:
-                                        _mainnet_prices[_sym] = _p1
-                            except Exception:
-                                pass
-                        await asyncio.gather(*(_one_px(_s) for _s in _uniq_syms))
         except Exception:  # noqa: BLE001 — fallback تلقائي إلى client
             _mainnet_prices = {}
+            _testnet_prices = {}
 
         from app.services.strategy.live_registry import get_strategy_risk_profile
 
@@ -1384,7 +1406,12 @@ class ExecSupervisor:
             pos_sn = pos_sn or rp.get("display_name") or pos_sk
 
             client = self.client_for(acc)
-            live_price = _mainnet_prices.get(str(pos.symbol).upper())
+            _is_testnet = str(getattr(acc, "mode", "") or "").lower() == "testnet"
+            live_price = (
+                _testnet_prices.get(str(pos.symbol).upper())
+                if _is_testnet
+                else _mainnet_prices.get(str(pos.symbol).upper())
+            )
             if not live_price or live_price <= 0:
                 try:
                     live_price = await client.get_ticker_price(pos.symbol)

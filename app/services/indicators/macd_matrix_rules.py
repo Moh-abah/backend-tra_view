@@ -29,6 +29,37 @@ from app.services.indicators.overlays_macd_matrix_mtf import (
 ALL_PRESET_IDS: Tuple[str, ...] = tuple(p["id"] for p in MACD_MATRIX_PRESETS)
 _PRESET_MAP: Dict[str, Dict[str, Any]] = {p["id"]: p for p in MACD_MATRIX_PRESETS}
 _VALID_FIELDS: Set[str] = {"line", "signal", "hist", "pos", "above_zero"}
+# ✅ NEW-LISTING-GRACE2 (قرار المالك 2026-12-23): فريمات 1d / 2d / 3d / 1w / 2w / 1mo
+# يُتجاوز عنها تلقائياً إذا لم تتكوّن بعد بسبب حداثة إدراج العملة (بشرط تكوّن فريم 4h وما دونه إلزامياً إثباتاً لصحة الجلب).
+_ABOVE_4H_TF_KEYS: Set[str] = {"1d", "2d", "3d", "1w", "2w", "1mo"}
+
+
+def _is_grace_htf_preset(preset_id: Optional[str]) -> bool:
+    if not preset_id:
+        return False
+    meta = _PRESET_MAP.get(preset_id)
+    return bool(meta and meta.get("tf_key") in _ABOVE_4H_TF_KEYS)
+
+
+def _compute_h4_formed_mask(
+    series_map: Dict[str, List[Optional[float]]],
+    n: int,
+) -> List[bool]:
+    """يُرجع قناعاً بطول n يثبت تكوّن فريم الأربع ساعات (4h) عند كل شمعة —
+    إثبات قاطع بأن جلب البيانات نجح وأن غياب 1d/2d/3d/1w سببه حداثة الإدراج وليس فشل شبكة."""
+    h4_12 = _get_series(series_map, "4h_12_26_4", "line")
+    h4_6 = _get_series(series_map, "4h_6_13_4", "line")
+    mask = [False] * n
+    if h4_12 is not None and len(h4_12) >= n:
+        for i in range(n):
+            if _is_finite(h4_12[i]):
+                mask[i] = True
+        return mask
+    if h4_6 is not None and len(h4_6) >= n:
+        for i in range(n):
+            if _is_finite(h4_6[i]):
+                mask[i] = True
+    return mask
 
 _OP_ALIASES: Dict[str, str] = {
     "is_positive": "is_positive",
@@ -233,82 +264,112 @@ def _apply_confirm_bars(raw: List[bool], confirm_bars: int) -> List[bool]:
     return out
 
 
-def _eval_single_rule(
+def _eval_single_rule_with_grace(
     rule: Dict[str, Any],
     series_map: Dict[str, List[Optional[float]]],
     n: int,
-) -> List[bool]:
-    """يُقيّم قاعدة واحدة على كامل طول السلسلة (n شمعة) — None/NaN ⇒ False دائماً."""
+    *,
+    new_listing_grace: bool = False,
+    d1_formed: Optional[List[bool]] = None,
+) -> Tuple[List[bool], List[bool]]:
+    """يُقيّم قاعدة واحدة ويُعيد (passed, skipped_new_listing) بطول n.
+    لا يكون skipped_new_listing[i]=True إلا عندما يكون new_listing_grace=True
+    والقاعدة تعتمد على فريم أكبر من اليومي (2d/3d/1w) غير متكوّن (NaN)
+    بينما فريم اليومي 1d متكوّن عند نفس الشمعة (حداثة إدراج مؤكّدة لا فشل جلب)."""
+    no_skip = [False] * n
     if "rules" in rule and isinstance(rule.get("rules"), (list, tuple)):
-        return evaluate_macd_matrix_rules(
+        res = evaluate_macd_matrix_rules(
             rules=rule["rules"],
             series_map=series_map,
             n=n,
             mode=str(rule.get("mode", "all")),
             min_pass=rule.get("min_pass"),
+            new_listing_grace=new_listing_grace,
         )
+        return res, no_skip
 
     op_raw = str(rule.get("op") or "is_positive").strip().lower()
     op = _OP_ALIASES.get(op_raw)
     if not op:
-        return [False] * n
+        return [False] * n, no_skip
 
     left_raw = rule.get("left") if rule.get("left") is not None else (rule.get("preset") or rule.get("id"))
     left_pid, left_field = _parse_operand(left_raw, rule.get("left_field"), default_field="line")
     if not left_pid:
-        return [False] * n
+        return [False] * n, no_skip
 
     confirm_bars = max(1, int(rule.get("confirm_bars", 1) or 1))
     raw_ok = [False] * n
+    skipped = [False] * n
+    left_above_1d = _is_grace_htf_preset(left_pid)
+    can_grace_left = bool(new_listing_grace and left_above_1d and d1_formed is not None)
 
     # --- عمليات أحادية ---
     if op == "is_positive":
         pos_arr = _get_series(series_map, left_pid, "pos")
         if pos_arr is None or len(pos_arr) < n:
-            return raw_ok
+            if can_grace_left:
+                skipped = list(d1_formed)
+            return raw_ok, skipped
         for i in range(n):
             v = pos_arr[i]
-            if _is_finite(v) and float(v) > 0.5:
-                raw_ok[i] = True
-        return _apply_confirm_bars(raw_ok, confirm_bars)
+            if _is_finite(v):
+                if float(v) > 0.5:
+                    raw_ok[i] = True
+            elif can_grace_left and d1_formed[i]:
+                skipped[i] = True
+        return _apply_confirm_bars(raw_ok, confirm_bars), skipped
 
     if op == "is_negative":
         hist_arr = _get_series(series_map, left_pid, "hist")
         if hist_arr is None or len(hist_arr) < n:
-            return raw_ok
+            if can_grace_left:
+                skipped = list(d1_formed)
+            return raw_ok, skipped
         for i in range(n):
             v = hist_arr[i]
-            if _is_finite(v) and float(v) < 0.0:
-                raw_ok[i] = True
-        return _apply_confirm_bars(raw_ok, confirm_bars)
+            if _is_finite(v):
+                if float(v) < 0.0:
+                    raw_ok[i] = True
+            elif can_grace_left and d1_formed[i]:
+                skipped[i] = True
+        return _apply_confirm_bars(raw_ok, confirm_bars), skipped
 
     if op == "above_zero":
         az_arr = _get_series(series_map, left_pid, "above_zero")
         if az_arr is None or len(az_arr) < n:
-            return raw_ok
+            if can_grace_left:
+                skipped = list(d1_formed)
+            return raw_ok, skipped
         for i in range(n):
             v = az_arr[i]
-            if _is_finite(v) and float(v) > 0.5:
-                raw_ok[i] = True
-        return _apply_confirm_bars(raw_ok, confirm_bars)
+            if _is_finite(v):
+                if float(v) > 0.5:
+                    raw_ok[i] = True
+            elif can_grace_left and d1_formed[i]:
+                skipped[i] = True
+        return _apply_confirm_bars(raw_ok, confirm_bars), skipped
 
     if op == "below_zero":
         line_arr = _get_series(series_map, left_pid, "line")
         if line_arr is None or len(line_arr) < n:
-            return raw_ok
+            if can_grace_left:
+                skipped = list(d1_formed)
+            return raw_ok, skipped
         for i in range(n):
             v = line_arr[i]
-            if _is_finite(v) and float(v) < 0.0:
-                raw_ok[i] = True
-        return _apply_confirm_bars(raw_ok, confirm_bars)
+            if _is_finite(v):
+                if float(v) < 0.0:
+                    raw_ok[i] = True
+            elif can_grace_left and d1_formed[i]:
+                skipped[i] = True
+        return _apply_confirm_bars(raw_ok, confirm_bars), skipped
 
     # --- عمليات ثنائية (مقارنة خط بخط آخر أو برقم ثابت أو تقاطع) ---
     left_arr = _get_series(series_map, left_pid, left_field)
-    if left_arr is None or len(left_arr) < n:
-        return raw_ok
-
     right_arr: Optional[List[Optional[float]]] = None
     const_val: Optional[float] = None
+    right_above_1d = False
 
     right_raw = rule.get("right")
     if right_raw is not None:
@@ -320,30 +381,48 @@ def _eval_single_rule(
                 const_val = 0.0
             elif r_str in ("signal", "line", "hist"):
                 right_arr = _get_series(series_map, left_pid, r_str)
+                right_above_1d = left_above_1d
             else:
                 r_pid, r_field = _parse_operand(right_raw, rule.get("right_field"), default_field=left_field)
                 if r_pid:
                     right_arr = _get_series(series_map, r_pid, r_field)
+                    right_above_1d = _is_grace_htf_preset(r_pid)
     elif rule.get("value") is not None:
         try:
             const_val = float(rule["value"])
         except (TypeError, ValueError):
             const_val = None
     else:
-        # إذا لم يُحدَّد right في cross_above/cross_below ⇒ التقاطع مع خط signal الخاص بنفس الماكد
         if op in ("cross_above", "cross_below"):
             right_arr = _get_series(series_map, left_pid, "signal")
+            right_above_1d = left_above_1d
 
+    can_grace_right = bool(new_listing_grace and right_above_1d and d1_formed is not None)
+    if left_arr is None or len(left_arr) < n:
+        if can_grace_left:
+            skipped = list(d1_formed)
+        return raw_ok, skipped
     if right_arr is None and const_val is None:
-        return raw_ok
+        if can_grace_right:
+            skipped = list(d1_formed)
+        return raw_ok, skipped
     if right_arr is not None and len(right_arr) < n:
-        return raw_ok
+        if can_grace_right:
+            skipped = list(d1_formed)
+        return raw_ok, skipped
 
     if op in (">", ">=", "<", "<="):
         for i in range(n):
             lv = left_arr[i]
             rv = right_arr[i] if right_arr is not None else const_val
-            if not (_is_finite(lv) and _is_finite(rv)):
+            l_ok = _is_finite(lv)
+            r_ok = _is_finite(rv)
+            if not (l_ok and r_ok):
+                if d1_formed is not None and d1_formed[i]:
+                    if (not l_ok and can_grace_left and (r_ok or can_grace_right)) or (
+                        not r_ok and can_grace_right and (l_ok or can_grace_left)
+                    ):
+                        skipped[i] = True
                 continue
             lf, rf = float(lv), float(rv)
             if op == ">":
@@ -354,7 +433,7 @@ def _eval_single_rule(
                 raw_ok[i] = lf < rf
             elif op == "<=":
                 raw_ok[i] = lf <= rf
-        return _apply_confirm_bars(raw_ok, confirm_bars)
+        return _apply_confirm_bars(raw_ok, confirm_bars), skipped
 
     if op in ("cross_above", "cross_below"):
         for i in range(1, n):
@@ -362,6 +441,8 @@ def _eval_single_rule(
             rv0 = right_arr[i - 1] if right_arr is not None else const_val
             rv1 = right_arr[i] if right_arr is not None else const_val
             if not (_is_finite(lv0) and _is_finite(lv1) and _is_finite(rv0) and _is_finite(rv1)):
+                if d1_formed is not None and d1_formed[i] and (can_grace_left or can_grace_right):
+                    skipped[i] = True
                 continue
             lf0, lf1 = float(lv0), float(lv1)
             rf0, rf1 = float(rv0), float(rv1)
@@ -369,9 +450,9 @@ def _eval_single_rule(
                 raw_ok[i] = (lf0 <= rf0) and (lf1 > rf1)
             else:
                 raw_ok[i] = (lf0 >= rf0) and (lf1 < rf1)
-        return _apply_confirm_bars(raw_ok, confirm_bars)
+        return _apply_confirm_bars(raw_ok, confirm_bars), skipped
 
-    return raw_ok
+    return raw_ok, skipped
 
 
 def evaluate_macd_matrix_rules(
@@ -380,8 +461,12 @@ def evaluate_macd_matrix_rules(
     n: int,
     mode: str = "all",
     min_pass: Optional[int] = None,
+    *,
+    new_listing_grace: bool = False,
 ) -> List[bool]:
-    """يُقيّم مجموعة قواعد مرنة (all / any / min_pass) ويعيد مصفوفة منطقية بطول n."""
+    """يُقيّم مجموعة قواعد مرنة (all / any / min_pass) ويعيد مصفوفة منطقية بطول n.
+    عند تفعيل new_listing_grace=True (للدخول فقط): أي شرط على فريم أكبر من اليومي (2d/3d/1w)
+    لم يتكوّن بعد بسبب حداثة الإدراج (مع تكوّن 1d) يُتجاهل تلقائياً ويُقيّم الباقي فقط."""
     if not rules or n <= 0:
         return [True] * n
 
@@ -389,26 +474,49 @@ def evaluate_macd_matrix_rules(
     if not valid_rules:
         return [True] * n
 
-    per_rule: List[List[bool]] = [
-        _eval_single_rule(r, series_map, n) for r in valid_rules
+    d1_formed = _compute_h4_formed_mask(series_map, n) if new_listing_grace else None
+    evals = [
+        _eval_single_rule_with_grace(
+            r, series_map, n,
+            new_listing_grace=new_listing_grace,
+            d1_formed=d1_formed,
+        )
+        for r in valid_rules
     ]
+    per_rule: List[List[bool]] = [e[0] for e in evals]
+    per_skip: List[List[bool]] = [e[1] for e in evals]
     m = len(per_rule)
     mode_norm = str(mode or "all").strip().lower()
 
     if mode_norm in ("any", "or"):
-        threshold = 1
+        base_threshold = 1
     elif mode_norm in ("min_pass", "at_least", "quorum"):
-        threshold = max(1, min(m, int(min_pass or 1)))
+        base_threshold = max(1, min(m, int(min_pass or 1)))
     else:
-        threshold = m  # "all" / "and"
+        base_threshold = m  # "all" / "and"
 
     out = [False] * n
     for i in range(n):
         passed = 0
-        for arr in per_rule:
-            if arr[i]:
+        avail = 0
+        for idx in range(m):
+            if per_skip[idx][i]:
+                continue
+            avail += 1
+            if per_rule[idx][i]:
                 passed += 1
-        out[i] = passed >= threshold
+        if avail <= 0:
+            out[i] = False
+        elif avail == m:
+            out[i] = passed >= base_threshold
+        elif mode_norm in ("any", "or"):
+            out[i] = passed >= 1
+        elif mode_norm in ("min_pass", "at_least", "quorum"):
+            eff_thresh = min(avail, max(1, int(round(avail * base_threshold / m))))
+            out[i] = passed >= eff_thresh
+        else:
+            # "all" / "and": كل الشروط المتكوّنة فعلياً يجب أن تنجح
+            out[i] = passed >= avail
     return out
 
 

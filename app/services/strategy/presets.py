@@ -3002,7 +3002,7 @@ def _build_rm1_v2_upgraded_preset(
         "enabled": True,
         "on": "entry",
         "side": "long",
-        "column": "ind_adx_1h_pdi_gt_mdi",
+        "column": "ind_adx_1h_di_bull",
         "require": "value_above",
         "value": 0.5,
         "name": "ADX-1H-DI-BULL",

@@ -193,7 +193,9 @@ class EngineBootGuard:
             return True  # ليست postgres (مجهولة) — fail-open
         from sqlalchemy import create_engine, text
 
-        eng = create_engine(sync_url, poolclass=NullPool)
+        # ✅ PG-AUTOVACUUM-FIX1: استخدام AUTOCOMMIT لقفل الجلسة حتى لا تبقى الجلسة
+        # في حالة `idle in transaction` ساعات طويلة فتمنع Postgres autovacuum من تنظيف المساحة الميتة!
+        eng = create_engine(sync_url, poolclass=NullPool, isolation_level="AUTOCOMMIT")
         conn = eng.connect()  # sync — يتصل فعلياً الآن
         got = conn.execute(
             text("SELECT pg_try_advisory_lock(:k)"), {"k": self.key}

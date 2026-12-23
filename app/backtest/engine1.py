@@ -2443,16 +2443,19 @@ class BacktestEngine:
                 _mm_entry_ok = evaluate_macd_matrix_rules(
                     _mm_entry_rules, _mm_series, len(data),
                     mode=_mm_entry_mode, min_pass=_mm_entry_min_pass,
+                    new_listing_grace=True,
                 )
             if _mm_exit_on:
                 _mm_exit_hit = evaluate_macd_matrix_rules(
                     _mm_exit_rules, _mm_series, len(data),
                     mode=_mm_exit_mode, min_pass=_mm_exit_min_pass,
+                    new_listing_grace=False,
                 )
             if _pdd_exit_enabled:
                 _pdd_macd_hit = evaluate_macd_matrix_rules(
                     [{"left": _pdd_macd_pid, "op": "is_negative"}],
                     _mm_series, len(data), mode="all",
+                    new_listing_grace=False,
                 )
             # تجهيز سلاسل الماكد المطلوبة للرسم لحقنها مباشرة في VisualCandle.indicators (أخف على الرام ومضمون 100%)
             if _mm_export_ids:
