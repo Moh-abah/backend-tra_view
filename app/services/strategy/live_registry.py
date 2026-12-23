@@ -488,7 +488,7 @@ def invalidate_strategy_cache() -> None:
 
 
 def get_all_live_strategies_sync(force: bool = False) -> Dict[str, Dict[str, Any]]:
-    """قراءة سريعة (Cached 2s) لجميع الاستراتيجيات الحية — مناسبة لخيط الفيوتشر المتزامن."""
+    """قراءة سريعة (Cached 2s) لجميع الاستراتيجيات الحية — مناسبة لخيط  المتزامن."""
     global _cfg_cache_ts, _cfg_cache_val
     now = time.monotonic()
     if not force and _cfg_cache_val is not None and (now - _cfg_cache_ts) < _CFG_CACHE_TTL_SEC:
