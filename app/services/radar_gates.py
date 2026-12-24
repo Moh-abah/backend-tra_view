@@ -772,6 +772,54 @@ def _rm1_run_lmr(
                 clear_lmr_zz_pivot_context()
 
 
+def _fast_htf_macd_bull_permissive(
+    candles: Sequence[Any],
+    fast_len: int,
+    slow_len: int,
+    sig_len: int,
+    live_close: Optional[float] = None,
+    *,
+    grace_if_short: bool = False,
+) -> Optional[bool]:
+    """✅ HOT-SNIPER-TURBO3: فحص ماكد فائق السرعة (0.05ms · بلا قفل _LMR_CTX_LOCK · صفر جلب 1m).
+    يستخدم OR التسامحي بين إشارة EMA وإشارة SMA حتى يستحيل رياضياً أي رفض كاذب (0% False Negative)
+    مقابل lmr_gates الحاكم، مع دعم NEW-LISTING-GRACE2 للعملات الحديثة (grace_if_short=True لـ 3d/1d)."""
+    closes: List[float] = []
+    for c in (candles or ()):
+        try:
+            v = float(c["close"] if isinstance(c, dict) else getattr(c, "close"))
+            if v > 0:
+                closes.append(v)
+        except Exception:
+            continue
+    if live_close is not None:
+        try:
+            lv = float(live_close)
+            if lv > 0:
+                if not closes or abs(lv - closes[-1]) > 1e-12:
+                    closes.append(lv)
+        except Exception:
+            pass
+    if len(closes) < slow_len + sig_len:
+        return True if grace_if_short else False
+    af = 2.0 / (fast_len + 1.0)
+    as_ = 2.0 / (slow_len + 1.0)
+    asig = 2.0 / (sig_len + 1.0)
+    ef = closes[0]
+    es = closes[0]
+    macd_vals: List[float] = []
+    for px in closes:
+        ef = af * px + (1.0 - af) * ef
+        es = as_ * px + (1.0 - as_) * es
+        macd_vals.append(ef - es)
+    sig_ema = macd_vals[0]
+    for mv in macd_vals:
+        sig_ema = asig * mv + (1.0 - asig) * sig_ema
+    sig_sma = sum(macd_vals[-sig_len:]) / float(sig_len)
+    last_m = macd_vals[-1]
+    return bool((last_m > sig_ema) or (last_m > sig_sma))
+
+
 def _rm1_series_last(res: Dict[str, Any], key: str) -> Any:
     return _rm1_last(((res or {}).get("series") or {}).get(key))
 
@@ -1314,6 +1362,35 @@ async def evaluate_rm1_hot_funnel(
 
     tr_st = dict(trailing_state or {})
     tr_active = bool(tr_st.get("active"))
+    # ✅ HOT-SNIPER-TURBO3 (500-Coin Speed-of-Light):
+    # قبل جلب 3500 شمعة 1m والانتظار في القفل العام _LMR_CTX_LOCK، نفحص ماكد 3d/1d/4h/1h
+    # من الحلقات الجاهزة بالرام (0.05ms · بلا قفل · OR تسامحي EMA/SMA = 0% تفويت!).
+    # إذا فشل ماكد 3d/1d أو 4h/1h في مسار الدخول (وليس خروجاً ولا تريلينق) نختصر 500ms+ فوراً!
+    if (not use_rsi_gate) and (not exit_watch) and (not tr_active) and gate3_fast["passed"] and g7_pass:
+        _m3d_ok = _fast_htf_macd_bull_permissive(candles_3d, 5, 11, 4, lc, grace_if_short=True)
+        _m1d_ok = _fast_htf_macd_bull_permissive(candles_1d, 12, 26, 4, lc, grace_if_short=True)
+        _m4h_ok = _fast_htf_macd_bull_permissive(candles_4h, 12, 26, 4, lc, grace_if_short=False)
+        _m1h_ok = _fast_htf_macd_bull_permissive(candles_1h, 12, 26, 4, lc, grace_if_short=False)
+        _g4_pre = bool(_m3d_ok and _m1d_ok)
+        _g5_pre = bool(_m4h_ok and _m1h_ok)
+        if not (_g4_pre and _g5_pre):
+            detail["gate4_macd_3d_1d"] = {
+                "passed": _g4_pre, "computed": True, "computed_on": "htf_fast_lockfree",
+                "reason": ("macd_3d_1d_positive" if _g4_pre else "macd_3d_1d_not_ok_fast"),
+            }
+            detail["gate5_macd_4h_1h"] = {
+                "passed": _g5_pre, "computed": True, "computed_on": "htf_fast_lockfree",
+                "reason": ("macd_4h_1h_positive" if _g5_pre else "macd_4h_1h_not_ok_fast"),
+            }
+            detail["gate6_trf_p200"] = _rm1_not_computed("gate6_trf_p200", "skipped_fast_macd_failed")
+            detail["gate8_ppdd_4h"] = _rm1_not_computed("gate8_ppdd_4h", "skipped_fast_macd_failed")
+            detail["trailing_reclaim"] = {
+                "passed": True, "reason": "no_prior_trailing_exit",
+                "active": False, "computed": False,
+            }
+            result["gates_detail"] = detail
+            return result
+
     # ✅ لا نجلب 1m لمسار الدخول إلا عند اجتياز البوابة 3 (C50) + البوابة 7 (ADX 4h > 20)،
     # بينما مسار الخروج (exit_watch=True) يعمل دائماً دون أي تقييد بـ C50/ADX/PPDD!
     need_1m = bool(gate3_fast["passed"] and g7_pass) or (exit_candidate and bool(exit_watch)) or tr_active

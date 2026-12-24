@@ -1339,13 +1339,26 @@ class ExecSupervisor:
             })
             import json as _json
             import httpx as _httpx
+            # ✅ TESTNET-400-GUARD1: ذاكرة سلبية 30د للرموز غير المدرجة في Testnet (مثل 币安人生USDT / QQQBUSDT)
+            # تمنع عاصفة HTTP 400 Bad Request كل ثوانٍ دون المساس بـ Mainnet إطلاقاً!
+            if not hasattr(self, "_invalid_ticker_syms"):
+                self._invalid_ticker_syms: Dict[Tuple[str, str], float] = {}
+            _now_mono_px = time.monotonic()
 
             async def _fetch_batch(_hc, _base_url: str, _syms: list[str], _out: Dict[str, float]):
                 if not _syms:
                     return
+                _is_tn_url = "testnet.binance.vision" in _base_url
+                _valid_syms = [
+                    _s for _s in _syms
+                    if self._invalid_ticker_syms.get((_base_url, _s), 0.0) <= _now_mono_px
+                    and (not _is_tn_url or _s.isascii())
+                ]
+                if not _valid_syms:
+                    return
                 _r = await _hc.get(
                     f"{_base_url}/api/v3/ticker/price",
-                    params={"symbols": _json.dumps(_syms, separators=(",", ":"))},
+                    params={"symbols": _json.dumps(_valid_syms, separators=(",", ":"))},
                 )
                 if _r.status_code == 200:
                     _arr = _r.json()
@@ -1363,9 +1376,11 @@ class ExecSupervisor:
                                 _p1 = float((_r1.json() or {}).get("price") or 0.0)
                                 if _p1 > 0:
                                     _out[_sym] = _p1
+                            elif _r1.status_code == 400 and _is_tn_url:
+                                self._invalid_ticker_syms[(_base_url, _sym)] = time.monotonic() + 1800.0
                         except Exception:
                             pass
-                    await asyncio.gather(*(_one_px(_s) for _s in _syms))
+                    await asyncio.gather(*(_one_px(_s) for _s in _valid_syms))
 
             if _live_syms or _test_syms:
                 async with _httpx.AsyncClient(timeout=4.0) as _hc:
@@ -1413,9 +1428,23 @@ class ExecSupervisor:
                 else _mainnet_prices.get(str(pos.symbol).upper())
             )
             if not live_price or live_price <= 0:
+                _sym_u = str(pos.symbol).upper()
+                _inv_tn = (
+                    _is_testnet
+                    and (
+                        not _sym_u.isascii()
+                        or getattr(self, "_invalid_ticker_syms", {}).get(
+                            ("https://testnet.binance.vision", _sym_u), 0.0
+                        ) > time.monotonic()
+                    )
+                )
+                if _inv_tn:
+                    continue
                 try:
                     live_price = await client.get_ticker_price(pos.symbol)
                 except Exception:  # noqa: BLE001
+                    if _is_testnet and hasattr(self, "_invalid_ticker_syms"):
+                        self._invalid_ticker_syms[("https://testnet.binance.vision", _sym_u)] = time.monotonic() + 1800.0
                     continue
             if not live_price or live_price <= 0:
                 continue

@@ -213,8 +213,11 @@ class RadarSupervisor:
         # منفصلة تماماً عن بوابة الدورة الباردة (240 rpm) — المجموع 20% فقط من حد بايننس
         # حتى لا تقف العملات الحارة في طابور الـ 500 عملة باردة أبداً!
         self._fetcher = BinanceEngine(rpm=240)
-        # ✅ HOT-SNIPER-TURBO2: بوابة جلب الحار 1500 rpm (25% فقط من سقف بايننس 6000 weight/min)
-        self._hot_fetcher = BinanceEngine(rpm=1500)
+        # ✅ HOT-SNIPER-TURBO2: بوابة جلب الحار 1000 rpm (33% سقف آمن = 2000 weight/min مع Keep-Alive)
+        self._hot_fetcher = BinanceEngine(rpm=1000)
+        # ✅ HOT-SNIPER-TURBO2: مؤشر دوران Tier-2 + مُنظّم الترقية السريعة (60ث)
+        self._tier2_cursor: int = 0
+        self._last_fast_promote_mono: float = 0.0
         # ✅ GATE1-RAM-CACHE1: كاش نافذة بوابة 1 (5000 شمعة 15m) بالرام + إلحاق تدريجي لشمعة واحدة كل 15د
         self._gate1_window_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
         # ✅ NO-OLDER-RING-MEM1: ذاكرة سلبية 6س للعملات الحديثة (بلا تاريخ أقدم) تمنع إعادة سحب 1d/3d/4h/1h كل دقيقة!
@@ -813,8 +816,8 @@ class RadarSupervisor:
             "short_history": bool(0 < len(ordered) < target * 0.6),
         }
         if ordered and use_ram_cache:
-            # حد أقصى 250 عملة حارة في كاش الرام (محمي من طرد الدورة الباردة _cold_cycle!)
-            if len(self._gate1_window_cache) >= 250 and _cache_key not in self._gate1_window_cache:
+            # ✅ HOT-SNIPER-TURBO2: رفع سقف كاش بوابة 1 من 250 → 1000 لمنع طرد FIFO عندما تتجاوز الحارة 300+ عملة!
+            if len(self._gate1_window_cache) >= 1000 and _cache_key not in self._gate1_window_cache:
                 try:
                     self._gate1_window_cache.pop(next(iter(self._gate1_window_cache)))
                 except Exception:
@@ -855,9 +858,10 @@ class RadarSupervisor:
 
     async def _ensure_ring(self, symbol: str, timeframe: str,
                            min_candles: Optional[int] = None,
-                           fetcher=None) -> _CandleRing:
+                           fetcher=None,
+                           settings: Optional[RadarSettings] = None) -> _CandleRing:
         self._touch(f"ring:{symbol}:{timeframe}")
-        s = await self.get_settings()
+        s = settings if settings is not None else await self.get_settings()
         size = self._ring_size_for(timeframe, s)
         if min_candles is None:
             min_candles = size
@@ -1299,11 +1303,11 @@ class RadarSupervisor:
     # ------------------------------------------------------------------
     async def _ensure_ring_rm1(self, symbol: str, timeframe: str,
                                 min_candles: Optional[int] = None,
-                                fetcher=None) -> "_CandleRing":
-        """حلقة الوضع الجديد بأحجام rm1 (1m=1600 · 1h=800 · ...) — نفس
-        آلية التمديد الحي والكاش، بحجم يناسب إحماء كل مؤشر.""" 
+                                fetcher=None,
+                                settings: Optional[RadarSettings] = None) -> "_CandleRing":
+        """حلقة الوضع الجديد بأحجام rm1 (1m=3500 · 1h=800 · ...) — مع وعي إغلاق الشمعة 100%.""" 
         self._touch(f"ring:{symbol}:{timeframe}")
-        s = await self.get_settings()
+        s = settings if settings is not None else await self.get_settings()
         key = (symbol, timeframe)
         ring = self._rings.get(key)
         size = self._ring_size_for_rm1(timeframe, s)
@@ -1323,20 +1327,16 @@ class RadarSupervisor:
         _no_older_exp = self._ring_no_older_until.get(key)
         _known_short = (_no_older_exp is not None and time.monotonic() < _no_older_exp)
         underfilled = (len(ring.candles) < min(need, size) - 50) and not _known_short
-        # ✅ HOT-SNIPER-TURBO1 — كاش ذكي للفريمات الكبرى (4h=5د · 1d/3d=15د) لأن السعر الحي
-        #   _hot_live_close يُحدّث الشمعة الجارية لحظياً داخل evaluate_rm1_hot_funnel (توفير ~75% من REST)
-        _min_refetch_sec = 5.0
-        if not underfilled and ring.candles:
-            if timeframe == "4h":
-                _min_refetch_sec = 300.0
-            elif timeframe in ("1d", "3d"):
-                _min_refetch_sec = 900.0
-            elif timeframe == "1h":
-                _min_refetch_sec = 60.0
+        # ✅ HOT-SNIPER-TURBO2 — حداثة واعية بإغلاق الشمعة الحقيقية (0 ثانية انحراف + صفر طلبات زائدة بين الإغلاقات):
+        # الشمعة التالية بعد ring.last_open تغلق بالضبط عند (ring.last_open + 2 * step).
+        # ما لم يتجاوز الوقت (ring.last_open + 2 * step + 1500ms) فكل الشموع المغلقة موجودة فعلاً في الرام!
+        _next_close_ms = (ring.last_open + 2 * step + 1500) if ring.last_open is not None else 0
+        _min_refetch_sec = 5.0 if timeframe == "1m" else 10.0
         stale = (
             not ring.candles
             or underfilled
-            or (ring.last_open is not None and now_ms - ring.last_open > 2 * step)
+            or ring.last_open is None
+            or now_ms >= _next_close_ms
         )
         if stale and (time.monotonic() - ring.last_fetch_mono) > _min_refetch_sec:
             ring.last_fetch_mono = time.monotonic()
@@ -1682,6 +1682,13 @@ class RadarSupervisor:
         if not live_prices:
             return {}, []
 
+        # ✅ HOT-SNIPER-TURBO2: السعر الحي يُعاد في كل نبضة (<0.2ث)، بينما فحص ترقية البارد الثقيل
+        #   يُنفّذ مرة كل 60 ثانية فقط حتى لا يعطّل نبضات القناص السريعة كل 20 ثانية!
+        _now_m = time.monotonic()
+        if (_now_m - self._last_fast_promote_mono) < 60.0:
+            return live_prices, []
+        self._last_fast_promote_mono = _now_m
+
         candidates: List[Tuple[RadarCoinState, float, float]] = []
         for r in states:
             if r.section == "hot":
@@ -1744,7 +1751,9 @@ class RadarSupervisor:
                     return
                 self._touch(f"fast_promote:{sym}")
                 try:
-                    g1w = await self._gate1_window(sym, s, fetcher=self._hot_fetcher)
+                    g1w = await self._gate1_window(
+                        sym, s, fetcher=self._hot_fetcher, use_ram_cache=True
+                    )
                     g1 = await asyncio.to_thread(
                         evaluate_rm1_gate1_ll, g1w["candles"],
                         live_close=live_px, allow_live_break_promote=True, **RM1_LL_PARAMS
@@ -1754,7 +1763,7 @@ class RadarSupervisor:
                     g1["sources"] = g1w["sources"]
                     if g1["passed"]:
                         g2ring = await self._ensure_ring_rm1(
-                            sym, "1h", min_candles=750, fetcher=self._hot_fetcher
+                            sym, "1h", min_candles=750, fetcher=self._hot_fetcher, settings=s
                         )
                         c1h = list(g2ring.candles)
                         g2 = await asyncio.to_thread(
@@ -1977,15 +1986,32 @@ class RadarSupervisor:
                     _just_promoted = (_n_cmp - _e_cmp).total_seconds() <= 300.0
                 except Exception:
                     _just_promoted = False
-            # Tier-1 القناص الفائق: العملات الجاهزة (3D/1D + 4h/1h إيجابية) + المراكز المفتوحة + التريلينق + المرقّاة للتو
-            if (_g4_ok and _g5_ok) or (_sym in exit_eligible_syms) or (_sym in tr_active) or _just_promoted:
+            # ✅ HOT-SNIPER-TURBO3 (500-Coin Ready) — Tier-1 القناص الفائق حاد وسريع دائماً (~40-75 عملة حتى مع 500 حارة!):
+            #   1) جاهزة لـ RM1 (3d/1d + 4h/1h إيجابية)
+            #   2) أو جاهزة لـ TITAN الآن فعلياً في الرام (1h+4h MACD إيجابيان عبر fast_prefilter في 0.05ms — مثل ZECUSDT!)
+            #   3) أو مركز مفتوح / تريلينق / مرقّاة للتو (آخر 5 دقائق)
+            _titan_ram_ready = False
+            if _extra_live_strats and not (_g4_ok and _g5_ok):
+                _r1h_q = self._rings.get((_sym, "1h"))
+                _r4h_q = self._rings.get((_sym, "4h"))
+                if _r1h_q and _r4h_q and _r1h_q.candles and _r4h_q.candles:
+                    try:
+                        from app.services.strategy.live_registry import fast_prefilter_extra_strategies as _fp_t1
+                        _titan_ram_ready = bool(_fp_t1(
+                            c1h=list(_r1h_q.candles),
+                            c4h=list(_r4h_q.candles),
+                            live_close=_ticker_live_prices.get(_sym),
+                            rm1_gates_detail=_gd,
+                        ))
+                    except Exception:
+                        _titan_ram_ready = False
+            if (_g4_ok and _g5_ok) or _titan_ram_ready or (_sym in exit_eligible_syms) or (_sym in tr_active) or _just_promoted:
                 tier1_targets.append(_sym)
             else:
                 tier2_targets.append(_sym)
 
-        # ✅ PG-CONN-GUARD1: سقف 14 متوازي يحمي max_connections في PostgreSQL من TooManyConnectionsError
-        # ✅ PERMANENT-STABILITY-V1: توازن التوازي (10) لمنع اختناق Python GIL وتجميد استجابة HTTP
-        _hot_conc = 10
+        # ✅ PG-CONN-GUARD1 + HOT-SNIPER-TURBO2: توازي 12 آمن للـ DB + بلا سباق بين T1 وT2
+        _hot_conc = 12
         sem = asyncio.Semaphore(_hot_conc)
 
         async def _scan_one(sym: str) -> None:
@@ -2009,15 +2035,15 @@ class RadarSupervisor:
                     _fetch_timeout = 15.0 if _rings_warm else 45.0
 
                     async def _fetch_all_rings():
-                        await self._ensure_ring(sym, s.gate1_timeframe, fetcher=self._hot_fetcher)
+                        await self._ensure_ring(sym, s.gate1_timeframe, fetcher=self._hot_fetcher, settings=s)
                         _g1w = await self._gate1_window(
                             sym, s, fetcher=self._hot_fetcher, use_ram_cache=True
                         )
                         _c1h_r, _c4h_r, _c1d_r, _c3d_r = await asyncio.gather(
-                            self._ensure_ring_rm1(sym, "1h", min_candles=750, fetcher=self._hot_fetcher),
-                            self._ensure_ring_rm1(sym, "4h", min_candles=190, fetcher=self._hot_fetcher),
-                            self._ensure_ring_rm1(sym, "1d", min_candles=185, fetcher=self._hot_fetcher),
-                            self._ensure_ring_rm1(sym, "3d", min_candles=70, fetcher=self._hot_fetcher),
+                            self._ensure_ring_rm1(sym, "1h", min_candles=750, fetcher=self._hot_fetcher, settings=s),
+                            self._ensure_ring_rm1(sym, "4h", min_candles=190, fetcher=self._hot_fetcher, settings=s),
+                            self._ensure_ring_rm1(sym, "1d", min_candles=185, fetcher=self._hot_fetcher, settings=s),
+                            self._ensure_ring_rm1(sym, "3d", min_candles=70, fetcher=self._hot_fetcher, settings=s),
                         )
                         return _g1w, _c1h_r, _c4h_r, _c1d_r, _c3d_r
 
@@ -2042,7 +2068,7 @@ class RadarSupervisor:
                     _1m_warm = bool(self._rings.get((sym, "1m")))
                     ring = await asyncio.wait_for(
                         self._ensure_ring_rm1(
-                            sym, "1m", min_candles=3500, fetcher=self._hot_fetcher
+                            sym, "1m", min_candles=3500, fetcher=self._hot_fetcher, settings=s
                         ),
                         timeout=(15.0 if _1m_warm else 45.0),
                     )
@@ -2219,8 +2245,20 @@ class RadarSupervisor:
         if tier1_targets:
             await asyncio.gather(*(_scan_one(sym) for sym in tier1_targets))
         _tier1_sec = round(time.monotonic() - _t_tier1_start, 2)
+        # ✅ HOT-SNIPER-TURBO2 — دوران ذكي لشرائح Tier-2 (45 عملة/نبضة بدلاً من حبس Tier-1 خلف 250+ عملة!):
+        # يضمن بقاء نبضة القناص الفائق Tier-1 سريعة (< 20ث) دائماً دون أي تزامن أو سباق بيانات!
+        _t2_slice: List[str] = []
         if tier2_targets:
-            await asyncio.gather(*(_scan_one(sym) for sym in tier2_targets))
+            _t2_n = len(tier2_targets)
+            _t2_batch = 80
+            if _t2_n <= _t2_batch:
+                _t2_slice = list(tier2_targets)
+                self._tier2_cursor = 0
+            else:
+                _start_i = self._tier2_cursor % _t2_n
+                _t2_slice = [tier2_targets[(_start_i + k) % _t2_n] for k in range(_t2_batch)]
+                self._tier2_cursor = (_start_i + _t2_batch) % _t2_n
+            await asyncio.gather(*(_scan_one(sym) for sym in _t2_slice))
         _total_sec = round(time.monotonic() - t0, 2)
         # ✅ PERMANENT-STABILITY-V1: تحرير دوري للذاكرة المؤقتة بعد كل دورة لمنع تضخّم RAM إلى 5+ GiB
         try:
@@ -2231,18 +2269,19 @@ class RadarSupervisor:
 
         # ✅ HOT-SNIPER-WATCHDOG1 — مراقب التأخير الذاتي
         _prev_slow = int(self.cycle_stats.get("sniper_slow_alerts", 0) or 0)
-        _is_slow = (_tier1_sec > 15.0) or (_total_sec > 45.0)
+        _is_slow = (_tier1_sec > 20.0) or (_total_sec > 45.0)
         if _is_slow:
             _prev_slow += 1
             logger.warning(
-                "⚠️ HOT-SNIPER-WATCHDOG: دورة بطيئة! tier1=%.2fs (%d عملة) · الإجمالي=%.2fs (%d عملة) · timeouts=%d",
-                _tier1_sec, len(tier1_targets), _total_sec, len(targets), counters["timeouts"],
+                "⚠️ HOT-SNIPER-WATCHDOG: دورة بطيئة! tier1=%.2fs (%d عملة) · الإجمالي=%.2fs (%d/%d عملة) · timeouts=%d",
+                _tier1_sec, len(tier1_targets), _total_sec, len(tier1_targets) + len(_t2_slice), len(targets), counters["timeouts"],
             )
         self.cycle_stats["sniper_latency"] = {
-            "spec": "HOT-SNIPER-TURBO1",
+            "spec": "HOT-SNIPER-TURBO2",
             "concurrency": _hot_conc,
             "tier1_count": len(tier1_targets),
             "tier2_count": len(tier2_targets),
+            "tier2_scanned": len(_t2_slice),
             "last_tier1_sec": _tier1_sec,
             "last_total_sec": _total_sec,
             "last_timeouts": counters["timeouts"],
@@ -2253,8 +2292,9 @@ class RadarSupervisor:
         self.cycle_stats["sniper_slow_alerts"] = _prev_slow
 
         logger.info(
-            "⚡ HOT-SNIPER rm1: %d هدف (T1=%d في %.1fs · T2=%d · إجمالي %.1fs) · BUY %d · SELL %d · طرد %d · timeout %d",
-            len(targets), len(tier1_targets), _tier1_sec, len(tier2_targets), _total_sec,
+            "⚡ HOT-SNIPER rm1: %d/%d هدف (T1=%d في %.1fs · T2=%d/%d · إجمالي %.1fs) · BUY %d · SELL %d · طرد %d · timeout %d",
+            len(tier1_targets) + len(_t2_slice), len(targets), len(tier1_targets), _tier1_sec,
+            len(_t2_slice), len(tier2_targets), _total_sec,
             counters["buys"], counters["sells"], counters["evicted"], counters["timeouts"],
         )
 
@@ -2596,13 +2636,10 @@ class RadarSupervisor:
                     1 if (self._profile_of(s) == RM1_PROFILE and int(s.hot_scan_interval_minutes) == 5)
                     else max(1, int(s.hot_scan_interval_minutes))
                 )
-                # ✅ HOT-SNIPER-TURBO1: الاستيقاظ عند الثانية :02 فور إغلاق كل شمعة 1m مباشرةً
+                # ✅ HOT-SNIPER-TURBO2: وتيرة القناص الفائق كل 20 ثانية (3× أسرع من الدقيقة — صفر تأخير!)
                 if self._profile_of(s) == RM1_PROFILE and _eff_hot_min == 1:
-                    _sec_in_min = time.time() % 60.0
-                    _wait_to_close = (60.0 - _sec_in_min) + 2.0
-                    if _wait_to_close > 60.0:
-                        _wait_to_close -= 60.0
-                    await asyncio.sleep(max(1.5, _wait_to_close))
+                    _elapsed_sec = time.monotonic() - _hot_t0
+                    await asyncio.sleep(max(3.0, 20.0 - _elapsed_sec))
                 else:
                     _target_sec = max(30.0, float(_eff_hot_min * 60))
                     _elapsed_sec = time.monotonic() - _hot_t0

@@ -59,6 +59,15 @@ class RateGate:
         self.throttled_until: float = 0.0
         self.last_418_at: Optional[datetime] = None
         self.total_requests: int = 0
+        self._lock: Optional[asyncio.Lock] = None
+        self._lock_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._lock is None or self._lock_loop is not loop:
+            self._lock = asyncio.Lock()
+            self._lock_loop = loop
+        return self._lock
 
     @property
     def used_weight(self) -> int:
@@ -69,17 +78,23 @@ class RateGate:
         return recent * 2
 
     async def acquire(self) -> None:
-        now = time.monotonic()
-        if now < self.throttled_until:
-            await asyncio.sleep(self.throttled_until - now)
-        cutoff = now - 60.0
-        self.window = [t for t in self.window if t > cutoff]
-        if len(self.window) >= self.rpm:
-            wait = self.window[0] + 60.0 - now
-            if wait > 0:
-                await asyncio.sleep(wait)
-        self.window.append(time.monotonic())
-        self.total_requests += 1
+        # ✅ HOT-SNIPER-TURBO2: قفل غير متزامن يمنع سباق المهام المتوازية لتجاوز rpm
+        async with self._get_lock():
+            now = time.monotonic()
+            if now < self.throttled_until:
+                await asyncio.sleep(self.throttled_until - now)
+                now = time.monotonic()
+            cutoff = now - 60.0
+            self.window = [t for t in self.window if t > cutoff]
+            if len(self.window) >= self.rpm:
+                wait = self.window[0] + 60.0 - now
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                now = time.monotonic()
+                cutoff = now - 60.0
+                self.window = [t for t in self.window if t > cutoff]
+            self.window.append(time.monotonic())
+            self.total_requests += 1
 
     def mark_throttled(self, seconds: float = 60.0) -> None:
         self.throttled_until = time.monotonic() + seconds
@@ -119,6 +134,23 @@ class FetchEngine:
         self.coins_assigned = 0
         self.chunks_fetched = 0
         self.candles_fetched = 0
+        # ✅ HOT-SNIPER-TURBO2: عميل HTTP Keep-Alive دائم لكل event-loop (يُلغي 600-950 مصافحة TLS/دورة!)
+        self._http_client: Optional[httpx.AsyncClient] = None
+        self._http_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if (
+            self._http_client is None
+            or self._http_client.is_closed
+            or self._http_loop is not loop
+        ):
+            self._http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(30.0),
+                limits=httpx.Limits(max_connections=30, max_keepalive_connections=20),
+            )
+            self._http_loop = loop
+        return self._http_client
 
     # --- to override -----------------------------------------------------
     async def _fetch_chunk(self, client: httpx.AsyncClient, symbol: str,
@@ -145,34 +177,34 @@ class FetchEngine:
         out: Dict[int, Dict] = {}
         cursor = from_ms
         chunks_since_flush = 0
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
-            while cursor <= to_ms:
-                await self.gate.acquire()
-                chunk_end = min(cursor + (self.chunk - 1) * step, to_ms)
-                try:
+        client = self._get_client()
+        while cursor <= to_ms:
+            await self.gate.acquire()
+            chunk_end = min(cursor + (self.chunk - 1) * step, to_ms)
+            try:
+                rows = await self._fetch_chunk(client, symbol, timeframe, cursor, chunk_end)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in (418, 429):
+                    self.gate.mark_throttled(60.0)
+                    self.state = "throttled"
+                    await self.gate.acquire()
                     rows = await self._fetch_chunk(client, symbol, timeframe, cursor, chunk_end)
-                except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code in (418, 429):
-                        self.gate.mark_throttled(60.0)
-                        self.state = "throttled"
-                        await self.gate.acquire()
-                        rows = await self._fetch_chunk(client, symbol, timeframe, cursor, chunk_end)
-                    else:
-                        raise
-                self.chunks_fetched += 1
-                for r in rows:
-                    out[int(r["open_time"])] = r
-                if not rows:
-                    break
-                cursor = chunk_end + step
-                # ✅ EVAL-FIX3 (G4) — تفريغ تدريجي للمتجر كل flush_every مقاطع
-                chunks_since_flush += 1
-                if on_batch is not None and out and chunks_since_flush >= flush_every:
-                    batch = [out[t] for t in sorted(out)]
-                    await on_batch(batch)
-                    self.candles_fetched += len(batch)
-                    out = {}
-                    chunks_since_flush = 0
+                else:
+                    raise
+            self.chunks_fetched += 1
+            for r in rows:
+                out[int(r["open_time"])] = r
+            if not rows:
+                break
+            cursor = chunk_end + step
+            # ✅ EVAL-FIX3 (G4) — تفريغ تدريجي للمتجر كل flush_every مقاطع
+            chunks_since_flush += 1
+            if on_batch is not None and out and chunks_since_flush >= flush_every:
+                batch = [out[t] for t in sorted(out)]
+                await on_batch(batch)
+                self.candles_fetched += len(batch)
+                out = {}
+                chunks_since_flush = 0
         if on_batch is not None:
             if out:
                 batch = [out[t] for t in sorted(out)]
