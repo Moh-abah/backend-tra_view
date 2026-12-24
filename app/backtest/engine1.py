@@ -2394,6 +2394,22 @@ class BacktestEngine:
                     )
             except Exception as _btc_exc:
                 logger.warning(f"BTC-SHOCK-GATE1 backtest fetch skipped (fail-open): {_btc_exc}")
+        # ✅ MIN-QV24H-GATE1 — بوابة السيولة اليومية الديناميكية 24h USDT لحظة الدخول (سببية 100%)
+        _min_qv24h_usd: float = float(getattr(config, "min_quote_vol_24h_usd", 0.0) or 0.0)
+        _min_qv24h_blocked_mask = None
+        if _min_qv24h_usd > 0.0 and len(data) > 0:
+            from app.services.indicators.v46_guards import build_backtest_min_quote_vol_24h_blocked_mask
+            _qv_vol_arr = (
+                np.asarray(data["volume"].values, dtype=np.float64)
+                if "volume" in data.columns
+                else np.zeros(len(close_prices), dtype=np.float64)
+            )
+            _min_qv24h_blocked_mask = build_backtest_min_quote_vol_24h_blocked_mask(
+                np.asarray(close_prices, dtype=np.float64),
+                _qv_vol_arr,
+                min_quote_vol_24h_usd=_min_qv24h_usd,
+                window_bars=1440,
+            )
         _mm_export_series: Dict[str, List[Optional[float]]] = {}
         if (_mm_export_enabled or _mm_export_keys or _mm_entry_on or _mm_exit_on or _pdd_exit_enabled) and len(data) > 0:
             from app.services.indicators.macd_matrix_rules import (
@@ -3901,6 +3917,21 @@ class BacktestEngine:
                         "position_type": "long",
                         "decision_reason": (executed_decision.reason if executed_decision else None),
                         "reason": "btc_shock_gate_blocked",
+                    })
+                    target_state = 'NEUTRAL'
+            # ✅ MIN-QV24H-GATE1 — حجب الشراء في الأيام الجافة إذا كان حجم 24 ساعة < min_quote_vol_24h_usd
+            if _min_qv24h_usd > 0.0 and _min_qv24h_blocked_mask is not None and target_state == 'LONG':
+                _qv_sig_idx = max(0, i - 1)
+                if _qv_sig_idx < len(_min_qv24h_blocked_mask) and bool(_min_qv24h_blocked_mask[_qv_sig_idx]):
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": "long",
+                        "would_be_price": float(open_price),
+                        "position_type": "long",
+                        "decision_reason": (executed_decision.reason if executed_decision else None),
+                        "reason": "min_quote_vol_24h_gate_blocked",
                     })
                     target_state = 'NEUTRAL'
             # ✅ MACD-MATRIX-RULES1 — بوابة شروط الدخول المرنة على الـ 26 ماكد (AND)

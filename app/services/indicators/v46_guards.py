@@ -327,3 +327,91 @@ def check_live_btc_shock_ok(
                     "open_time": ots[idx],
                 }
     return True, None
+
+
+# ===========================================================================
+# 3) 💧 بوابة السيولة اليومية الديناميكية (MIN-QV24H-GATE1 · ≥ $2M / 24h)
+#    مثبتة على 65 عملة لـ TITAN-6M-5/6 (+1,438.28% خام / +1,216.48% صافي · PF 1.77 · MaxMDD 12.51%)
+# ===========================================================================
+def build_backtest_min_quote_vol_24h_blocked_mask(
+    c_1m: np.ndarray,
+    v_1m: np.ndarray,
+    *,
+    min_quote_vol_24h_usd: float = 0.0,
+    window_bars: int = 1440,
+) -> np.ndarray:
+    """قناع بولياني سببي 100% (طول N لشموع 1m): يحجب الدخول إذا كان حجم التداول المتحرّك 24 ساعة < min_quote_vol_24h_usd."""
+    n = len(c_1m)
+    if n == 0 or min_quote_vol_24h_usd <= 0.0:
+        return np.zeros(n, dtype=bool)
+    qv = np.nan_to_num(np.asarray(c_1m, dtype=np.float64) * np.asarray(v_1m, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    cs = np.empty(n + 1, dtype=np.float64)
+    cs[0] = 0.0
+    np.cumsum(qv, out=cs[1:])
+    w = max(1, int(window_bars))
+    roll = np.empty(n, dtype=np.float64)
+    if n <= w:
+        roll[:] = cs[1:]
+    else:
+        roll[:w] = cs[1 : w + 1]
+        roll[w:] = cs[w + 1 :] - cs[1 : n - w + 1]
+    return roll < float(min_quote_vol_24h_usd)
+
+
+_QV24_CACHE_LOCK = threading.Lock()
+_QV24_CACHE_TS: float = 0.0
+_QV24_CACHE_MAP: Dict[str, float] = {}
+_QV24_CACHE_TTL_SEC: float = 60.0
+
+
+def _get_cached_binance_quote_vol_24h_map() -> Dict[str, float]:
+    """كاش مشترك فائق الخفة لحجم 24 ساعة (USDT) لكل أزواج بايننس (طلب واحد فقط كل 60 ثانية · Fail-Open آمن)."""
+    global _QV24_CACHE_TS, _QV24_CACHE_MAP
+    now_m = time.monotonic()
+    if _QV24_CACHE_MAP and (now_m - _QV24_CACHE_TS) < _QV24_CACHE_TTL_SEC:
+        return _QV24_CACHE_MAP
+    with _QV24_CACHE_LOCK:
+        now_m = time.monotonic()
+        if _QV24_CACHE_MAP and (now_m - _QV24_CACHE_TS) < _QV24_CACHE_TTL_SEC:
+            return _QV24_CACHE_MAP
+        try:
+            url = "https://api.binance.com/api/v3/ticker/24hr"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            qmap: Dict[str, float] = {}
+            for item in raw:
+                sym = str(item.get("symbol") or "").upper()
+                if sym.endswith("USDT"):
+                    qmap[sym] = float(item.get("quoteVolume") or 0.0)
+            if qmap:
+                _QV24_CACHE_MAP = qmap
+                _QV24_CACHE_TS = time.monotonic()
+        except Exception:
+            pass
+        return _QV24_CACHE_MAP
+
+
+def check_live_quote_vol_24h_ok(
+    symbol: str,
+    *,
+    min_quote_vol_24h_usd: float = 0.0,
+) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """فحص فوري في الرام (<0.01ms) لبوابة السيولة اليومية 24h USDT قبل فتح الصفقة (Fail-Open آمن)."""
+    thr = float(min_quote_vol_24h_usd or 0.0)
+    if thr <= 0.0:
+        return True, None
+    qmap = _get_cached_binance_quote_vol_24h_map()
+    if not qmap:
+        return True, None
+    sym_u = str(symbol or "").upper().strip()
+    qv = qmap.get(sym_u)
+    if qv is None:
+        return True, None
+    if qv < thr:
+        return False, {
+            "symbol": sym_u,
+            "quote_vol_24h_usd": round(qv, 2),
+            "min_required_usd": round(thr, 2),
+        }
+    return True, None

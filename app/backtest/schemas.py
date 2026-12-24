@@ -867,6 +867,12 @@ class BacktestConfig(BaseModel):
     btc_shock_window_hours: int = Field(12, ge=1, le=72)
     btc_shock_drop_pct: float = Field(-2.5, ge=-20.0, le=-0.5)
     btc_shock_cooldown_hours: int = Field(8, ge=1, le=48)
+    # ✅ MIN-QV24H-GATE1 — بوابة السيولة اليومية الديناميكية 24h USDT لحظة الدخول (افتراضياً None/0 = معطّل):
+    min_quote_vol_24h_usd: Optional[float] = Field(
+        None,
+        ge=0.0,
+        description="MIN-QV24H-GATE1: الحد الأدنى لحجم التداول المتحرّك خلال 24 ساعة بالدولار (USDT) لحظة الدخول (مثلاً 2,000,000 لـ TITAN-6M-5/6).",
+    )
     # غير مقروء من أي محرك — يُحفظ كما أُرسل فقط (null عند الغياب)
     max_daily_loss_percent: Optional[float] = Field(None, ge=0.1, le=50.0)
 

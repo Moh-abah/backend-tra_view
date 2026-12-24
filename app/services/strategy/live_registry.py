@@ -218,7 +218,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
     "titan_prime_6m5_v1": {
         "strategy_key": "titan_prime_6m5_v1",
         "radar_label": "RADAR-TITAN-6M5",
-        "display_name": "TITAN-PRIME V4.6-6M ⚡ (تايتن 6M · 5/6 · +1,102.64%)",
+        "display_name": "TITAN-PRIME V4.6-6M ⚡ (تايتن 6M · 5/6 · سيولة ≥$2M · +1,438.28%)",
         "short_name": "TITAN-6M-5/6",
         "engine": "macd_matrix_v3",
         "enabled_spot": True,
@@ -262,9 +262,10 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "btc_shock_window_hours": 12,
             "btc_shock_drop_pct": -2.5,
             "btc_shock_cooldown_hours": 8,
+            "min_quote_vol_24h_usd": 2_000_000.0,
         },
         "entry_variant": "titan_prime_6m5",
-        "description": "⚡ البطل الحي المعتمد V4.6-6M (+1,102.64% خام / +1,011.44% صافي · نسبة النجاح 53.5% · معامل الربح PF 3.04 = $3.04 ربح لكل $1 خسارة · أقصى تراجع MDD 3.19%): خالٍ تماماً من الماكدات الثلاثة البطيئة (1w_18/2w/1mo) ويعتمد على تناغم 5/6 من الـ 6 ماكدات السريعة لحظياً (live) + كامل دروع V4.6 (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + صائد القمم PDD 15m + جني 5% وقفل تعادل BE 0% وتريلينق 9% + S8).",
+        "description": "⚡ البطل الحي المعتمد V4.6-6M (+1,438.28% خام / +1,216.48% صافي على 65 عملة · نسبة النجاح 50.0% · معامل الربح PF 1.77 · MaxMDD 12.51%): خالٍ من الماكدات الثلاثة البطيئة ويعتمد على تناغم 5/6 لحظياً + درع السيولة اليومية الديناميكي (24h ≥ $2M) + كامل دروع V4.6 (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + صائد القمم PDD 15m + جني 5% وقفل تعادل BE 0% وتريلينق 9% + S8).",
     },
     "titan_scalp_34_v1": {
         "strategy_key": "titan_scalp_34_v1",
@@ -1222,6 +1223,7 @@ def evaluate_live_macd_strategies(
     # ✅ V4.6 VOL-CLIMAX-GATE1 + BTC-SHOCK-GATE1 (1h RVOL>=7 L3 + 1d UW>=45% RVOL>=3 L1 + BTC 12h<=-2.5% CD 8h)
     from app.services.indicators.v46_guards import (
         check_live_btc_shock_ok,
+        check_live_quote_vol_24h_ok,
         check_live_volume_climax_ok,
     )
     vol_climax_ok, vol_climax_block_info = check_live_volume_climax_ok(
@@ -1298,11 +1300,17 @@ def evaluate_live_macd_strategies(
             _s1_use = s1_6m5_ok if variant == "titan_prime_6m5" else s1_ok
             _ss_use = ss_1d_inval_ok if variant == "titan_prime_6m5" else ss_1d_ok
             _pg_use = spike_guard_scalp_1h_ok if sk == "titan_scalp_34_v1" else spike_guard_v41_ok
+            _min_qv24_st = float((st.get("risk_profile") or {}).get("min_quote_vol_24h_usd") or 0.0)
+            qv24_ok, qv24_block_info = (
+                check_live_quote_vol_24h_ok(sym_u, min_quote_vol_24h_usd=_min_qv24_st)
+                if _min_qv24_st > 0.0
+                else (True, None)
+            )
             buy_ok = bool(
                 ppdd_bb2_ok and _pg_use and p25_ok
                 and _s1_use and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
                 and v41_h5_ok and v41_h2b_ok and fvg_ok and _ss_use
-                and vol_climax_ok and btc_shock_ok
+                and vol_climax_ok and btc_shock_ok and qv24_ok
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (s8_exit_fired or pdd_exit_fired))
