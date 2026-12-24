@@ -848,8 +848,9 @@ class RadarSupervisor:
 
     #: حلقات الوضع الجديد: 1m (p200 يحتاج ~1200) · 1h=800 (EMA200+RSI) ·
     #: 4h=220 · 1d=200 (إحماء 180 يوماً) · 3d=80 (إحماء 240 يوماً)
-    # ✅ HOT-SNIPER-TURBO2: 3500 شمعة 1m (= 58.3 ساعة — تضمن تكوّن p200 100% + PumpGuard 24س + LL 1m + LMR)
-    RM1_RING_SIZES = {"1m": 3500, "1h": 800, "4h": 220, "1d": 200, "3d": 80}
+    # ✅ HOT-SNIPER-TURBO2 + TITAN-1W-RING1:
+    # 1m=3500 · 1h=800 · 4h=220 · 1d=200 · 3d=80 · 1w=100 (أسبوعي أصلي مباشر = سنتان — يغلق ثغرة 28<29!)
+    RM1_RING_SIZES = {"1m": 3500, "1h": 800, "4h": 220, "1d": 200, "3d": 80, "1w": 100}
 
     def _ring_size_for_rm1(self, timeframe: str, s) -> int:
         if timeframe == s.gate1_timeframe:
@@ -2039,15 +2040,16 @@ class RadarSupervisor:
                         _g1w = await self._gate1_window(
                             sym, s, fetcher=self._hot_fetcher, use_ram_cache=True
                         )
-                        _c1h_r, _c4h_r, _c1d_r, _c3d_r = await asyncio.gather(
+                        _c1h_r, _c4h_r, _c1d_r, _c3d_r, _c1w_r = await asyncio.gather(
                             self._ensure_ring_rm1(sym, "1h", min_candles=750, fetcher=self._hot_fetcher, settings=s),
                             self._ensure_ring_rm1(sym, "4h", min_candles=190, fetcher=self._hot_fetcher, settings=s),
                             self._ensure_ring_rm1(sym, "1d", min_candles=185, fetcher=self._hot_fetcher, settings=s),
                             self._ensure_ring_rm1(sym, "3d", min_candles=70, fetcher=self._hot_fetcher, settings=s),
+                            self._ensure_ring_rm1(sym, "1w", min_candles=90, fetcher=self._hot_fetcher, settings=s),
                         )
-                        return _g1w, _c1h_r, _c4h_r, _c1d_r, _c3d_r
+                        return _g1w, _c1h_r, _c4h_r, _c1d_r, _c3d_r, _c1w_r
 
-                    g1w, c1h_r, c4h_r, c1d_r, c3d_r = await asyncio.wait_for(
+                    g1w, c1h_r, c4h_r, c1d_r, c3d_r, c1w_r = await asyncio.wait_for(
                         _fetch_all_rings(), timeout=_fetch_timeout
                     )
                     r15 = g1w["candles"]
@@ -2055,6 +2057,7 @@ class RadarSupervisor:
                     c4h = list(c4h_r.candles)
                     c1d = list(c1d_r.candles)
                     c3d = list(c3d_r.candles)
+                    c1w = list(c1w_r.candles)
                 except asyncio.TimeoutError:
                     counters["timeouts"] += 1
                     logger.warning("⚡ HOT-SNIPER: مهلة %.0fث انتهت لـ %s (تخطي سريع لحماية سرعة الدورة)", _fetch_timeout, sym)
@@ -2225,6 +2228,7 @@ class RadarSupervisor:
                                     c4h=c4h,
                                     c1d=c1d,
                                     c3d=c3d,
+                                    c1w=c1w,
                                     live_close=_hot_live_close,
                                     rm1_gates_detail=gd,
                                     exit_watch_keys=_exit_watch_keys,

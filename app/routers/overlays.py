@@ -261,15 +261,19 @@ async def _compute_overlays_with_lmr_warmup(
                     _span_days = min(365, _age_days)
         except Exception:  # noqa: BLE001
             _span_days = 0
+        _days_1w = min(1095, max(730, _span_days + 365))
         _days_3d_1d = min(730, max(180, _span_days + 180))
         _days_4h_1h = min(365, max(30, _span_days + 30))
+        _days_15m = min(60, max(10, _span_days + 5))
         _now_mono = time.monotonic()
 
         for _lbl, _tf, _days, _ttl in (
+            ("1W", "1w", _days_1w, 300.0),
             ("3D", "3d", _days_3d_1d, 120.0),
             ("1D", "1d", _days_3d_1d, 120.0),
             ("240", "4h", _days_4h_1h, 60.0),
             ("60", "1h", _days_4h_1h, 60.0),
+            ("15m", "15m", _days_15m, 60.0),
         ):
             _ck = (_sym, _norm_mkt, _tf, _days)
             _hit = _LMR_WARMUP_CACHE.get(_ck)

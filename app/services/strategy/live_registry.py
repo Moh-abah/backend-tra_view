@@ -703,7 +703,8 @@ def _closes_from_candles(
         lc = float(live_close)
         if bucket_ms > 0 and now_ms > 0:
             last_ts = int(candles[-1].get("open_time") or candles[-1].get("timestamp") or 0)
-            if last_ts > 0 and (last_ts // bucket_ms) < (now_ms // bucket_ms):
+            # ✅ TITAN-1W-RING1: مقارنة مستقلة عن مرساة Epoch (تعمل بدقة 100% لشموع 1w الإثنين و3d وكل الفريمات)
+            if last_ts > 0 and now_ms >= (last_ts + bucket_ms):
                 return np.append(arr, lc)
         arr[-1] = lc
     return arr
@@ -958,6 +959,7 @@ def evaluate_live_macd_strategies(
     c4h: List[Dict[str, Any]],
     c1d: List[Dict[str, Any]],
     c3d: List[Dict[str, Any]],
+    c1w: Optional[List[Dict[str, Any]]] = None,
     live_close: Optional[float],
     rm1_gates_detail: Optional[Dict[str, Any]] = None,
     exit_watch_keys: Optional[set] = None,
@@ -999,9 +1001,14 @@ def evaluate_live_macd_strategies(
     if len(cl_2d) > 0:
         cl_2d[-1] = px
     cl_3d = _closes_from_candles(c3d, live_close=px, bucket_ms=3 * 86_400_000, now_ms=last_1m_ts) if c3d else _resample_closes(c1d, 3 * 86_400_000)
-    cl_1w = _resample_closes(c1d, 7 * 86_400_000)
-    if len(cl_1w) > 0:
-        cl_1w[-1] = px
+    # ✅ TITAN-1W-RING1: استخدام حلقة 1w الأصلية من بايننس (100 شمعة أسبوعية — مرساة الاثنين)
+    # بدل التجميع القصير من c1d (26-28 أسبوعاً فقط الذي كان يُسقط 1w تحت 29 فيتجاوز الأسبوعي لكل السوق!)
+    if c1w:
+        cl_1w = _closes_from_candles(c1w, live_close=px, bucket_ms=7 * 86_400_000, now_ms=last_1m_ts)
+    else:
+        cl_1w = _resample_closes(c1d, 7 * 86_400_000)
+        if len(cl_1w) > 0:
+            cl_1w[-1] = px
     cl_2w = _resample_closes(c1d, 14 * 86_400_000)
     if len(cl_2w) > 0:
         cl_2w[-1] = px

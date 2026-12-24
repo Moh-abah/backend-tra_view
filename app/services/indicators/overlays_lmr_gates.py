@@ -297,11 +297,13 @@ def _build_htf_series(
     warmup_real = False
     step = int(res.get("step_ms") or 0)
     t0_base = int(t[0])
-    # ✅ TV-3D-ANCHOR1: لشموع الأيام المتعددة (مثل 3D)، بايننس تزيح interval=3d بمقدار +2 يوم
-    # عن مرساة TradingView (Epoch UTC Floor)، بينما _build_htf_bars يستخدم Epoch Floor!
-    # لذا نبني إحماء 3D دائماً من سياق 1D الحقيقي بمرساة Epoch Floor الموحّدة المطابقة
-    # 100% لـ TradingView (في الباك-تست والشارت المركزي الحي والرادار)، مع فالباك لسياق 3D إن غاب 1D.
-    _is_multiday = (step > 86_400_000 and (step % 86_400_000 == 0))
+    # ✅ TV-3D-ANCHOR1 + TITAN-1W-RING1: فقط للأيام المتعددة الثابتة (مثل 3D، kind=="fixed") نعيد التجميع
+    # من 1D بمرساة Epoch Floor، بينما الأسبوعي (1W، kind=="week") يستخدم سياق 1W الأصلي من بايننس (مرساة الاثنين)!
+    _is_multiday = (
+        res.get("kind") == "fixed"
+        and step > 86_400_000
+        and (step % 86_400_000 == 0)
+    )
     ctx_1d = _lmr_context_for("1D") if _is_multiday else None
     if _is_multiday and ctx_1d is not None:
         try:
@@ -1313,6 +1315,38 @@ def lmr_gates(
             f"lmr_entry_macd_{en2_lbl}_pos": [_jsonable(x) for x in en2_pos.tolist()],
             "lmr_entry_macd_ok": [_jsonable(x) for x in en_ok_np.tolist()],
         })
+
+    # ✅ TITAN-CHART-MACDS1 (قرار المالك 2026-12-24):
+    # تصدير ماكدات Core S1 الناقصة الأربعة حية لحظياً (live + SMA signal مطابق 100% لـ TradingView)
+    # للرسم في الشارت المركزي الحي جوار الماكدات الأربعة الحالية — للعرض فقط (لا تغيّر بوابة RM1 نهائياً!):
+    #   1) 1w (12/26/4)  → lmr_titan_macd_1w_line / lmr_titan_macd_1w_pos
+    #   2) 3d (6/13/4)   → lmr_titan_macd_3d_6_line / lmr_titan_macd_3d_6_pos
+    #   3) 4h (6/13/4)   → lmr_titan_macd_4h_6_line / lmr_titan_macd_4h_6_pos
+    #   4) 15m (12/26/4) → lmr_titan_macd_15m_line / lmr_titan_macd_15m_pos
+    if en_on:
+        for _tk_key, _tk_tf, _tk_f, _tk_s, _tk_g in (
+            ("1w", "1W", 12, 26, 4),
+            ("3d_6", "3D", 6, 13, 4),
+            ("4h_6", "240", 6, 13, 4),
+            ("15m", "15m", 12, 26, 4),
+        ):
+            try:
+                _tk_res = _norm_tf(_tk_tf)
+                if _tk_res and _tk_res.get("step_ms"):
+                    _ts, _tct, _tbc, _, _ = _htf(_tk_res)
+                    _tl, _tsig, _, _ = _live_macd_projection(
+                        t, c, base_step, _ts, _tct, _tbc,
+                        _tk_f, _tk_s, _tk_g, live_mode, signal_ma_type=_sig_ma,
+                    )
+                    _tpos = np.where(
+                        np.isnan(_tl) | np.isnan(_tsig),
+                        np.nan,
+                        (_tl > _tsig).astype(float),
+                    )
+                    series[f"lmr_titan_macd_{_tk_key}_line"] = [_jsonable(x) for x in _tl.tolist()]
+                    series[f"lmr_titan_macd_{_tk_key}_pos"] = [_jsonable(x) for x in _tpos.tolist()]
+            except Exception:  # noqa: BLE001
+                logger.debug("TITAN-CHART-MACDS1 failed for %s", _tk_key, exc_info=True)
 
     def _count(x: np.ndarray) -> int:
         return int(np.count_nonzero(x > 0.5)) if x.size else 0
