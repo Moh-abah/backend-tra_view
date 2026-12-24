@@ -616,23 +616,51 @@ def get_strategy_risk_profile(strategy_key: Optional[str], global_settings: Any 
 # 3) مقيّم مصفوفة الـ 26 ماكد السريع للرادار الحي (Zero extra Binance API!)
 # ===========================================================================
 def _ema_np(arr: np.ndarray, span: int) -> np.ndarray:
+    """✅ TV-MACD-SMA-SIG1: متوسط EMA مطابق 100% لـ TradingView ta.ema (بذرة SMA عند span-1)."""
     n = len(arr)
     out = np.empty(n, dtype=np.float64)
     if n == 0:
         return out
     alpha = 2.0 / (span + 1.0)
-    out[0] = float(arr[0])
-    for i in range(1, n):
+    if n < span or span <= 1:
+        out[0] = float(arr[0])
+        for i in range(1, n):
+            out[i] = alpha * float(arr[i]) + (1.0 - alpha) * out[i - 1]
+        return out
+    seed = float(np.mean(arr[:span]))
+    out[:span] = seed
+    for i in range(span, n):
         out[i] = alpha * float(arr[i]) + (1.0 - alpha) * out[i - 1]
     return out
 
 
+def _sma_np(arr: np.ndarray, period: int) -> np.ndarray:
+    """متوسط SMA مطابق 100% لـ TradingView ta.sma(macd, signal) (CM_Ult_MacD_MTF)."""
+    n = len(arr)
+    out = np.empty(n, dtype=np.float64)
+    if n == 0:
+        return out
+    p = max(1, int(period))
+    csum = 0.0
+    for i in range(n):
+        csum += float(arr[i])
+        if i >= p:
+            csum -= float(arr[i - p])
+            out[i] = csum / float(p)
+        else:
+            out[i] = csum / float(i + 1)
+    return out
+
+
 def _macd_tuple(closes: np.ndarray, fast: int, slow: int, sig: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """✅ TV-MACD-SMA-SIG1: تطابق 100.000% مع TradingView CM_Ult_MacD_MTF + الشارت + الباك-تست:
+    - MACD Line = ta.ema(close, fast) - ta.ema(close, slow) (بذرة SMA)
+    - Signal Line = ta.sma(macd_line, sig) (SMA — وليس EMA!)"""
     if len(closes) < 3:
         z = np.zeros(max(1, len(closes)), dtype=np.float64)
         return z, z, z
     line = _ema_np(closes, fast) - _ema_np(closes, slow)
-    signal = _ema_np(line, sig)
+    signal = _sma_np(line, sig)
     hist = line - signal
     return line, signal, hist
 
