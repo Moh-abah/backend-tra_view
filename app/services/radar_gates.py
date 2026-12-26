@@ -361,6 +361,7 @@ def evaluate_rm1_trailing_reclaim(
     candles_1m: Sequence[Any],
     ll_level: Optional[float],
     now_ms: Optional[int] = None,
+    last_zz_pivot_confirm_ms: Optional[int] = None,
 ) -> "Tuple[bool, Dict[str, Any], Dict[str, Any]]":
     """بوابة التريلينق الشرطية TRAIL-RECLAIM-PERSIST1 (على شموع الدقيقة).
 
@@ -406,6 +407,22 @@ def evaluate_rm1_trailing_reclaim(
               "superseded_by": "ll_level_change"}
         detail.update(passed=True, reason="superseded_by_ll",
                       locked=False, consec_green=0)
+        return True, ns, detail
+
+    # (2-ب) ✅ TRAIL-RECLAIM-ZZ15M-CANCEL1 (أمر صاحب القرار 2026-12-26):
+    # تكوّن أول ضلع زقزاق 15m جديد (قمة أو قاع مؤكد) بعد لحظة قفل التريلينق يُبطل القفل فوراً!
+    _zz_now_ms = int(last_zz_pivot_confirm_ms) if last_zz_pivot_confirm_ms is not None else None
+    _zz_lock_ms = st.get("zz_pivot_confirm_ms_at_lock")
+    _lk_ms_chk = st.get("locked_at_ms") or st.get("last_exit_at")
+    if _zz_now_ms is not None and (
+        (_zz_lock_ms is not None and _zz_now_ms > int(_zz_lock_ms))
+        or (_lk_ms_chk is not None and _zz_now_ms > int(_lk_ms_chk))
+    ):
+        ns = {**st, "active": False, "locked": False, "consec_green": 0,
+              "superseded_by": "zigzag_15m_pivot"}
+        detail.update(passed=True, reason="superseded_by_zigzag",
+                      locked=False, consec_green=0,
+                      zz_pivot_confirm_ms=_zz_now_ms)
         return True, ns, detail
 
     # مشي آلة الحالة على شموع 1m المغلقة فعلياً بعد لحظة القفل (re-walk deterministic)
@@ -581,12 +598,21 @@ def evaluate_rm1_gate1_ll(
     conf_bars = sorted(set(conf_bars))
     zo = _rm1_last(zone_on)
     lvl = _rm1_last(llv)
+    _last_zz_confirm_ms: Optional[int] = None
+    if conf_bars:
+        _lcb = conf_bars[-1]
+        _lt_raw = candles[_lcb].get("time")
+        if _lt_raw is not None:
+            _lt_i = int(_lt_raw)
+            _lt_ms = _lt_i * 1000 if 0 < _lt_i < 10_000_000_000 else _lt_i
+            _last_zz_confirm_ms = _lt_ms + 15 * 60_000
     out.update({
         "zone_on": float(zo) if zo is not None else 0.0,
         "ll_level": _clean(lvl),
         "close": candles[-1].get("close"),
         "pivots": pivots,
         "pivots_confirmed_bars": conf_bars,
+        "last_zz_pivot_confirm_ms": _last_zz_confirm_ms,
     })
     out["passed"] = bool(zo is not None and float(zo) > 0.5)
     if out["passed"]:
@@ -1270,7 +1296,7 @@ async def evaluate_rm1_hot_funnel(
     detail: Dict[str, Any] = {
         "gate1_ll": {k: g1.get(k) for k in (
             "passed", "zone_on", "ll_level", "close", "reason",
-            "window_candles", "candles_used")},
+            "window_candles", "candles_used", "last_zz_pivot_confirm_ms")},
         "gate2_ema_price": {k: g2.get(k) for k in (
             "passed", "close", "ema_50", "ema_100", "ema_200", "reason")},
     }
@@ -1285,11 +1311,19 @@ async def evaluate_rm1_hot_funnel(
                   "gate5_macd_4h_1h", "gate6_trf_p200",
                   "gate7_adx_4h", "gate8_ppdd_4h"):
             detail[k] = _rm1_not_computed(k, "skipped_gates_12_failed")
-        detail["trailing_reclaim"] = {
-            "passed": True, "reason": "skipped_gates_12_failed_neutral",
-            "active": bool((trailing_state or {}).get("active")),
-            "computed": False,
-        }
+        _tr_ev = dict(trailing_state or {})
+        if _tr_ev.get("active"):
+            _tr_p_ev, _tr_ns_ev, _tr_d_ev = evaluate_rm1_trailing_reclaim(
+                _tr_ev, [], ll_level=g1.get("ll_level"), now_ms=now_ms,
+                last_zz_pivot_confirm_ms=g1.get("last_zz_pivot_confirm_ms"),
+            )
+            detail["trailing_reclaim"] = _tr_d_ev
+            result["trailing_state"] = _tr_ns_ev
+        else:
+            detail["trailing_reclaim"] = {
+                "passed": True, "reason": "skipped_gates_12_failed_neutral",
+                "active": False, "computed": False,
+            }
         detail["exit_macd_4h_1h"] = {
             "computed": False, "computed_on": None, "neg": None,
             "neg_hit": None, "neg_run": None,
@@ -1624,9 +1658,11 @@ async def evaluate_rm1_hot_funnel(
     g9_pass = bool(g9.get("passed", True))
     detail["gate9_pump_guard"] = g9
 
-    # ---- (6) بوابة التريلينق الشرطية (على شموع 1m) ----------------------
+    # ---- (6) بوابة التريلينق الشرطية (على شموع 1m + إبطال بأول زقزاق 15m جديد) --
     tr_pass, tr_new_state, tr_detail = evaluate_rm1_trailing_reclaim(
-        tr_st, base1m, ll_level=g1["ll_level"], now_ms=now_ms)
+        tr_st, base1m, ll_level=g1["ll_level"], now_ms=now_ms,
+        last_zz_pivot_confirm_ms=g1.get("last_zz_pivot_confirm_ms"),
+    )
     detail["trailing_reclaim"] = tr_detail
 
     # ---- (7) إشارة الخروج الحية — الحكم الحاكم على شبكة 1m --------------

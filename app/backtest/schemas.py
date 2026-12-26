@@ -886,6 +886,15 @@ class BacktestConfig(BaseModel):
         ge=0.0,
         description="ORDERBOOK-DEPTH-2PCT-GATE1: الحد الأدنى لعمق دفتر الأوامر ±2% بالدولار على كل جانب منفرداً (مثلاً 100,000).",
     )
+    # ✅ RSI-3D-1W-GATE1 + TITAN-RSI3D-DUAL (استراتيجية مستنسخة مستقلة — معطّل افتراضياً = بت-بت):
+    rsi_3d_1w_gate_enabled: bool = Field(
+        False,
+        description="RSI-3D-1W-GATE1: اشتراط أن يكون RSI(14) 3D الحي اللحظي > 50 وفوق RSI(14) 1W الحي اللحظي لحظة الدخول.",
+    )
+    titan_rsi3d_dual_enabled: bool = Field(
+        False,
+        description="TITAN-RSI3D-DUAL: تشغيل المركزين المتوازيين داخل استراتيجية واحدة (MACD 3D 6/13/4 > 0 و RSI 3D > 50 & > RSI 1W) ودمجهما في شارت ونتيجة واحدة.",
+    )
     # غير مقروء من أي محرك — يُحفظ كما أُرسل فقط (null عند الغياب)
     max_daily_loss_percent: Optional[float] = Field(None, ge=0.1, le=50.0)
 

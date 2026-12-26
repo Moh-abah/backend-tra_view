@@ -1371,14 +1371,16 @@ def evaluate_live_macd_strategies(
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
         elif variant in ("titan_prime", "titan_prime_6m5"):
             # ✅ TITAN-PRIME V4.6 (مؤرشفة 8/9) أو TITAN-PRIME V4.6-6M (5/6 · PG 3.5%/12h) أو TITAN-SCALP 3/4 (PG 3.5%/1h):
+            # ✅ TRAIL-RECLAIM-ZZ15M-CANCEL1: توحيد كامل مع الباك-تست (بوابة التريلينق تُبطَل فوراً بأول زقزاق 15m جديد)
             _s1_use = s1_6m5_ok if variant == "titan_prime_6m5" else s1_ok
             _ss_use = ss_1d_inval_ok if variant == "titan_prime_6m5" else ss_1d_ok
             _pg_use = spike_guard_scalp_1h_ok if sk == "titan_scalp_34_v1" else spike_guard_v41_ok
+            _tr_titan_ok = ((gd.get("trailing_reclaim") or {}).get("passed", True) is True)
             buy_ok = bool(
                 ppdd_bb2_ok and _pg_use and p25_ok
                 and _s1_use and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
                 and v41_h5_ok and v41_h2b_ok and fvg_ok and _ss_use
-                and _vc_ok_st and btc_shock_ok
+                and _vc_ok_st and btc_shock_ok and _tr_titan_ok
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (s8_exit_fired or pdd_exit_fired))

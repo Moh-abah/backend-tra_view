@@ -302,7 +302,8 @@ def _eval_single_rule_with_grace(
     raw_ok = [False] * n
     skipped = [False] * n
     left_above_1d = _is_grace_htf_preset(left_pid)
-    can_grace_left = bool(new_listing_grace and left_above_1d and d1_formed is not None)
+    _rule_grace = bool(new_listing_grace and (rule.get("grace", True) is not False))
+    can_grace_left = bool(_rule_grace and left_above_1d and d1_formed is not None)
 
     # --- عمليات أحادية ---
     if op == "is_positive":
@@ -397,7 +398,7 @@ def _eval_single_rule_with_grace(
             right_arr = _get_series(series_map, left_pid, "signal")
             right_above_1d = left_above_1d
 
-    can_grace_right = bool(new_listing_grace and right_above_1d and d1_formed is not None)
+    can_grace_right = bool(_rule_grace and right_above_1d and d1_formed is not None)
     if left_arr is None or len(left_arr) < n:
         if can_grace_left:
             skipped = list(d1_formed)

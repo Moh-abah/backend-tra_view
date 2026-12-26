@@ -2946,6 +2946,62 @@ def _build_titan_scalp_34_preset() -> Dict[str, Any]:
 TITAN_SCALP_34_V1: Dict[str, Any] = _build_titan_scalp_34_preset()
 
 
+def _build_titan_rsi3d_dual_preset() -> Dict[str, Any]:
+    """⚡ TITAN-RSI3D-DUAL — استراتيجية مستنسخة مستقلة بمركزين متوازيين (بدون 4h 6/13/4 كلياً)."""
+    import json as _json
+    from copy import deepcopy
+    p = deepcopy(TITAN_PRIME_6M5_V1)
+    p["volume_climax_gate_enabled"] = True
+    p["quote_vol_gate_enabled"] = False
+    p["orderbook_depth_gate_enabled"] = False
+    p["titan_rsi3d_dual_enabled"] = True
+    p["rsi_3d_1w_gate_enabled"] = False
+    new_entry = []
+    # ✅ TITAN-RSI3D-DUAL-STRICT-1D3D1: منع إعفاء 1d / 2d / 3d في الإدراج الجديد (شروط رئيسية صارمة)
+    # مع إبقاء الإعفاء للأسبوعي (1w) فقط عند الإدراج الجديد + إبقاء 4h (6/13/4) محذوفاً كلياً!
+    _STRICT_NO_GRACE_PREFIXES = ("1d_", "2d_", "3d_")
+    def _tag_no_grace(rule_obj):
+        r2 = deepcopy(rule_obj)
+        if isinstance(r2, dict):
+            if "rules" in r2 and isinstance(r2["rules"], list):
+                r2["rules"] = [_tag_no_grace(sub) for sub in r2["rules"]]
+            else:
+                lf = str(r2.get("left") or "")
+                rf = str(r2.get("right") or "")
+                if lf.startswith(_STRICT_NO_GRACE_PREFIXES) or rf.startswith(_STRICT_NO_GRACE_PREFIXES):
+                    r2["grace"] = False
+        return r2
+
+    for r in p.get("macd_matrix_entry_rules") or []:
+        if not isinstance(r, dict):
+            continue
+        if "4h_6_13_4" in _json.dumps(r):
+            continue
+        if r.get("left") == "3d_6_13_4":
+            r_strict = _tag_no_grace(r)
+            new_entry.append(r_strict)
+            new_entry.append({"left": "3d_6_13_4", "op": "above_zero", "grace": False})
+            continue
+        new_entry.append(_tag_no_grace(r))
+    p["macd_matrix_entry_rules"] = new_entry
+    p["macd_matrix_exit_rules"] = [
+        r for r in (p.get("macd_matrix_exit_rules") or [])
+        if "4h_6_13_4" not in _json.dumps(r)
+    ]
+    p["name"] = "⚡ TITAN-RSI3D-DUAL (MACD 3D>0 + RSI 3D>50 & >1W · مركزان متوازيان)"
+    p["description"] = (
+        "استراتيجية مستنسخة ومستقلة عن TITAN-6M-5/6 (بدون 4h 6/13/4 كلياً): "
+        "تفتح دخولين متوازيين مستقلين عند تحقق MACD 3D (6/13/4) إيجابياً وفوق الصفر "
+        "و/أو تحقق RSI(14) 3D الحي اللحظي > 50 وفوق RSI(14) 1W الحي اللحظي — كل تحقق لأحدهما يفتح مركزه المستقل."
+    )
+    if isinstance(p.get("strategy_config"), dict):
+        p["strategy_config"]["name"] = p["name"]
+    return p
+
+
+TITAN_RSI3D_DUAL_V1: Dict[str, Any] = _build_titan_rsi3d_dual_preset()
+
+
 def _build_rm1_v2_upgraded_preset(
     *,
     name: str,
@@ -3464,5 +3520,15 @@ def get_presets() -> List[Dict[str, Any]]:
                                 "WR 48.28% · PF 1.77 · تداخل 34.5% فقط مع TITAN-6M-5/6 (40 صفقة رابحة فريدة!) · INIT +51.76% · ARB +59.33% · NEAR +47.49%.",
             "payload": RM1_B4_V2,
             "notes": "قالب RM1-B4 V2 موثّق بالكامل في المحرك والكتالوج (OFF افتراضياً — جاهز للتشغيل الفوري عند الحاجة).",
+        },
+        # ⚡ TITAN-RSI3D-DUAL — استراتيجية مستنسخة موحّدة (مركزان متوازيان: MACD 3D>0 و RSI 3D>50 & >1W · بدون 4h 6/13/4)
+        {
+            "id": "titan_rsi3d_dual_v1",
+            "title": "⚡ TITAN-RSI3D-DUAL (مركزان متوازيان · MACD 3D>0 + RSI 3D>50 & >1W · بدون 4h 6/13/4)",
+            "description": "استراتيجية مستنسخة ومستقلة عن TITAN-6M-5/6 (بدون 4h 6/13/4 كلياً): تفتح دخولاً عند تحقق MACD 3D (6/13/4) إيجابياً وفوق الصفر، ودخولاً موازياً مستقلاً عند تحقق RSI(14) 3D > 50 وفوق RSI(14) 1W — في شارت واحد ونتيجة واحدة.",
+            "source": "استراتيجية TITAN-RSI3D-DUAL الموحّدة (2026-12-26)",
+            "reference_result": "CATIUSDT آخر 7 أيام: 4 صفقات (4W/0L · 100%) · +52.56% خام / +51.76% صافي (قيد الاختبار الكامل على 65 عملة).",
+            "payload": TITAN_RSI3D_DUAL_V1,
+            "notes": "استراتيجية موحّدة مستقلة للباك-تست بمركزين متوازيين — لا تمس TITAN-6M-5/6 الحية.",
         },
     ]

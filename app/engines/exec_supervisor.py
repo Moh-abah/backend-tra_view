@@ -1672,6 +1672,9 @@ class ExecSupervisor:
                                         "ll_level_at_lock": (
                                             ((rcs.gates_detail or {}).get("gate1_ll") or {}).get("ll_level")
                                         ),
+                                        "zz_pivot_confirm_ms_at_lock": (
+                                            ((rcs.gates_detail or {}).get("gate1_ll") or {}).get("last_zz_pivot_confirm_ms")
+                                        ),
                                         "locked_at_ms": _exit_now_ms,
                                         "last_exit_at": _exit_now_ms,
                                     }

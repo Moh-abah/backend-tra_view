@@ -479,8 +479,187 @@ class BacktestEngine:
         except Exception:  # noqa: BLE001 — التقدم لا يعطّل المحاكاة أبداً
             pass
 
+    async def _run_titan_rsi3d_dual_unified(self, config: BacktestConfig, on_progress=None) -> BacktestResult:
+        """✅ TITAN-RSI3D-DUAL الموحّد: تشغيل المركزين المتوازيين داخل استراتيجية واحدة
+        (الشرط 1: MACD 3D 6/13/4 > 0 و الشرط 2: RSI 3D > 50 & > RSI 1W)
+        ودمج كل الصفقات وأسهم الشارت ومنحنى الرصيد في نتيجة واحدة وشارت واحد."""
+        import copy as _cp
+        import json as _js
+
+        t_start = datetime.utcnow()
+        d_base = config.model_dump()
+        d_base["titan_rsi3d_dual_enabled"] = False
+
+        # تنظيف القواعد لضمان إزالة 4h_6_13_4 كلياً
+        orig_entry = [
+            r for r in (d_base.get("macd_matrix_entry_rules") or [])
+            if isinstance(r, dict) and "4h_6_13_4" not in _js.dumps(r)
+        ]
+        orig_exit = [
+            r for r in (d_base.get("macd_matrix_exit_rules") or [])
+            if "4h_6_13_4" not in _js.dumps(r)
+        ]
+
+        # الشرط 1: MACD 3D (6/13/4) إيجابي + فوق الصفر (شرط رئيسي صارم بلا إعفاء إدراج)
+        d_a = _cp.deepcopy(d_base)
+        entry_a = [r for r in orig_entry if r.get("left") != "3d_6_13_4"]
+        entry_a.append({"left": "3d_6_13_4", "op": "is_positive", "grace": False})
+        entry_a.append({"left": "3d_6_13_4", "op": "above_zero", "grace": False})
+        d_a["macd_matrix_entry_rules"] = entry_a
+        d_a["macd_matrix_exit_rules"] = _cp.deepcopy(orig_exit)
+        d_a["rsi_3d_1w_gate_enabled"] = False
+
+        # الشرط 2: RSI(14) 3D الحي اللحظي > 50 وفوق RSI(14) 1W
+        d_b = _cp.deepcopy(d_base)
+        entry_b = [r for r in orig_entry if r.get("left") != "3d_6_13_4"]
+        d_b["macd_matrix_entry_rules"] = entry_b
+        d_b["macd_matrix_exit_rules"] = _cp.deepcopy(orig_exit)
+        d_b["rsi_3d_1w_gate_enabled"] = True
+
+        res_a = await self.run_backtest(BacktestConfig(**d_a), on_progress=on_progress)
+        res_b = await self.run_backtest(BacktestConfig(**d_b), on_progress=on_progress)
+
+        # ✅ TITAN-RSI3D-DUAL CHART EXPORT: حقن سلسلتي RSI 3D و RSI 1W الحيتين من المسار B داخل
+        # visual_candles الموحّدة لكي يرسمها شارت الباك-تست (backtest-chart-pro.tsx) تلقائياً في لوحة RSI.
+        try:
+            _rsi_exp_map = getattr(self, "_last_rsi_3d_1w_export_by_symbol", None) or {}
+            if _rsi_exp_map and (res_a.visual_candles or []):
+                _rsi_lookup = {
+                    _sym_k: {
+                        int(_ts_arr[_idx]): (_r3_arr[_idx], _r1w_arr[_idx])
+                        for _idx in range(len(_ts_arr))
+                    }
+                    for _sym_k, (_ts_arr, _r3_arr, _r1w_arr) in _rsi_exp_map.items()
+                }
+                _fallback_sym = next(iter(_rsi_lookup.keys()), None)
+                for _vc in res_a.visual_candles:
+                    _sym_vc = getattr(_vc, "symbol", None) or _fallback_sym
+                    _tmap = _rsi_lookup.get(_sym_vc)
+                    _ts_vc = getattr(_vc, "timestamp", None)
+                    if not _tmap or _ts_vc is None:
+                        continue
+                    _ts_ms = int(pd.Timestamp(_ts_vc).value // 10**6)
+                    _pair = _tmap.get(_ts_ms)
+                    if _pair is not None:
+                        if _vc.indicators is None:
+                            _vc.indicators = {}
+                        if _pair[0] is not None:
+                            _vc.indicators["ind_lmr_rsi_3d_value"] = _pair[0]
+                        if _pair[1] is not None:
+                            _vc.indicators["ind_lmr_rsi_1w_value"] = _pair[1]
+        except Exception as _rsi_merge_exc:
+            logger.warning(f"TITAN-RSI3D-DUAL visual_candles RSI merge warning: {_rsi_merge_exc}")
+        finally:
+            if hasattr(self, "_last_rsi_3d_1w_export_by_symbol"):
+                try:
+                    del self._last_rsi_3d_1w_export_by_symbol
+                except Exception:
+                    pass
+
+        merged_trades = []
+        for idx_t, tr in enumerate(res_a.trades or [], 1):
+            t_copy = tr.model_copy(deep=True)
+            t_copy.id = f"{tr.id}-M3D"
+            t_copy.exit_reason = f"[MACD-3D] {tr.exit_reason or ''}".strip()
+            merged_trades.append(t_copy)
+        for idx_t, tr in enumerate(res_b.trades or [], 1):
+            t_copy = tr.model_copy(deep=True)
+            t_copy.id = f"{tr.id}-RSI3D"
+            t_copy.exit_reason = f"[RSI-3D] {tr.exit_reason or ''}".strip()
+            merged_trades.append(t_copy)
+        merged_trades.sort(key=lambda t: t.entry_time)
+
+        merged_points = []
+        for pt in (res_a.trade_points or []):
+            p2 = dict(pt)
+            p2["reason"] = f"[MACD-3D] {p2.get('reason') or ''}".strip()
+            merged_points.append(p2)
+        for pt in (res_b.trade_points or []):
+            p2 = dict(pt)
+            p2["reason"] = f"[RSI-3D] {p2.get('reason') or ''}".strip()
+            merged_points.append(p2)
+        merged_points.sort(key=lambda p: p.get("timestamp") or 0)
+
+        init_cap = float(config.initial_capital or 1000.0)
+        tot_pnl = sum(float(t.pnl or 0.0) for t in merged_trades)
+        tot_pnl_pct = sum(float(t.pnl_percentage or 0.0) for t in merged_trades)
+        final_cap = init_cap + tot_pnl
+        n_tr = len(merged_trades)
+        wins = [t for t in merged_trades if float(t.pnl or 0.0) > 0.0]
+        losses = [t for t in merged_trades if float(t.pnl or 0.0) <= 0.0]
+        n_w = len(wins)
+        n_l = len(losses)
+        wr = (100.0 * n_w / n_tr) if n_tr > 0 else 0.0
+        gw = sum(float(t.pnl or 0.0) for t in wins)
+        gl = abs(sum(float(t.pnl or 0.0) for t in losses))
+        pf = (gw / gl) if gl > 1e-9 else (None if gw > 0 else 0.0)
+        avg_w = (gw / n_w) if n_w > 0 else 0.0
+        avg_l = (sum(float(t.pnl or 0.0) for t in losses) / n_l) if n_l > 0 else 0.0
+        max_w = max((float(t.pnl or 0.0) for t in wins), default=0.0)
+        max_l = min((float(t.pnl or 0.0) for t in losses), default=0.0)
+
+        # بناء منحنى الرصيد والتراجع الموحّد من إغلاقات المركزين المتوازيين
+        eq_val = init_cap
+        pk_val = init_cap
+        max_dd_pct = 0.0
+        eq_curve = []
+        dd_curve = []
+        for tr in sorted(merged_trades, key=lambda t: t.exit_time or t.entry_time):
+            eq_val += float(tr.pnl or 0.0)
+            if eq_val > pk_val:
+                pk_val = eq_val
+            dd_p = ((pk_val - eq_val) / pk_val * 100.0) if pk_val > 0 else 0.0
+            if dd_p > max_dd_pct:
+                max_dd_pct = dd_p
+            ts_iso = (tr.exit_time or tr.entry_time).isoformat()
+            eq_curve.append({"timestamp": ts_iso, "equity": round(eq_val, 4), "value": round(eq_val, 4)})
+            dd_curve.append({"timestamp": ts_iso, "drawdown_percent": round(dd_p, 4)})
+
+        sym_perf = {}
+        for tr in merged_trades:
+            sp = sym_perf.setdefault(tr.symbol, {"trades": 0, "winning_trades": 0, "losing_trades": 0, "total_pnl": 0.0, "total_pnl_percent": 0.0})
+            sp["trades"] += 1
+            if float(tr.pnl or 0.0) > 0:
+                sp["winning_trades"] += 1
+            else:
+                sp["losing_trades"] += 1
+            sp["total_pnl"] = round(sp["total_pnl"] + float(tr.pnl or 0.0), 4)
+            sp["total_pnl_percent"] = round(sp["total_pnl_percent"] + float(tr.pnl_percentage or 0.0), 4)
+
+        exec_sec = (datetime.utcnow() - t_start).total_seconds()
+        return res_a.model_copy(update={
+            "id": str(uuid.uuid4()),
+            "config": config,
+            "execution_time_seconds": round(exec_sec, 2),
+            "timestamp": datetime.utcnow(),
+            "trades": merged_trades,
+            "trade_points": merged_points,
+            "initial_capital": init_cap,
+            "final_capital": round(final_cap, 4),
+            "total_pnl": round(tot_pnl, 4),
+            "total_pnl_percent": round(tot_pnl_pct, 4),
+            "total_pnl_percent_on_initial": round((tot_pnl / init_cap * 100.0) if init_cap > 0 else 0.0, 4),
+            "total_trades": n_tr,
+            "winning_trades": n_w,
+            "losing_trades": n_l,
+            "win_rate": round(wr, 2),
+            "profit_factor": round(pf, 3) if pf is not None else None,
+            "max_drawdown_percent": round(max_dd_pct, 3),
+            "avg_winning_trade": round(avg_w, 4),
+            "avg_losing_trade": round(avg_l, 4),
+            "largest_winning_trade": round(max_w, 4),
+            "largest_losing_trade": round(max_l, 4),
+            "equity_curve": eq_curve if eq_curve else res_a.equity_curve,
+            "drawdown_curve": dd_curve if dd_curve else res_a.drawdown_curve,
+            "symbols_performance": sym_perf if sym_perf else res_a.symbols_performance,
+        })
+
     async def run_backtest(self, config: BacktestConfig, on_progress=None) -> BacktestResult:  
         start_time = datetime.utcnow()
+        # ✅ TITAN-RSI3D-DUAL: تشغيل موحّد لمركزين متوازيين (MACD 3D 6/13/4 > 0 و RSI 3D > 50 & > RSI 1W)
+        # في استراتيجية واحدة وشارت واحد ونتيجة واحدة (لا يؤثر نهائياً على أي استراتيجية أخرى!)
+        if bool(getattr(config, "titan_rsi3d_dual_enabled", False)):
+            return await self._run_titan_rsi3d_dual_unified(config, on_progress=on_progress)
         logger.info(f"Starting backtest (Strategy-Driven): {config.name}")
         # ✅ HEARTBEAT-WATCHDOG1 — قناة تقدم حي (اختيارية، sync، لا تُبطئ الحلقة):
         # يمررها backtest_tasks لتغذية holder خيط النبض — يحصل منها المسار
@@ -2438,6 +2617,63 @@ class BacktestEngine:
                 min_depth_2pct_usd=_min_depth2_usd,
             )
         _mm_export_series: Dict[str, List[Optional[float]]] = {}
+        # ✅ RSI-3D-1W-GATE1 — بوابة RSI(14) 3D الحي اللحظي > 50 وفوق RSI(14) 1W (معطّلة افتراضياً)
+        _rsi_3d_1w_gate_on: bool = bool(getattr(config, "rsi_3d_1w_gate_enabled", False))
+        _rsi_3d_1w_blocked_mask = None
+        if _rsi_3d_1w_gate_on and len(data) > 0:
+            try:
+                from app.services.indicators.overlays_lmr_gates import _live_rsi_projection
+                _r3_ts_ms = (data.index.astype("int64") // 10**6).to_numpy(dtype=np.int64)
+                _r3_c = np.asarray(close_prices, dtype=np.float64)
+                _r3_n = len(_r3_c)
+                _r3_start = data.index[0]
+                _r3_end = data.index[-1] + timedelta(hours=1)
+                _fetch_fn = getattr(self.data_service, "get_historicallastvirsion", None) or getattr(self.data_service, "get_historical_data", None)
+                _df_3d = await _fetch_fn(
+                    symbol=symbol, timeframe="3d",
+                    start_date=_r3_start - timedelta(days=200), end_date=_r3_end,
+                    market=getattr(config, "market", "crypto"),
+                )
+                _df_1w = await _fetch_fn(
+                    symbol=symbol, timeframe="1w",
+                    start_date=_r3_start - timedelta(days=450), end_date=_r3_end,
+                    market=getattr(config, "market", "crypto"),
+                )
+                def _mk_htf_rsi(hdf, step_ms, anchor_off):
+                    b = ((_r3_ts_ms + anchor_off) // step_ms) * step_ms - anchor_off
+                    ch = np.empty(_r3_n, dtype=bool); ch[0] = True; ch[1:] = b[1:] != b[:-1]
+                    st = np.flatnonzero(ch)
+                    en = np.empty_like(st); en[:-1] = st[1:] - 1; en[-1] = _r3_n - 1
+                    ms, mc = b[st], _r3_c[en]
+                    if hdf is not None and len(hdf) > 0:
+                        hts = (hdf.index.astype("int64") // 10**6).to_numpy(dtype=np.int64)
+                        hcl = hdf["close"].to_numpy(dtype=np.float64)
+                        pre = hts < int(ms[0])
+                        if np.any(pre):
+                            ms = np.concatenate([hts[pre], ms])
+                            mc = np.concatenate([hcl[pre], mc])
+                    return ms, ms + step_ms, mc
+                _s3, _ct3, _bc3 = _mk_htf_rsi(_df_3d, 3 * 86_400_000, 0)
+                _s1w, _ct1w, _bc1w = _mk_htf_rsi(_df_1w, 7 * 86_400_000, 3 * 86_400_000)
+                _rv3 = _live_rsi_projection(_r3_ts_ms, _r3_c, 60_000, _s3, _ct3, _bc3, 14, 6, 2.0, True)["value"]
+                _rv1w = _live_rsi_projection(_r3_ts_ms, _r3_c, 60_000, _s1w, _ct1w, _bc1w, 14, 14, 2.0, True)["value"]
+                _rsi3_ok = np.isfinite(_rv3) & np.isfinite(_rv1w) & (_rv3 > 50.0) & (_rv3 > _rv1w)
+                _rsi_3d_1w_blocked_mask = ~_rsi3_ok
+                # ✅ تصدير سلسلتي RSI 3D و RSI 1W الحيتين داخل visual_candles للرسم في شارت الباك-تست
+                _rv3_list = [round(float(x), 4) if np.isfinite(x) else None for x in _rv3]
+                _rv1w_list = [round(float(x), 4) if np.isfinite(x) else None for x in _rv1w]
+                _mm_export_series["ind_lmr_rsi_3d_value"] = _rv3_list
+                _mm_export_series["ind_lmr_rsi_1w_value"] = _rv1w_list
+                try:
+                    _rsi_cache_map = getattr(self, "_last_rsi_3d_1w_export_by_symbol", None)
+                    if not isinstance(_rsi_cache_map, dict):
+                        _rsi_cache_map = {}
+                        self._last_rsi_3d_1w_export_by_symbol = _rsi_cache_map
+                    _rsi_cache_map[symbol] = (_r3_ts_ms, _rv3_list, _rv1w_list)
+                except Exception:
+                    pass
+            except Exception as _r3_exc:
+                logger.warning(f"RSI-3D-1W-GATE1 backtest mask failed: {_r3_exc}")
         if (_mm_export_enabled or _mm_export_keys or _mm_entry_on or _mm_exit_on or _pdd_exit_enabled) and len(data) > 0:
             from app.services.indicators.macd_matrix_rules import (
                 build_macd_matrix_backtest_summary,
@@ -2664,6 +2900,44 @@ class BacktestEngine:
                 if _ll_arm_c in _p_src_df.columns:
                     _tr_ll_armed_arr = pd.to_numeric(_p_src_df[_ll_arm_c], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
                     break
+        # ✅ TRAIL-RECLAIM-ZZ15M-CANCEL1 (أمر صاحب القرار 2026-12-26):
+        # حساب محاور الزقزاق 15m المؤكدة (قمة أو قاع — LuxAlgo length=100 السببي بلا استشراف)
+        # لإبطال قفل التريلينق وإيقاف رسم الخط المنقّط البرتقالي فور تكوّن أول زقزاق 15m جديد —
+        # لكل استراتيجية تستخدم التريلينق (RM1 + TITAN-6M + SCALP + TITAN-RSI3D-DUAL + غيرها).
+        _tr_zz15m_pivot_mask = None
+        if _tr_reclaim_on and len(data) > 0:
+            try:
+                from app.services.indicators.zigzag_fib_core import zigzag_detect as _zz15_detect
+                _z15_ts_ms = np.asarray(timestamps_sec, dtype=np.int64) * 1000
+                _z15_n = len(_z15_ts_ms)
+                _z15_b = (_z15_ts_ms // 900_000) * 900_000
+                _z15_ch = np.empty(_z15_n, dtype=bool)
+                _z15_ch[0] = True
+                _z15_ch[1:] = _z15_b[1:] != _z15_b[:-1]
+                _z15_st = np.flatnonzero(_z15_ch)
+                _z15_en = np.empty_like(_z15_st)
+                _z15_en[:-1] = _z15_st[1:] - 1
+                _z15_en[-1] = _z15_n - 1
+                if len(_z15_st) >= 102:
+                    _t15 = (_z15_b[_z15_st] // 1000).tolist()
+                    _o15 = open_prices[_z15_st].tolist()
+                    _h15 = np.maximum.reduceat(high_prices, _z15_st).tolist()
+                    _l15 = np.minimum.reduceat(low_prices, _z15_st).tolist()
+                    _c15 = close_prices[_z15_en].tolist()
+                    _det15 = _zz15_detect(
+                        _t15, _o15, _h15, _l15, _c15, len(_t15),
+                        mode="luxalgo", length=100, want_series=False, want_touch=False,
+                    )
+                    _pmask = np.zeros(_z15_n, dtype=bool)
+                    for _pv15 in (_det15.get("confirmed") or []):
+                        _jb = _pv15.get("confirmed_at_bar")
+                        if _jb is not None:
+                            _jbi = int(_jb)
+                            if 0 <= _jbi < len(_z15_en):
+                                _pmask[int(_z15_en[_jbi])] = True
+                    _tr_zz15m_pivot_mask = _pmask
+            except Exception as _zz15_exc:
+                logger.warning(f"TRAIL-RECLAIM-ZZ15M-CANCEL1 precompute failed: {_zz15_exc}")
         _tr_gate_locked = False
         _tr_gate_ref_price: Optional[float] = None
         _tr_gate_dir: Optional[str] = None
@@ -3944,6 +4218,21 @@ class BacktestEngine:
                         "position_type": "long",
                         "decision_reason": (executed_decision.reason if executed_decision else None),
                         "reason": "btc_shock_gate_blocked",
+                    })
+                    target_state = 'NEUTRAL'
+            # ✅ RSI-3D-1W-GATE1 — اشتراط RSI(14) 3D > 50 وفوق RSI(14) 1W لحظياً
+            if _rsi_3d_1w_gate_on and _rsi_3d_1w_blocked_mask is not None and target_state == 'LONG':
+                _r3_sig_idx = max(0, i - 1)
+                if _r3_sig_idx < len(_rsi_3d_1w_blocked_mask) and bool(_rsi_3d_1w_blocked_mask[_r3_sig_idx]):
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": "long",
+                        "would_be_price": float(open_price),
+                        "position_type": "long",
+                        "decision_reason": (executed_decision.reason if executed_decision else None),
+                        "reason": "rsi_3d_1w_gate_blocked",
                     })
                     target_state = 'NEUTRAL'
             # ✅ MIN-QV24H-GATE1 — حجب الشراء في الأيام الجافة إذا كان حجم 24 ساعة < min_quote_vol_24h_usd
@@ -5282,8 +5571,30 @@ class BacktestEngine:
                 if _tr_persist_on:
                     _tr_persist_ref_price = float(_tr_gate_ref_price)
             _tr_cycle_reset_bar = False
+            # ✅ TRAIL-RECLAIM-ZZ15M-CANCEL1 (أمر صاحب القرار 2026-12-26):
+            # تكوّن أول ضلع زقزاق 15m جديد (قمة أو قاع مؤكد) بعد لحظة قفل التريلينق
+            # يُبطل قفل التريلينق فوراً ويوقف رسم الخط المنقّط البرتقالي عند شمعة تكوّن الزقزاق!
+            if (
+                _tr_reclaim_on
+                and _tr_zz15m_pivot_mask is not None
+                and i < len(_tr_zz15m_pivot_mask)
+                and bool(_tr_zz15m_pivot_mask[i])
+            ):
+                if (_tr_gate_locked and i > _tr_gate_lock_bar) or (_tr_persist_on and _tr_persist_ref_price is not None):
+                    if _tr_reclaim_active_idx is not None and _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] == "active":
+                        _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] = "superseded_by_zigzag"
+                        _tr_reclaim_lines[_tr_reclaim_active_idx]["end_bar"] = int(i)
+                        _tr_reclaim_lines[_tr_reclaim_active_idx]["end_time"] = int(current_time_sec)
+                        _tr_reclaim_active_idx = None
+                    _tr_gate_locked = False
+                    _tr_gate_ref_price = None
+                    _tr_persist_ref_price = None
+                    _tr_gate_consec = 0
+                    _tr_gate_stats["zz_cancellations"] = int(_tr_gate_stats.get("zz_cancellations", 0)) + 1
+                    _tr_gate_stats["ll_cancellations"] += 1
+                    _tr_cycle_reset_bar = True
             # ✅ TRAIL-RECLAIM-PERSIST1 — الحالة (2) لإلغاء خط التريلينق: ظهور خط قمة أدنى قاع (LL) جديد
-            if _tr_persist_on and _tr_ll_armed_arr is not None and i < len(_tr_ll_armed_arr):
+            if (not _tr_cycle_reset_bar) and _tr_persist_on and _tr_ll_armed_arr is not None and i < len(_tr_ll_armed_arr):
                 if float(_tr_ll_armed_arr[i]) > 0.5:
                     if _tr_reclaim_active_idx is not None or _tr_gate_locked or _tr_persist_ref_price is not None:
                         if _tr_reclaim_active_idx is not None and _tr_reclaim_lines[_tr_reclaim_active_idx]["status"] == "active":
@@ -5536,7 +5847,11 @@ class BacktestEngine:
                 entering_trade or exiting_trade
                 or extra_entries_bar or extra_exits_bar
                 or split_exits_bar
-                or (pending_decision is not None and pending_decision.action in (DecisionAction.BUY, DecisionAction.SELL))
+                or (
+                    len(data) <= 50_000
+                    and pending_decision is not None
+                    and pending_decision.action in (DecisionAction.BUY, DecisionAction.SELL)
+                )
             )
             if _is_visual_event_bar:
                 _visual_post_until = max(_visual_post_until, i + _VISUAL_EVENT_WINDOW)
@@ -6955,7 +7270,10 @@ class BacktestEngine:
                 }
             for _s, _lst in _sk_by_sym.items():
                 if isinstance(_lst, list):
-                    _skipped_entry_points.extend(_lst)
+                    if len(_lst) > 1000:
+                        _skipped_entry_points.extend(_lst[:500] + _lst[-500:])
+                    else:
+                        _skipped_entry_points.extend(_lst)
             _gst_by_sym = getattr(self, "_gate_stats_by_symbol", None) or {}
             _gst_ok = {s: v for s, v in _gst_by_sym.items() if v}
             if _gst_ok:

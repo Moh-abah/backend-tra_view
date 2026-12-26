@@ -552,6 +552,8 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         "ind_lmr_entry_macd_ok",
         "ind_lmr_entry_macd_4h_line", "ind_lmr_entry_macd_4h_pos",
         "ind_lmr_entry_macd_1h_line", "ind_lmr_entry_macd_1h_pos",
+        # ✅ TITAN-CHART-RSIS1 — خطّا RSI(14) الحيّان اللحظيان على 3D و 1W
+        "ind_lmr_rsi_3d_value", "ind_lmr_rsi_1w_value",
     ],
 }
 

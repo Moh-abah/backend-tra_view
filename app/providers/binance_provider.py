@@ -1181,9 +1181,16 @@ class BinanceProvider(MarketDataProvider):
         tf_ms = self._timeframe_to_ms(tf)  # ✅ R76 (B-1): دعم فريم الثانية (كان دقائق×60)
 
         if end_date is None:
-            end_date = datetime.utcnow()
-        # آخر شمعة مغلقة (الشمعة الحالية لم تُغلق بعد)
-        end_ms = int((end_date - timedelta(milliseconds=self._timeframe_to_ms(timeframe))).timestamp() * 1000)
+            end_date = datetime.now(timezone.utc)
+        elif end_date.tzinfo is None:
+            end_date = end_date.replace(tzinfo=timezone.utc)
+        if start_date.tzinfo is None:
+            start_date = start_date.replace(tzinfo=timezone.utc)
+        # ✅ CLOSED-CANDLE-GUARD1 — منع حفظ أي شمعة جارية غير مُغلقة في كاش Parquet للأبد
+        # (كان تمرير end_date مستقبلي أو بلا tz يحفظ الشمعة المفتوحة بسعر لحظي قديم ثم يثبتها دائماً).
+        wall_closed_ms = int(_time.time() * 1000) - tf_ms - 2_000
+        req_end_ms = int((end_date - timedelta(milliseconds=tf_ms)).timestamp() * 1000)
+        end_ms = min(req_end_ms, wall_closed_ms)
         # محاذاة البداية على حدود الشمعة (floor)
         start_ms = (int(start_date.timestamp() * 1000) // tf_ms) * tf_ms
         if end_ms < start_ms:
@@ -1252,7 +1259,7 @@ class BinanceProvider(MarketDataProvider):
                     if cached is not None:
                         frames.append(cached)
                     for r in fetched:
-                        frames.append(r[r["time"] <= end_ms])
+                        frames.append(r[r["time"] <= min(end_ms, wall_closed_ms)])
                     if not frames:
                         return pd.DataFrame(columns=['time', 'open', 'high', 'low', 'close', 'volume'])
                     merged = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0].copy()
