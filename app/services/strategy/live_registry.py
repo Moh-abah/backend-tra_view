@@ -1284,23 +1284,30 @@ def evaluate_live_macd_strategies(
         bb_std=2.0,
         atr_period=14,
     )
-    # ✅ V4.6 VOL-CLIMAX-GATE1 + BTC-SHOCK-GATE1 + MIN-QV24H + ORDERBOOK-DEPTH-2PCT
+    # ✅ V4.6 VOL-CLIMAX (1h≥7x L3 + 1d≥3x UW≥45% L1) + BTC-SHOCK-GATE1 + MIN-QV24H + ORDERBOOK-DEPTH-2PCT
     from app.services.indicators.v46_guards import (
         check_live_btc_shock_ok,
         check_live_orderbook_depth_2pct_ok,
         check_live_quote_vol_24h_ok,
         check_live_volume_climax_ok,
     )
-    vol_climax_ok, vol_climax_block_info = check_live_volume_climax_ok(
-        c1h=c1h,
-        c1d=c1d,
-        now_ms=last_1m_ts,
-        h1_rvol_min=7.0,
-        h1_lookback=3,
-        d1_rvol_min=3.0,
-        d1_uw_min=0.45,
-        d1_lookback=1,
+    _any_vc_enabled = any(
+        bool((st.get("risk_profile") or {}).get("volume_climax_gate_enabled", True))
+        for st in active_for_sym
     )
+    if _any_vc_enabled:
+        vol_climax_ok, vol_climax_block_info = check_live_volume_climax_ok(
+            c1h=c1h,
+            c1d=c1d,
+            now_ms=last_1m_ts,
+            h1_rvol_min=7.0,
+            h1_lookback=3,
+            d1_rvol_min=3.0,
+            d1_uw_min=0.45,
+            d1_lookback=1,
+        )
+    else:
+        vol_climax_ok, vol_climax_block_info = True, None
     btc_shock_ok, btc_shock_block_info = check_live_btc_shock_ok(
         btc_c15=None,
         now_ms=last_1m_ts,
@@ -1344,19 +1351,21 @@ def evaluate_live_macd_strategies(
     for st in active_for_sym:
         sk = st["strategy_key"]
         variant = st.get("entry_variant", "titan_prime")
+        _vc_on_st = bool((st.get("risk_profile") or {}).get("volume_climax_gate_enabled", True))
+        _vc_ok_st = vol_climax_ok if _vc_on_st else True
         if variant == "rm1_p25":
-            # ✅ RM1-P25 V2 (A5_UltraClean_V2): قمع RM1-p25 + DI+>DI- + 5 دروع غير ماكدية (PG 10%/1h) + خروج 45د + PDD 15m
+            # ✅ RM1-P25 V2 (A5_UltraClean_V2): قمع RM1-p25 + DI+>DI- + دروع V4.6 (Vol Climax 1h+1d + BTC Shock) + خروج 45د + PDD 15m
             buy_ok = bool(
                 rm1_p25_base_ok and fvg_ok and ss_1d_l3_ok
-                and vol_climax_ok and btc_shock_ok and spike_guard_pg5_ok
+                and _vc_ok_st and btc_shock_ok and spike_guard_pg5_ok
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
         elif variant == "rm1_b4":
-            # ✅ RM1-B4 V2 (B4_No3D_EMA2_ADX15_Exit45m · موثّقة): 1D+4h+1h (بدون 3D) + EMA50/100 + ADX>15 + DI+>DI- + PG 4%/12h + 5 دروع + خروج 45د + PDD 15m
+            # ✅ RM1-B4 V2 (B4_No3D_EMA2_ADX15_Exit45m · موثّقة): 1D+4h+1h (بدون 3D) + EMA50/100 + ADX>15 + DI+>DI- + PG 4%/12h + دروع V4.6 (Vol Climax 1h+1d + BTC Shock)
             buy_ok = bool(
                 rm1_b4_base_ok and fvg_ok and ss_1d_l3_ok
-                and vol_climax_ok and btc_shock_ok and spike_guard_v4_ok
+                and _vc_ok_st and btc_shock_ok and spike_guard_v4_ok
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
@@ -1369,7 +1378,7 @@ def evaluate_live_macd_strategies(
                 ppdd_bb2_ok and _pg_use and p25_ok
                 and _s1_use and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
                 and v41_h5_ok and v41_h2b_ok and fvg_ok and _ss_use
-                and vol_climax_ok and btc_shock_ok
+                and _vc_ok_st and btc_shock_ok
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (s8_exit_fired or pdd_exit_fired))
