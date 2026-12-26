@@ -2905,7 +2905,10 @@ def _build_titan_prime_6m5_preset() -> Dict[str, Any]:
         {"left": "1w_6_13_4", "op": "is_positive"},
     ]
     p["daily_shooting_star_invalidate_above_high"] = True
+    p["quote_vol_gate_enabled"] = False
     p["min_quote_vol_24h_usd"] = 2_000_000.0
+    p["orderbook_depth_gate_enabled"] = False
+    p["min_orderbook_depth_2pct_usd"] = 100_000.0
     for r in p.get("macd_matrix_entry_rules") or []:
         if isinstance(r, dict) and r.get("mode") == "min_pass":
             r["min_pass"] = 5
@@ -2920,7 +2923,10 @@ def _build_titan_scalp_34_preset() -> Dict[str, Any]:
     """⚡ TITAN-SCALP 3/4 — محرك السكالبينق السريع المستقل (+794.43% خام / +542.23% صافي · TP +3% 100% / SL -4%)."""
     from copy import deepcopy
     p = deepcopy(TITAN_PRIME_6M5_V1)
-    p["min_quote_vol_24h_usd"] = 0.0
+    p["quote_vol_gate_enabled"] = False
+    p["min_quote_vol_24h_usd"] = 2_000_000.0
+    p["orderbook_depth_gate_enabled"] = False
+    p["min_orderbook_depth_2pct_usd"] = 100_000.0
     p["name"] = "⚡ TITAN-SCALP 3/4 (TP +3% / SL -4%)"
     p["description"] = (
         "⚡ محرك السكالبينق السريع المستقل TITAN-SCALP 3/4 (+794.43% خام / +542.23% صافي · 1,261 صفقة · WR 61.86% · PF 1.53 · MDD 4.36% · 21/22 رابحة): "
@@ -2986,6 +2992,10 @@ def _build_rm1_v2_upgraded_preset(
     p["btc_shock_window_hours"] = 12
     p["btc_shock_drop_pct"] = -2.5
     p["btc_shock_cooldown_hours"] = 8
+    p["quote_vol_gate_enabled"] = False
+    p["min_quote_vol_24h_usd"] = 2_000_000.0
+    p["orderbook_depth_gate_enabled"] = False
+    p["min_orderbook_depth_2pct_usd"] = 100_000.0
 
     sc = p.get("strategy_config") or {}
     sc["name"] = name

@@ -76,6 +76,9 @@ class RadarSettings(Base):
     #   legacy_hh_hl_ema (القديم — موقوف افتراضياً، غير محذوف):
     #     evaluate_gate1 (HH ∧ HL) + evaluate_gate2 (رصة 50>100>200>350>500)
     radar_profile = Column(String(32), nullable=False, default="rm1_2545")
+    # ✅ DEPTH-LIQ-CTRL1 — مفاتيح تحكم مركزية قابلة للتبديل الفوري (معطّلة افتراضياً):
+    exclude_tokenized_stocks_enabled = Column(Boolean, nullable=False, default=False)
+    bypass_liquidity_depth_gates = Column(Boolean, nullable=False, default=False)
     # البوابة 1 — الزقزاج على فريم المسح (§4.4)
     gate1_timeframe = Column(String(8), nullable=False, default="15m")
     gate1_zigzag_length = Column(Integer, nullable=False, default=226)

@@ -415,3 +415,192 @@ def check_live_quote_vol_24h_ok(
             "min_required_usd": round(thr, 2),
         }
     return True, None
+
+
+# ===========================================================================
+# 4) 🧱 بوابة عمق دفتر الأوامر الحي ±2% (ORDERBOOK-DEPTH-2PCT-GATE1)
+#    شرط صارم على الجانبين: min(Bid_-2%, Ask_+2%) >= min_depth_2pct_usd
+#    • الحي: قراءة لحظية مباشرة من /api/v3/depth?limit=500 بكاش 25ث (Fail-Closed).
+#    • الباك-تست: نموذج Kyle-Amihud السببي المعايَر (5m · إزاحة شمعة مغلقة · صفر استشراف).
+# ===========================================================================
+def build_backtest_orderbook_depth_2pct_blocked_mask(
+    ts_ms: np.ndarray,
+    high_1m: np.ndarray,
+    low_1m: np.ndarray,
+    close_1m: np.ndarray,
+    vol_1m: np.ndarray,
+    *,
+    min_depth_2pct_usd: float = 0.0,
+) -> np.ndarray:
+    """قناع بولياني سببي 100% (طول N لشموع 1m): يحجب الدخول إذا كان عمق ±2% التقديري < min_depth_2pct_usd."""
+    import pandas as pd
+
+    n = len(close_1m)
+    thr = float(min_depth_2pct_usd or 0.0)
+    if n == 0 or thr <= 0.0:
+        return np.zeros(n, dtype=bool)
+
+    ts_arr = np.asarray(ts_ms, dtype=np.int64)
+    h_arr = np.asarray(high_1m, dtype=np.float64)
+    l_arr = np.asarray(low_1m, dtype=np.float64)
+    c_arr = np.asarray(close_1m, dtype=np.float64)
+    v_arr = np.asarray(vol_1m, dtype=np.float64)
+    qv_1m = np.nan_to_num(c_arr * v_arr, nan=0.0, posinf=0.0, neginf=0.0)
+    b5_all = ts_arr // 300_000
+
+    df5 = pd.DataFrame({"b5": b5_all, "h": h_arr, "l": l_arr, "c": c_arr, "qv": qv_1m})
+    g5 = df5.groupby("b5", sort=True).agg(
+        h5=("h", "max"), l5=("l", "min"), c5=("c", "last"), qv5=("qv", "sum"),
+    )
+    b5_keys = g5.index.to_numpy(dtype=np.int64)
+    h5 = g5["h5"].to_numpy(dtype=np.float64)
+    l5 = g5["l5"].to_numpy(dtype=np.float64)
+    c5 = g5["c5"].to_numpy(dtype=np.float64)
+    qv5 = g5["qv5"].to_numpy(dtype=np.float64)
+
+    rng5 = np.maximum((h5 - l5) / np.maximum(c5, 1e-12), 1e-6)
+    kyle5 = (
+        0.02
+        * pd.Series(qv5).rolling(288, min_periods=12).sum()
+        / pd.Series(rng5).rolling(288, min_periods=12).sum()
+    )
+    depth5_usd = np.exp(
+        2.4828 + 0.8315 * np.log(np.maximum(kyle5.to_numpy(dtype=np.float64), 1.0))
+    )
+    depth5_closed = np.empty_like(depth5_usd)
+    if len(depth5_usd) > 0:
+        depth5_closed[0] = depth5_usd[0]
+        if len(depth5_usd) > 1:
+            depth5_closed[1:] = depth5_usd[:-1]
+
+    b5_pos = np.clip(np.searchsorted(b5_keys, b5_all), 0, max(0, len(depth5_closed) - 1))
+    est_depth_1m = depth5_closed[b5_pos]
+    return ~(np.isfinite(est_depth_1m) & (est_depth_1m >= thr))
+
+
+_DEPTH2_CACHE_LOCK = threading.Lock()
+_DEPTH2_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_DEPTH2_CACHE_TTL_SEC: float = 25.0
+
+
+def fetch_live_orderbook_depth_2pct(
+    symbol: str,
+    *,
+    limit: int = 500,
+    ttl_sec: float = _DEPTH2_CACHE_TTL_SEC,
+    timeout: float = 6.0,
+) -> Optional[Dict[str, Any]]:
+    """قراءة حيّة لدفتر أوامر بايننس ±2% بكاش قصير (25ث) لتفادي 429 والحفاظ على سرعة الرادار."""
+    import urllib.parse
+
+    sym_u = str(symbol or "").upper().strip()
+    if not sym_u:
+        return None
+    now_m = time.monotonic()
+    with _DEPTH2_CACHE_LOCK:
+        hit = _DEPTH2_CACHE.get(sym_u)
+        if hit is not None and (now_m - hit[0]) < float(ttl_sec):
+            return hit[1]
+
+    try:
+        sym_q = urllib.parse.quote(sym_u)
+        url = f"https://api.binance.com/api/v3/depth?symbol={sym_q}&limit={int(limit)}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            ob = json.loads(resp.read().decode("utf-8"))
+        bids = ob.get("bids") or []
+        asks = ob.get("asks") or []
+        if not bids or not asks:
+            return None
+        best_bid = float(bids[0][0])
+        best_ask = float(asks[0][0])
+        if best_bid <= 0.0 or best_ask <= 0.0:
+            return None
+        mid = 0.5 * (best_bid + best_ask)
+        bid_lo = mid * 0.98
+        ask_hi = mid * 1.02
+        bid_2pct = sum(float(p) * float(q) for p, q in bids if float(p) >= bid_lo)
+        ask_2pct = sum(float(p) * float(q) for p, q in asks if float(p) <= ask_hi)
+        info = {
+            "symbol": sym_u,
+            "mid": mid,
+            "bid_2pct_usd": round(bid_2pct, 2),
+            "ask_2pct_usd": round(ask_2pct, 2),
+            "min_side_2pct_usd": round(min(bid_2pct, ask_2pct), 2),
+            "spread_pct": round(((best_ask - best_bid) / mid) * 100.0, 4),
+        }
+        with _DEPTH2_CACHE_LOCK:
+            _DEPTH2_CACHE[sym_u] = (time.monotonic(), info)
+        return info
+    except Exception:
+        return None
+
+
+def check_live_orderbook_depth_2pct_ok(
+    symbol: str,
+    *,
+    min_depth_2pct_usd: float = 0.0,
+    fail_closed: bool = True,
+    limit: int = 500,
+    ttl_sec: float = _DEPTH2_CACHE_TTL_SEC,
+) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """فحص لحظي لعمق ±2% على جانبي الشراء والبيع: min(Bid_-2%, Ask_+2%) >= min_depth_2pct_usd (Fail-Closed عند التفعيل)."""
+    thr = float(min_depth_2pct_usd or 0.0)
+    if thr <= 0.0:
+        return True, None
+    sym_u = str(symbol or "").upper().strip()
+    info = fetch_live_orderbook_depth_2pct(sym_u, limit=limit, ttl_sec=ttl_sec)
+    if info is None:
+        if fail_closed:
+            return False, {
+                "symbol": sym_u,
+                "min_side_2pct_usd": None,
+                "min_required_usd": round(thr, 2),
+                "reason": "orderbook_depth_fetch_failed_fail_closed",
+            }
+        return True, None
+    min_side = float(info.get("min_side_2pct_usd") or 0.0)
+    if min_side < thr:
+        return False, {
+            "symbol": sym_u,
+            "bid_2pct_usd": info.get("bid_2pct_usd"),
+            "ask_2pct_usd": info.get("ask_2pct_usd"),
+            "min_side_2pct_usd": round(min_side, 2),
+            "min_required_usd": round(thr, 2),
+        }
+    return True, None
+
+
+# ===========================================================================
+# 5) 🏷️ مصنّف رموز الأسهم المرمّزة (*BUSDT) مع قائمة بيضاء صريحة للكريبتو الحقيقية
+# ===========================================================================
+CRYPTO_BUSDT_ALLOWLIST = frozenset({
+    "BNBUSDT",
+    "ARBUSDT",
+    "BBUSDT",
+    "CKBUSDT",
+    "BGBUSDT",
+    "STBUSDT",
+    "MOBUSDT",
+    "VIBUSDT",
+    "SNBUSDT",
+    "SUBUSDT",
+    "HUBUSDT",
+    "CLUBUSDT",
+    "CRBUSDT",
+    "ABUSDT",
+    "GBUSDT",
+    "MBUSDT",
+    "XBUSDT",
+})
+
+
+def is_tokenized_stock_busdt(symbol: str) -> bool:
+    """يميز رموز الأسهم المرمّزة (*BUSDT مثل AAPLBUSDT / ANTBUSDT / METABUSDT) مع حماية عملات الكريبتو الحقيقية."""
+    sym_u = str(symbol or "").upper().strip()
+    if not sym_u.endswith("BUSDT"):
+        return False
+    if sym_u in CRYPTO_BUSDT_ALLOWLIST:
+        return False
+    # الأسهم المرمّزة تكون <TICKER>BUSDT (مثلاً NUBUSDT = 7 أحرف فأكثر)
+    return len(sym_u) >= 7

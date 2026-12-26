@@ -1153,9 +1153,13 @@ class RadarSupervisor:
             rows = (await session.execute(
                 select(MarketSymbol).where(MarketSymbol.quote == s.quote_asset)
             )).scalars().all()
+        from app.services.indicators.v46_guards import is_tokenized_stock_busdt
+        _excl_stocks = bool(getattr(s, "exclude_tokenized_stocks_enabled", False))
         universe: List[str] = []
         for r in rows:
             if r.base.upper() in bl or r.base.upper() in _STABLECOIN_BAN_BASES:
+                continue
+            if _excl_stocks and is_tokenized_stock_busdt(r.symbol):
                 continue
             clean, _ = _is_technically_clean(r.base, r.quote, r.status)
             if clean:
@@ -1421,9 +1425,13 @@ class RadarSupervisor:
             rows = (await session.execute(
                 select(MarketSymbol).where(MarketSymbol.quote == s.quote_asset)
             )).scalars().all()
+        from app.services.indicators.v46_guards import is_tokenized_stock_busdt
+        _excl_stocks = bool(getattr(s, "exclude_tokenized_stocks_enabled", False))
         universe: List[str] = []
         for r in rows:
             if r.base.upper() in bl or r.base.upper() in _STABLECOIN_BAN_BASES:
+                continue
+            if _excl_stocks and is_tokenized_stock_busdt(r.symbol):
                 continue
             clean, _ = _is_technically_clean(r.base, r.quote, r.status)
             if clean:
@@ -1962,6 +1970,9 @@ class RadarSupervisor:
             if st.get("engine") == "macd_matrix_v3"
             and (bool(st.get("enabled_spot")) or bool(st.get("enabled_futures")))
         ]
+        _excl_stocks_hot = bool(getattr(s, "exclude_tokenized_stocks_enabled", False))
+        _bypass_liq_depth = bool(getattr(s, "bypass_liquidity_depth_gates", False))
+        from app.services.indicators.v46_guards import is_tokenized_stock_busdt as _is_tok_stock
         exit_eligible_syms = live_entry_syms | open_pos_syms
         targets = sorted(set(hot_syms) | tr_active | exit_eligible_syms)
         state_by_sym = {r.symbol: r for r in states}
@@ -2176,7 +2187,7 @@ class RadarSupervisor:
                 # نضبط buy_candle_time على last_1m_time حتى لا يرفضها R70FIX9 كمتقادمة لأن الماكد سبق LL/EMA!
                 # ✅ ولا تُبث إشارة خروج SELL أبداً لعملة ليس لها دخول حي أو صفقة مفتوحة!
                 # ✅ MUTE-DISABLED-BUY1: لا تُبث إشارة شراء ولا إشعار شراء لاستراتيجية موقوفة (OFF)
-                if _rm1_v2_enabled and not _titan_keep_hot and fres.get("buy_signal") and (sym not in open_pos_by_strat.get("rm1_v2", set())):
+                if _rm1_v2_enabled and not _titan_keep_hot and fres.get("buy_signal") and (sym not in open_pos_by_strat.get("rm1_v2", set())) and not (_excl_stocks_hot and _is_tok_stock(sym)):
                     _prev_gd = getattr(row, "gates_detail", None) or {}
                     _prev_all_ok = all(
                         (_prev_gd.get(g) or {}).get("passed") is True
@@ -2233,10 +2244,11 @@ class RadarSupervisor:
                                     rm1_gates_detail=gd,
                                     exit_watch_keys=_exit_watch_keys,
                                     open_pos_peaks=open_pos_peaks,
+                                    bypass_liquidity_depth_gates=_bypass_liq_depth,
                                 )
                                 for _sk, _er in _extra_res.items():
                                     _lbl = _er["radar_label"]
-                                    if _er.get("buy_signal") and (sym not in open_pos_by_strat.get(_sk, set())):
+                                    if _er.get("buy_signal") and (sym not in open_pos_by_strat.get(_sk, set())) and not (_excl_stocks_hot and _is_tok_stock(sym)):
                                         _cur_min_ms = (int(time.time() * 1000) // 60_000) * 60_000
                                         _er["buy_candle_time"] = max(int(_er.get("buy_candle_time") or 0), _cur_min_ms)
                                         counters["buys"] += await self._multi_strategy_broadcast(sym, "entry", _lbl, _er)

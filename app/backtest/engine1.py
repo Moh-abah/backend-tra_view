@@ -2394,8 +2394,11 @@ class BacktestEngine:
                     )
             except Exception as _btc_exc:
                 logger.warning(f"BTC-SHOCK-GATE1 backtest fetch skipped (fail-open): {_btc_exc}")
-        # ✅ MIN-QV24H-GATE1 — بوابة السيولة اليومية الديناميكية 24h USDT لحظة الدخول (سببية 100%)
+        # ✅ MIN-QV24H-GATE1 — بوابة السيولة اليومية الديناميكية 24h USDT لحظة الدخول (سببية 100% + قابلة للتعطيل بمفتاح صريح)
+        _qv_gate_flag = getattr(config, "quote_vol_gate_enabled", None)
         _min_qv24h_usd: float = float(getattr(config, "min_quote_vol_24h_usd", 0.0) or 0.0)
+        if _qv_gate_flag is False:
+            _min_qv24h_usd = 0.0
         _min_qv24h_blocked_mask = None
         if _min_qv24h_usd > 0.0 and len(data) > 0:
             from app.services.indicators.v46_guards import build_backtest_min_quote_vol_24h_blocked_mask
@@ -2409,6 +2412,30 @@ class BacktestEngine:
                 _qv_vol_arr,
                 min_quote_vol_24h_usd=_min_qv24h_usd,
                 window_bars=1440,
+            )
+        # ✅ ORDERBOOK-DEPTH-2PCT-GATE1 — بوابة عمق دفتر الأوامر ±2% (سببية 100% · معطّلة افتراضياً)
+        _depth2_gate_on: bool = bool(getattr(config, "orderbook_depth_gate_enabled", False))
+        _min_depth2_usd: float = (
+            float(getattr(config, "min_orderbook_depth_2pct_usd", 0.0) or 0.0)
+            if _depth2_gate_on
+            else 0.0
+        )
+        _min_depth2_blocked_mask = None
+        if _min_depth2_usd > 0.0 and len(data) > 0:
+            from app.services.indicators.v46_guards import build_backtest_orderbook_depth_2pct_blocked_mask
+            _d2_ts_ms = (data.index.astype("int64") // 10**6).to_numpy(dtype=np.int64)
+            _d2_vol_arr = (
+                np.asarray(data["volume"].values, dtype=np.float64)
+                if "volume" in data.columns
+                else np.zeros(len(close_prices), dtype=np.float64)
+            )
+            _min_depth2_blocked_mask = build_backtest_orderbook_depth_2pct_blocked_mask(
+                _d2_ts_ms,
+                np.asarray(high_prices, dtype=np.float64),
+                np.asarray(low_prices, dtype=np.float64),
+                np.asarray(close_prices, dtype=np.float64),
+                _d2_vol_arr,
+                min_depth_2pct_usd=_min_depth2_usd,
             )
         _mm_export_series: Dict[str, List[Optional[float]]] = {}
         if (_mm_export_enabled or _mm_export_keys or _mm_entry_on or _mm_exit_on or _pdd_exit_enabled) and len(data) > 0:
@@ -3932,6 +3959,21 @@ class BacktestEngine:
                         "position_type": "long",
                         "decision_reason": (executed_decision.reason if executed_decision else None),
                         "reason": "min_quote_vol_24h_gate_blocked",
+                    })
+                    target_state = 'NEUTRAL'
+            # ✅ ORDERBOOK-DEPTH-2PCT-GATE1 — حجب الشراء إذا كان عمق ±2% التقديري < min_orderbook_depth_2pct_usd (دخول فقط)
+            if _min_depth2_usd > 0.0 and _min_depth2_blocked_mask is not None and target_state == 'LONG':
+                _d2_sig_idx = max(0, i - 1)
+                if _d2_sig_idx < len(_min_depth2_blocked_mask) and bool(_min_depth2_blocked_mask[_d2_sig_idx]):
+                    _skipped_store.append({
+                        "timestamp": current_time,
+                        "type": "skipped_entry",
+                        "symbol": symbol,
+                        "direction": "long",
+                        "would_be_price": float(open_price),
+                        "position_type": "long",
+                        "decision_reason": (executed_decision.reason if executed_decision else None),
+                        "reason": "orderbook_depth_2pct_gate_blocked",
                     })
                     target_state = 'NEUTRAL'
             # ✅ MACD-MATRIX-RULES1 — بوابة شروط الدخول المرنة على الـ 26 ماكد (AND)

@@ -84,6 +84,9 @@ async def _update_settings(**changes) -> RadarSettings:
         "signals_retention_days",
         # ✅ RADAR-RM1-2545 — مفتاح وضع الماسح
         "radar_profile",
+        # ✅ DEPTH-LIQ-CTRL1 — مفاتيح التحكم بالعمق والسيولة واستبعاد الأسهم المرمّزة
+        "exclude_tokenized_stocks_enabled",
+        "bypass_liquidity_depth_gates",
     }
     maker = r70_session_maker()
     async with maker() as session:
@@ -162,6 +165,9 @@ async def radar_config():
             "hot_scan_interval_minutes": s.hot_scan_interval_minutes,
             # ✅ RADAR-RM1-2545 — وضع الماسح الحي (rm1_2545 افتراضياً)
             "radar_profile": getattr(s, "radar_profile", None) or "legacy_hh_hl_ema",
+            # ✅ DEPTH-LIQ-CTRL1 — مفاتيح التحكم المركزية (معطّلة افتراضياً)
+            "exclude_tokenized_stocks_enabled": bool(getattr(s, "exclude_tokenized_stocks_enabled", False)),
+            "bypass_liquidity_depth_gates": bool(getattr(s, "bypass_liquidity_depth_gates", False)),
             "gate1": {
                 "timeframe": s.gate1_timeframe,
                 "zigzag_length": s.gate1_zigzag_length,
@@ -203,7 +209,10 @@ async def radar_config_put(request: Request):
               "scanner_manual_strategy_id", "memory_cap_mb",
               "budget_self_cap_pct", "signals_retention_days",
               # ✅ RADAR-RM1-2545
-              "radar_profile"}
+              "radar_profile",
+              # ✅ DEPTH-LIQ-CTRL1
+              "exclude_tokenized_stocks_enabled",
+              "bypass_liquidity_depth_gates"}
     for k in simple:
         if k in payload:
             changes[k] = payload[k]

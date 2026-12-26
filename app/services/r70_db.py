@@ -68,6 +68,11 @@ _RADAR_NEW_COLUMNS = (
     ("radar_settings", "radar_profile",
      "VARCHAR(32) NOT NULL DEFAULT 'rm1_2545'",
      "VARCHAR(32) NOT NULL DEFAULT 'rm1_2545'"),
+    # ✅ DEPTH-LIQ-CTRL1 — مفاتيح تحكم مركزية في إعدادات الرادار (معطّلة افتراضياً)
+    ("radar_settings", "exclude_tokenized_stocks_enabled",
+     "BOOLEAN NOT NULL DEFAULT FALSE", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("radar_settings", "bypass_liquidity_depth_gates",
+     "BOOLEAN NOT NULL DEFAULT FALSE", "BOOLEAN NOT NULL DEFAULT 0"),
     ("radar_coin_state", "gates_detail", "JSON", "JSON"),
     ("radar_coin_state", "trailing_reclaim_state", "JSON", "JSON"),
     ("radar_signals", "signal_snapshot", "JSON", "JSON"),

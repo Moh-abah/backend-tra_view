@@ -1,25 +1,77 @@
 {
-  "package": "MERGE_GOLD_QUARTET_PRESETS",
+  "package": "TR_BACKEND_DEPTH_LIQ_CTRL1_20261226",
+  "created_at_utc": "2026-12-26T07:18:48.671282+00:00",
+  "live_deployed_to": "161.97.73.254 (trading-backend + /root/TR_platform/backend)",
+  "local_synced_to": "C:\\Users\\MohAbh\\Desktop\\TR_platform\\backend",
+  "defaults": {
+    "rm1_p25_v1": {
+      "orderbook_depth_gate_enabled": false,
+      "min_orderbook_depth_2pct_usd": 100000.0,
+      "quote_vol_gate_enabled": false,
+      "min_quote_vol_24h_usd": 2000000.0
+    },
+    "titan_scalp_34_v1": {
+      "orderbook_depth_gate_enabled": false,
+      "min_orderbook_depth_2pct_usd": 100000.0,
+      "quote_vol_gate_enabled": false,
+      "min_quote_vol_24h_usd": 2000000.0
+    },
+    "titan_prime_6m5_v1": {
+      "orderbook_depth_gate_enabled": false,
+      "min_orderbook_depth_2pct_usd": 100000.0,
+      "quote_vol_gate_enabled": false,
+      "min_quote_vol_24h_usd": 2000000.0
+    },
+    "radar_config": {
+      "exclude_tokenized_stocks_enabled": false,
+      "bypass_liquidity_depth_gates": false
+    }
+  },
   "files": [
     {
-      "path": "app/routers/backtest.py",
-      "bytes": 109737,
-      "sha256": "ea87835171d2e6a4d40da95c9ead54a8628392fdf7eb301696afe9de8405a2a3"
+      "path": "app/services/indicators/v46_guards.py",
+      "sha256": "c5f4a89aa4fce44b84e50e1f3c985ab14ef4556416ba48cb52ae92a7fd165769",
+      "bytes": 24272
+    },
+    {
+      "path": "app/models/radar_models.py",
+      "sha256": "50de88a2bb041c7e619b47813870e921d4d2119eafb85bfde933a05a6cb797c2",
+      "bytes": 11926
+    },
+    {
+      "path": "app/services/r70_db.py",
+      "sha256": "181b209035052397e0efc013cb198e5bc48ce322838142121c8820337bf97716",
+      "bytes": 9813
+    },
+    {
+      "path": "app/routers/radar.py",
+      "sha256": "16b8bdb21078e907172a2e02b3a17158cc9a8e51118adab22bf725dda265bbc1",
+      "bytes": 45131
+    },
+    {
+      "path": "app/services/strategy/live_registry.py",
+      "sha256": "44667b6e53d1d22fe8e67ae5e978c6ba3af39ad00e8b7fbad0ac6781375aaa5a",
+      "bytes": 69747
+    },
+    {
+      "path": "app/engines/radar_supervisor.py",
+      "sha256": "da03ae2d0b702928794a7772006ad8ac6c73f42ed506b30204a37384702e5449",
+      "bytes": 170770
+    },
+    {
+      "path": "app/backtest/schemas.py",
+      "sha256": "031539220af4f1194a6df571c4ccbe2dcacfbe55405f382f8308fa44ef1894d2",
+      "bytes": 89212
+    },
+    {
+      "path": "app/backtest/engine1.py",
+      "sha256": "1977eb466d1cd0dc316cfebe9a86af9657d8b0b73373b77a445556a0d3ee3fca",
+      "bytes": 467372
     },
     {
       "path": "app/services/strategy/presets.py",
-      "bytes": 219014,
-      "sha256": "621632b0a867ba08b85057a1ae0d3ca6877cf3caaf9fdb0d22d5dc39ece78f84"
-    },
-    {
-      "path": "app/services/strategy/TRINITY_GOLD_STRATEGIES_DOC.py",
-      "bytes": 10057,
-      "sha256": "85f71ba44a84b974247f101cb74a9b0546971d482f98c6934d1e10551bb2bf90"
-    },
-    {
-      "path": "docs/OFFICIAL_STRATEGIES_APEX_SNIPER_AND_AEGIS_TITAN.md",
-      "bytes": 7324,
-      "sha256": "c90c1060d23cff9d845200efd54ea8263873963115786c4c8a74cfb2253c93f9"
+      "sha256": "ecd0de2354fd02fb287f3c9616f410d60e61819a5c8deb541b33be2f6b5cea2b",
+      "bytes": 238227
     }
   ]
 }

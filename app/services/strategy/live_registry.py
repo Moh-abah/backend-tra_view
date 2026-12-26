@@ -218,7 +218,7 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
     "titan_prime_6m5_v1": {
         "strategy_key": "titan_prime_6m5_v1",
         "radar_label": "RADAR-TITAN-6M5",
-        "display_name": "TITAN-PRIME V4.6-6M ⚡ (تايتن 6M · 5/6 · سيولة ≥$2M · +1,438.28%)",
+        "display_name": "TITAN-PRIME V4.6-6M ⚡ (تايتن 6M · 5/6 · +1,432.27%)",
         "short_name": "TITAN-6M-5/6",
         "engine": "macd_matrix_v3",
         "enabled_spot": True,
@@ -226,6 +226,10 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
         "max_open_positions": None,
         "quote_per_order": None,
         "symbol_whitelist": [],
+        "quote_vol_gate_enabled": False,
+        "min_quote_vol_24h_usd": 2_000_000.0,
+        "orderbook_depth_gate_enabled": False,
+        "min_orderbook_depth_2pct_usd": 100_000.0,
         "risk_profile": {
             "partial_tp_levels": [
                 {"profit_pct": 5.0, "close_pct": 5.0},
@@ -262,10 +266,13 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
             "btc_shock_window_hours": 12,
             "btc_shock_drop_pct": -2.5,
             "btc_shock_cooldown_hours": 8,
+            "quote_vol_gate_enabled": False,
             "min_quote_vol_24h_usd": 2_000_000.0,
+            "orderbook_depth_gate_enabled": False,
+            "min_orderbook_depth_2pct_usd": 100_000.0,
         },
         "entry_variant": "titan_prime_6m5",
-        "description": "⚡ البطل الحي المعتمد V4.6-6M (+1,438.28% خام / +1,216.48% صافي على 65 عملة · نسبة النجاح 50.0% · معامل الربح PF 1.77 · MaxMDD 12.51%): خالٍ من الماكدات الثلاثة البطيئة ويعتمد على تناغم 5/6 لحظياً + درع السيولة اليومية الديناميكي (24h ≥ $2M) + كامل دروع V4.6 (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + صائد القمم PDD 15m + جني 5% وقفل تعادل BE 0% وتريلينق 9% + S8).",
+        "description": "⚡ البطل الحي المعتمد V4.6-6M (+1,432.27% خام / +1,147.07% صافي على 65 عملة): خالٍ من الماكدات الثلاثة البطيئة ويعتمد على تناغم 5/6 لحظياً + كامل دروع V4.6 (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + صائد القمم PDD 15m + جني 5% وقفل تعادل BE 0% وتريلينق 9% + S8) مع درع السيولة ($2M) وعمق ±2% ($100K) جاهزين وقابلين للتفعيل/التعطيل بضغطة زر.",
     },
     "titan_scalp_34_v1": {
         "strategy_key": "titan_scalp_34_v1",
@@ -463,9 +470,15 @@ def _merge_overrides(overrides: Optional[Dict[str, Any]]) -> Dict[str, Dict[str,
     raw_ov = overrides if isinstance(overrides, dict) else {}
     for key, base in LIVE_STRATEGY_CATALOG.items():
         item = deepcopy(base)
+        rp = item.setdefault("risk_profile", {})
+        # ✅ DEPTH-LIQ-CTRL1: افتراضيات موحّدة (معطّلة في البداية مع القيم الجاهزة $2M سيولة · $100K عمق ±2%)
+        item["quote_vol_gate_enabled"] = bool(item.get("quote_vol_gate_enabled", False))
+        item["min_quote_vol_24h_usd"] = float(item.get("min_quote_vol_24h_usd") or rp.get("min_quote_vol_24h_usd") or 2_000_000.0)
+        item["orderbook_depth_gate_enabled"] = bool(item.get("orderbook_depth_gate_enabled", False))
+        item["min_orderbook_depth_2pct_usd"] = float(item.get("min_orderbook_depth_2pct_usd") or rp.get("min_orderbook_depth_2pct_usd") or 100_000.0)
         ov = raw_ov.get(key)
         if isinstance(ov, dict):
-            for field in ("enabled_spot", "enabled_futures"):
+            for field in ("enabled_spot", "enabled_futures", "quote_vol_gate_enabled", "orderbook_depth_gate_enabled"):
                 if field in ov and ov[field] is not None:
                     item[field] = bool(ov[field])
             if "max_open_positions" in ov:
@@ -474,10 +487,21 @@ def _merge_overrides(overrides: Optional[Dict[str, Any]]) -> Dict[str, Dict[str,
             if "quote_per_order" in ov:
                 v = ov["quote_per_order"]
                 item["quote_per_order"] = float(v) if (v is not None and float(v) > 0) else None
+            if "min_quote_vol_24h_usd" in ov and ov["min_quote_vol_24h_usd"] is not None:
+                v = float(ov["min_quote_vol_24h_usd"])
+                item["min_quote_vol_24h_usd"] = max(0.0, v)
+            if "min_orderbook_depth_2pct_usd" in ov and ov["min_orderbook_depth_2pct_usd"] is not None:
+                v = float(ov["min_orderbook_depth_2pct_usd"])
+                item["min_orderbook_depth_2pct_usd"] = max(0.0, v)
             if "symbol_whitelist" in ov and isinstance(ov["symbol_whitelist"], list):
                 item["symbol_whitelist"] = sorted({
                     str(s).upper().strip() for s in ov["symbol_whitelist"] if str(s).strip()
                 })
+        # مزامنة القيم داخل risk_profile أيضاً لضمان توحّد القراءة في كل المحركات
+        rp["quote_vol_gate_enabled"] = item["quote_vol_gate_enabled"]
+        rp["min_quote_vol_24h_usd"] = item["min_quote_vol_24h_usd"]
+        rp["orderbook_depth_gate_enabled"] = item["orderbook_depth_gate_enabled"]
+        rp["min_orderbook_depth_2pct_usd"] = item["min_orderbook_depth_2pct_usd"]
         merged[key] = item
     return merged
 
@@ -563,7 +587,7 @@ async def update_live_strategy_config(strategy_key: str, patch: Dict[str, Any]) 
             await session.flush()
         cfgs = dict(getattr(row, "strategy_configs", None) or {})
         cur_ov = dict(cfgs.get(key) or {})
-        for field in ("enabled_spot", "enabled_futures"):
+        for field in ("enabled_spot", "enabled_futures", "quote_vol_gate_enabled", "orderbook_depth_gate_enabled"):
             if field in patch and patch[field] is not None:
                 cur_ov[field] = bool(patch[field])
         if "max_open_positions" in patch:
@@ -572,6 +596,10 @@ async def update_live_strategy_config(strategy_key: str, patch: Dict[str, Any]) 
         if "quote_per_order" in patch:
             v = patch["quote_per_order"]
             cur_ov["quote_per_order"] = float(v) if (v is not None and float(v) > 0) else None
+        if "min_quote_vol_24h_usd" in patch and patch["min_quote_vol_24h_usd"] is not None:
+            cur_ov["min_quote_vol_24h_usd"] = max(0.0, float(patch["min_quote_vol_24h_usd"]))
+        if "min_orderbook_depth_2pct_usd" in patch and patch["min_orderbook_depth_2pct_usd"] is not None:
+            cur_ov["min_orderbook_depth_2pct_usd"] = max(0.0, float(patch["min_orderbook_depth_2pct_usd"]))
         if "symbol_whitelist" in patch and patch["symbol_whitelist"] is not None:
             cur_ov["symbol_whitelist"] = sorted({
                 str(s).upper().strip() for s in patch["symbol_whitelist"] if str(s).strip()
@@ -964,6 +992,7 @@ def evaluate_live_macd_strategies(
     rm1_gates_detail: Optional[Dict[str, Any]] = None,
     exit_watch_keys: Optional[set] = None,
     open_pos_peaks: Optional[Dict[Tuple[str, str], Tuple[float, float]]] = None,
+    bypass_liquidity_depth_gates: bool = False,
 ) -> Dict[str, Dict[str, Any]]:
     """تقييم متوازٍ فائق السرعة للاستراتيجيات الإضافية (TITAN-PRIME · AEGIS-TITAN · APEX-SNIPER)
     باستخدام الشموع الموجودة مسبقاً في الرام (صفر نداءات Binance إضافية!).
@@ -1255,9 +1284,10 @@ def evaluate_live_macd_strategies(
         bb_std=2.0,
         atr_period=14,
     )
-    # ✅ V4.6 VOL-CLIMAX-GATE1 + BTC-SHOCK-GATE1 (1h RVOL>=7 L3 + 1d UW>=45% RVOL>=3 L1 + BTC 12h<=-2.5% CD 8h)
+    # ✅ V4.6 VOL-CLIMAX-GATE1 + BTC-SHOCK-GATE1 + MIN-QV24H + ORDERBOOK-DEPTH-2PCT
     from app.services.indicators.v46_guards import (
         check_live_btc_shock_ok,
+        check_live_orderbook_depth_2pct_ok,
         check_live_quote_vol_24h_ok,
         check_live_volume_climax_ok,
     )
@@ -1335,17 +1365,11 @@ def evaluate_live_macd_strategies(
             _s1_use = s1_6m5_ok if variant == "titan_prime_6m5" else s1_ok
             _ss_use = ss_1d_inval_ok if variant == "titan_prime_6m5" else ss_1d_ok
             _pg_use = spike_guard_scalp_1h_ok if sk == "titan_scalp_34_v1" else spike_guard_v41_ok
-            _min_qv24_st = float((st.get("risk_profile") or {}).get("min_quote_vol_24h_usd") or 0.0)
-            qv24_ok, qv24_block_info = (
-                check_live_quote_vol_24h_ok(sym_u, min_quote_vol_24h_usd=_min_qv24_st)
-                if _min_qv24_st > 0.0
-                else (True, None)
-            )
             buy_ok = bool(
                 ppdd_bb2_ok and _pg_use and p25_ok
                 and _s1_use and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
                 and v41_h5_ok and v41_h2b_ok and fvg_ok and _ss_use
-                and vol_climax_ok and btc_shock_ok and qv24_ok
+                and vol_climax_ok and btc_shock_ok
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (s8_exit_fired or pdd_exit_fired))
@@ -1355,6 +1379,26 @@ def evaluate_live_macd_strategies(
         else:  # apex_sniper
             buy_ok = bool(ppdd_ok and spike_guard_v4_ok and p25_ok and s1_ok and f08_ok and gate_1m_lt_1h)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and s8_exit_fired)
+
+        # ✅ DEPTH-LIQ-CTRL1: فحص موحّد لشرط السيولة (24h) وعمق دفتر الأوامر (±2%) على الدخول فقط (BUY)
+        # يُنفّذ فقط بعد اجتياز كل الشروط الفنية (صفر طلبات شبكة مهدرة) ويُتجاوز فورياً عند تفعيل Bypass العام!
+        if buy_ok and not bypass_liquidity_depth_gates:
+            _rp_st = st.get("risk_profile") or {}
+            _qv_on = bool(st.get("quote_vol_gate_enabled", _rp_st.get("quote_vol_gate_enabled", False)))
+            _min_qv = float(st.get("min_quote_vol_24h_usd") or _rp_st.get("min_quote_vol_24h_usd") or 0.0)
+            if _qv_on and _min_qv > 0.0:
+                _qv_ok, _ = check_live_quote_vol_24h_ok(sym_u, min_quote_vol_24h_usd=_min_qv)
+                if not _qv_ok:
+                    buy_ok = False
+            if buy_ok:
+                _dp_on = bool(st.get("orderbook_depth_gate_enabled", _rp_st.get("orderbook_depth_gate_enabled", False)))
+                _min_dp = float(st.get("min_orderbook_depth_2pct_usd") or _rp_st.get("min_orderbook_depth_2pct_usd") or 0.0)
+                if _dp_on and _min_dp > 0.0:
+                    _dp_ok, _ = check_live_orderbook_depth_2pct_ok(
+                        sym_u, min_depth_2pct_usd=_min_dp, fail_closed=True
+                    )
+                    if not _dp_ok:
+                        buy_ok = False
 
         results[sk] = {
             "strategy_key": sk,
