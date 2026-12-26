@@ -1348,6 +1348,28 @@ def lmr_gates(
             except Exception:  # noqa: BLE001
                 logger.debug("TITAN-CHART-MACDS1 failed for %s", _tk_key, exc_info=True)
 
+    # ✅ TITAN-CHART-RSIS1 (قرار المالك 2026-12-26):
+    # تصدير خطّي RSI(14) الحيَّين اللحظيَّين لفريم 3D و1W للرسم في الشارت المركزي الحي
+    # جوار RSI 1H وRSI 1D — خطّان صافيان فقط (بدون MA وبدون BB وبدون تظليل، للعرض فقط!):
+    #   1) RSI 3D (14 · live) → lmr_rsi_3d_value
+    #   2) RSI 1W (14 · live) → lmr_rsi_1w_value
+    if rc_on or en_on:
+        for _rk_key, _rk_tf, _rk_m in (
+            ("3d", "3D", 6),
+            ("1w", "1W", 14),
+        ):
+            try:
+                _rk_res = _norm_tf(_rk_tf)
+                if _rk_res and _rk_res.get("step_ms"):
+                    _rs, _rct, _rbc, _, _ = _htf(_rk_res)
+                    _rout = _live_rsi_projection(
+                        t, c, base_step, _rs, _rct, _rbc,
+                        14, _rk_m, 2.0, live_mode,
+                    )
+                    series[f"lmr_rsi_{_rk_key}_value"] = [_jsonable(x) for x in _rout["value"].tolist()]
+            except Exception:  # noqa: BLE001
+                logger.debug("TITAN-CHART-RSIS1 failed for %s", _rk_key, exc_info=True)
+
     def _count(x: np.ndarray) -> int:
         return int(np.count_nonzero(x > 0.5)) if x.size else 0
 
