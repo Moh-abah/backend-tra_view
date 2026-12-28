@@ -554,6 +554,9 @@ CONTRACT_COLUMNS: Dict[str, List[str]] = {
         "ind_lmr_entry_macd_1h_line", "ind_lmr_entry_macd_1h_pos",
         # ✅ TITAN-CHART-RSIS1 — خطّا RSI(14) الحيّان اللحظيان على 3D و 1W
         "ind_lmr_rsi_3d_value", "ind_lmr_rsi_1w_value",
+        # ✅ VOL-CLIMAX-OVERLAY1 — سلاسل رسم حارس ذروة الحجم الانفجاري (1h L3 + 1d UW L1)
+        "ind_vol_climax_1h_rvol", "ind_vol_climax_1h_blocked", "ind_vol_climax_1h_event",
+        "ind_vol_climax_1d_rvol", "ind_vol_climax_1d_blocked", "ind_vol_climax_blocked",
     ],
 }
 

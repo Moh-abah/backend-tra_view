@@ -215,14 +215,83 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
         "entry_variant": "titan_prime",
         "description": "📦 [مؤرشفة بتاريخ 2026-12-21 بأمر المالك — النسخة الثقيلة ذات الـ 9 ماكدات 8/9]: +1,083.22% خام / +1,005.62% صافي · معامل الربح PF 3.43 ($3.43 ربح لكل $1 خسارة) · أقصى تراجع MDD 2.91% · نسبة النجاح 56.7% · 22/22 صافي. أُوقفت وأُرشفت لاحتوائها على 3 ماكدات بطيئة واستُبدلت حيّاً بـ TITAN-PRIME V4.6-6M (5/6) مع بقاء مراكزها المفتوحة تحت مراقبة الخروج.",
     },
-    "titan_prime_6m5_v1": {
-        "strategy_key": "titan_prime_6m5_v1",
-        "radar_label": "RADAR-TITAN-6M5",
-        "display_name": "TITAN-PRIME V4.6-6M ⚡ (تايتن 6M · 5/6 · +1,432.27%)",
-        "short_name": "TITAN-6M-5/6",
+    "titan_omega4_v1": {
+        "strategy_key": "titan_omega4_v1",
+        "radar_label": "RADAR-TITAN-OMEGA4",
+        "display_name": "🏆 TITAN-OMEGA_5A (+2,094.19% · PF 2.48 · 86/86 صاروخ)",
+        "short_name": "🏆 TITAN-OMEGA_5A",
         "engine": "macd_matrix_v3",
         "enabled_spot": True,
         "enabled_futures": True,
+        "max_open_positions": None,
+        "quote_per_order": None,
+        "symbol_whitelist": [],
+        "quote_vol_gate_enabled": False,
+        "min_quote_vol_24h_usd": 2_000_000.0,
+        "orderbook_depth_gate_enabled": False,
+        "min_orderbook_depth_2pct_usd": 100_000.0,
+        "risk_profile": {
+            "partial_tp_levels": [
+                {"profit_pct": 5.0, "close_pct": 5.0},
+            ],
+            "trailing_stop_enabled": True,
+            "trailing_stop_pct": 9.0,
+            "tp_step_sl_enabled": True,
+            "tp_step_sl_be_offset_pct": 0.0,
+            "hard_sl_pct": None,
+            "exit_mode": "s8_cb45_or_4h613_neg_or_pdd_m25_15m_live_e1_e2",
+            "max_entry_candle_jump_pct": 3.5,
+            "pump_guard_cooldown_hours": 12.0,
+            "trailing_reclaim_bars": 3,
+            "pdd_macd_exit_enabled": True,
+            "pdd_macd_mfe_min_pct": 25.0,
+            "pdd_macd_dd_pct": 4.5,
+            "pdd_macd_key": "15m_12_26_4",
+            "bearish_fvg_gate_enabled": True,
+            "bearish_fvg_timeframes": ["1d", "1h"],
+            "bearish_fvg_max_dist_pct": 3.0,
+            "bearish_fvg_max_age_bars": 100,
+            "bearish_fvg_max_boxes": 10,
+            "daily_shooting_star_gate_enabled": True,
+            "daily_shooting_star_lookback_bars": 2,
+            "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": False,
+            "volume_climax_gate_enabled": True,
+            "volume_climax_h1_rvol": 7.0,
+            "volume_climax_h1_lookback": 3,
+            "volume_climax_d1_rvol": 3.0,
+            "volume_climax_d1_uw_min": 0.45,
+            "volume_climax_d1_lookback": 1,
+            "btc_shock_gate_enabled": True,
+            "btc_shock_window_hours": 12,
+            "btc_shock_drop_pct": -2.5,
+            "btc_shock_cooldown_hours": 8,
+            "omega4_guards_enabled": True,
+            "omega4_sig_cd_hours": 12.0,
+            "e1_zombie_exit_enabled": True,
+            "e1_min_hours": 24.0,
+            "e1_max_mfe_pct": 2.0,
+            "e1_max_pnl_pct": -2.5,
+            "e2_profit_floor_enabled": True,
+            "e2_arm_mfe_pct": 18.0,
+            "e2_lock_sl_pct": 9.0,
+            "quote_vol_gate_enabled": False,
+            "min_quote_vol_24h_usd": 2_000_000.0,
+            "orderbook_depth_gate_enabled": False,
+            "min_orderbook_depth_2pct_usd": 100_000.0,
+        },
+        "entry_variant": "titan_omega4",
+        "description": "🏆 البطل الحي المعتمد TITAN-OMEGA_5A (ترقية OMEGA_4 بربط H_A3 بتبريد SIG_CD 12س · +2,094.19% صافي · +874.3% فوق TITAN-6M-5/6 · PF 2.480 · WR 52.9% · 1,147 صفقة · 54/65 عملة رابحة · 86/86 صاروخ R15 · 58/58 صاروخ R20 · تراجع 3.78%/11.11% · محفظة S20c +125.79% بـ MDD 5.23% و Calmar 20.80): نواة TITAN-6M (5/6) + 6 دروع زمنية وسيولة وبيتكوين (A1_R2 · A1_R3 · H_A3_RSI · H_VOL_R3D55 · A5_VOL_SLOPE · BTC_BLEED_V2 بإعفاء EX4) + قفل تباطؤ BAR_B (48س/6س) + تبريد ثابت SIG_CD 12س (يشمل H_A3 لسدّ التسلّل) + قص الصفقات الخاملة E1 (24س) + قاع حماية الأرباح E2 (+18% → +9%).",
+    },
+    "titan_prime_6m5_v1": {
+        "strategy_key": "titan_prime_6m5_v1",
+        "radar_label": "RADAR-TITAN-6M5",
+        "display_name": "TITAN-PRIME V4.6-6M 📦 (مؤرشفة — +1,219.85% · استُبدلت بـ OMEGA_4)",
+        "short_name": "TITAN-6M-5/6 (مؤرشفة)",
+        "engine": "macd_matrix_v3",
+        "enabled_spot": False,
+        "enabled_futures": False,
+        "archived": True,
         "max_open_positions": None,
         "quote_per_order": None,
         "symbol_whitelist": [],
@@ -404,6 +473,15 @@ _LABEL_TO_KEY["TITAN-V4.2"] = "titan_prime_v1"
 _LABEL_TO_KEY["TITAN-PRIME-V4.3"] = "titan_prime_v1"
 _LABEL_TO_KEY["TITAN-V4.3"] = "titan_prime_v1"
 _LABEL_TO_KEY["TITAN-V4.6"] = "titan_prime_v1"
+_LABEL_TO_KEY["TITAN_OMEGA4"] = "titan_omega4_v1"
+_LABEL_TO_KEY["TITAN-OMEGA4"] = "titan_omega4_v1"
+_LABEL_TO_KEY["TITAN-OMEGA_4"] = "titan_omega4_v1"
+_LABEL_TO_KEY["🏆 TITAN-OMEGA_4"] = "titan_omega4_v1"
+_LABEL_TO_KEY["TITAN_OMEGA5A"] = "titan_omega4_v1"
+_LABEL_TO_KEY["TITAN-OMEGA5A"] = "titan_omega4_v1"
+_LABEL_TO_KEY["TITAN-OMEGA_5A"] = "titan_omega4_v1"
+_LABEL_TO_KEY["🏆 TITAN-OMEGA_5A"] = "titan_omega4_v1"
+_LABEL_TO_KEY["RADAR-TITAN-OMEGA4"] = "titan_omega4_v1"
 _LABEL_TO_KEY["TITAN_PRIME_6M5"] = "titan_prime_6m5_v1"
 _LABEL_TO_KEY["TITAN-PRIME-6M5"] = "titan_prime_6m5_v1"
 _LABEL_TO_KEY["TITAN-6M-5/6"] = "titan_prime_6m5_v1"
@@ -785,34 +863,28 @@ def _trf_p25_bullish(c1m: List[Dict[str, Any]], live_close: Optional[float] = No
         return False, None
 
 
-def _ppdd_4h_ok(c4h: List[Dict[str, Any]], live_close: Optional[float] = None) -> Tuple[bool, float]:
-    """فحص بوابة PPDD OB 4h مباشرة في الرام (<0.1ms) دون الاعتماد على اختصار RM1-p200 (ADX/p200).
+def _ppdd_4h_ok(
+    c4h: List[Dict[str, Any]],
+    live_close: Optional[float] = None,
+    c1h: Optional[List[Dict[str, Any]]] = None,
+    c1m: Optional[List[Dict[str, Any]]] = None,
+    break_bars: int = 1,
+) -> Tuple[bool, float]:
+    """✅ FIX #1 — فحص بوابة PPDD OB 4h بدقة 100% مطابقة للباك-تست عبر exact_ppdd_4h_live (ppdd_ob_gate).
 
-    يبحث عن أحدث قمة هبوطية (Bearish Pivot High · lookup=1) على شموع 4h المغلقة،
-    ويتحقق أن السعر الحالي فوق أعلى ذيل لها (wick_max). يعيد (passed, level).
+    يُلغي التقريب السابق (نسبة خطأ 27.69% في الفتح الكاذب) ويعيد (passed, level) بـ relock_below=True + wick_max!
     """
     if len(c4h) < 5:
         return True, 0.0
-    px = float(live_close) if (live_close and live_close > 0) else float(c4h[-1].get("close") or 0.0)
-    if px <= 0.0:
-        return False, 0.0
-    # استخدام الشموع المغلقة (باستثناء الشمعة الجارية الأخيرة إن لم تُغلق)
-    n = len(c4h) - 1
-    if n < 3:
-        return True, 0.0
-    last_ob_lvl = 0.0
-    for i in range(n - 2, 0, -1):
-        h_prev = float(c4h[i - 1].get("high") or 0.0)
-        h_cur = float(c4h[i].get("high") or 0.0)
-        h_next = float(c4h[i + 1].get("high") or 0.0)
-        o_next = float(c4h[i + 1].get("open") or 0.0)
-        c_next = float(c4h[i + 1].get("close") or 0.0)
-        if h_cur >= h_prev and h_cur >= h_next and c_next < o_next:
-            last_ob_lvl = h_cur
-            break
-    if last_ob_lvl <= 0.0:
-        return True, 0.0
-    return (px > last_ob_lvl), last_ob_lvl
+    from app.services.indicators.omega4_guards import exact_ppdd_4h_live
+    info = exact_ppdd_4h_live(
+        c1h=c1h,
+        c4h=c4h,
+        c1m=c1m,
+        live_close=live_close,
+        break_bars=break_bars,
+    )
+    return bool(info.get("passed", True)), float(info.get("level") or 0.0)
 
 
 def fast_prefilter_extra_strategies(
@@ -846,11 +918,12 @@ def fast_prefilter_extra_strategies(
         return True
     if ppdd_raw is False:
         return False
-    ppdd_ok, _ = _ppdd_4h_ok(c4h, live_close=px)
+    ppdd_ok, _ = _ppdd_4h_ok(c4h, live_close=px, c1h=c1h, break_bars=1)
     return bool(ppdd_ok)
 
 
 TITAN_INDEPENDENT_COLD_KEYS = frozenset({
+    "titan_omega4_v1",
     "titan_prime_6m5_v1",
     "titan_scalp_34_v1",
     "titan_prime_v1",
@@ -992,6 +1065,7 @@ def evaluate_live_macd_strategies(
     rm1_gates_detail: Optional[Dict[str, Any]] = None,
     exit_watch_keys: Optional[set] = None,
     open_pos_peaks: Optional[Dict[Tuple[str, str], Tuple[float, float]]] = None,
+    open_pos_by_strat: Optional[Dict[str, set]] = None,
     bypass_liquidity_depth_gates: bool = False,
 ) -> Dict[str, Dict[str, Any]]:
     """تقييم متوازٍ فائق السرعة للاستراتيجيات الإضافية (TITAN-PRIME · AEGIS-TITAN · APEX-SNIPER)
@@ -1095,7 +1169,13 @@ def evaluate_live_macd_strategies(
         ppdd_ok = bool(ppdd_raw)
         ppdd_lvl = float(ppdd_g.get("level") or ppdd_g.get("ppdd_level") or 0.0)
     else:
-        ppdd_ok, ppdd_lvl = _ppdd_4h_ok(c4h, live_close=px)
+        ppdd_ok, ppdd_lvl = _ppdd_4h_ok(c4h, live_close=px, c1h=c1h, c1m=c1m, break_bars=2)
+    # ✅ TITAN-OMEGA_4: بوابة PPDD 4h التزايدية الدقيقة (1h 800 بار + 1m 3500 بار) تُحسب مرة واحدة عند تفعيل OMEGA_4
+    _has_omega4_active = any(st.get("entry_variant") == "titan_omega4" for st in active_for_sym)
+    _o4_ppdd_info: Optional[Dict[str, Any]] = None
+    if _has_omega4_active:
+        from app.services.indicators.omega4_guards import exact_ppdd_4h_live
+        _o4_ppdd_info = exact_ppdd_4h_live(c1h=c1h, c4h=c4h, c1m=c1m, live_close=px, break_bars=2)
     # ✅ V4.1 PPDD break_bars=2: التحقق أن الشمعة المغلقة السابقة أيضاً فوق مستوى PPDD إن توفر
     ppdd_bb2_ok = ppdd_ok and (
         ppdd_lvl <= 0.0 or len(c1m) < 2 or float(c1m[-2].get("close") or 0.0) > ppdd_lvl
@@ -1353,6 +1433,7 @@ def evaluate_live_macd_strategies(
         variant = st.get("entry_variant", "titan_prime")
         _vc_on_st = bool((st.get("risk_profile") or {}).get("volume_climax_gate_enabled", True))
         _vc_ok_st = vol_climax_ok if _vc_on_st else True
+        _o4_detail: Optional[Dict[str, Any]] = None
         if variant == "rm1_p25":
             # ✅ RM1-P25 V2 (A5_UltraClean_V2): قمع RM1-p25 + DI+>DI- + دروع V4.6 (Vol Climax 1h+1d + BTC Shock) + خروج 45د + PDD 15m
             buy_ok = bool(
@@ -1369,6 +1450,38 @@ def evaluate_live_macd_strategies(
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
+        elif variant == "titan_omega4":
+            # ✅ TITAN-OMEGA_4 (تطابق 100% مع إثبات الـ 65 عملة · +2,027.82% صافي · PF 2.382):
+            # نواة TITAN-6M-5/6 (بـ daily_shooting_star_invalidate_above_high=False) + بوابة PPDD الدقيقة
+            # + دروع OMEGA الستة + قفل التباطؤ BAR_B (48س/6س) + التهدئة الثابتة SIG_CD 12س + خروج S8/PDD/E1/E2!
+            from app.services.indicators.omega4_guards import evaluate_live_omega4_entry
+            _tr_titan_ok = ((gd.get("trailing_reclaim") or {}).get("passed", True) is True)
+            _o4_ppdd_ok = bool((_o4_ppdd_info or {}).get("passed", False))
+            _base_o4_ok = bool(
+                _o4_ppdd_ok and spike_guard_v41_ok and p25_ok
+                and s1_6m5_ok and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
+                and v41_h5_ok and v41_h2b_ok and fvg_ok and ss_1d_ok
+                and _vc_ok_st and btc_shock_ok and _tr_titan_ok
+            )
+            _is_flat_o4 = bool(sym_u not in ((open_pos_by_strat or {}).get(sk) or set()))
+            _cd_h_o4 = float((st.get("risk_profile") or {}).get("omega4_sig_cd_hours", 12.0) or 12.0)
+            buy_ok, _o4_detail = evaluate_live_omega4_entry(
+                symbol=sym_u,
+                base_titan_ok=_base_o4_ok,
+                is_flat=_is_flat_o4,
+                now_ms=last_1m_ts,
+                c1m=c1m,
+                c1h=c1h,
+                c4h=c4h,
+                c1d=c1d,
+                c3d=c3d,
+                live_close=px,
+                p25_upper=p25_upper,
+                ppdd_info=_o4_ppdd_info,
+                cd_hours=_cd_h_o4,
+            )
+            pdd_exit_fired = _check_pdd_15m_live(sk, st)
+            sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (s8_exit_fired or pdd_exit_fired))
         elif variant in ("titan_prime", "titan_prime_6m5"):
             # ✅ TITAN-PRIME V4.6 (مؤرشفة 8/9) أو TITAN-PRIME V4.6-6M (5/6 · PG 3.5%/12h) أو TITAN-SCALP 3/4 (PG 3.5%/1h):
             # ✅ TRAIL-RECLAIM-ZZ15M-CANCEL1: توحيد كامل مع الباك-تست (بوابة التريلينق تُبطَل فوراً بأول زقزاق 15m جديد)
@@ -1424,12 +1537,16 @@ def evaluate_live_macd_strategies(
                 "candle_time": last_1m_ts,
                 "strategy_key": sk,
                 "strategy_name": st["display_name"],
-                "coherence_votes": coherence_6m_votes if variant == "titan_prime_6m5" else coherence_votes,
-                "coherence_max": 6 if variant == "titan_prime_6m5" else 9,
-                "ppdd_ok": ppdd_bb2_ok if variant in ("titan_prime", "titan_prime_6m5") else ppdd_ok,
+                "coherence_votes": coherence_6m_votes if variant in ("titan_prime_6m5", "titan_omega4") else coherence_votes,
+                "coherence_max": 6 if variant in ("titan_prime_6m5", "titan_omega4") else 9,
+                "ppdd_ok": (
+                    bool((_o4_ppdd_info or {}).get("passed", False))
+                    if variant == "titan_omega4"
+                    else (ppdd_bb2_ok if variant in ("titan_prime", "titan_prime_6m5") else ppdd_ok)
+                ),
                 "p25_ok": p25_ok,
                 "p25_upper": p25_upper,
-                "spike_guard_v4_ok": spike_guard_v41_ok if variant in ("titan_prime", "titan_prime_6m5") else spike_guard_v4_ok,
+                "spike_guard_v4_ok": spike_guard_v41_ok if variant in ("titan_prime", "titan_prime_6m5", "titan_omega4") else spike_guard_v4_ok,
                 "f08_ok": f08_ok,
                 "gate_1m_lt_1h": gate_1m_lt_1h,
                 "gate_1m5m_pos": gate_1m5m_pos,
@@ -1443,6 +1560,7 @@ def evaluate_live_macd_strategies(
                 "vol_climax_block": vol_climax_block_info,
                 "btc_shock_ok": btc_shock_ok,
                 "btc_shock_block": btc_shock_block_info,
+                "omega4": _o4_detail,
             },
         }
     return results

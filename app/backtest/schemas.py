@@ -856,6 +856,10 @@ class BacktestConfig(BaseModel):
     )
     volume_climax_h1_rvol: float = Field(7.0, ge=1.5, le=30.0)
     volume_climax_h1_lookback: int = Field(3, ge=1, le=24)
+    volume_climax_h1_breakout_mode: bool = Field(
+        False,
+        description="VOL-CLIMAX-BREAKOUT-GATE1: إلغاء تجميد 3 ساعات لـ Vol Climax 1h واستبداله بخط مقاومة أعلى شمعة الكليماكس (H_1h) يُلغى بإغلاق دقيقة فوقه أو بزقزاق 15m جديد، مع منع ذراع RSI 3D إذا كان RSI 3D > 50 قبل كسر خط الكليماكس (مع إبقاء Vol Climax 1d كما هو).",
+    )
     volume_climax_d1_rvol: float = Field(3.0, ge=1.2, le=20.0)
     volume_climax_d1_uw_min: float = Field(0.45, ge=0.1, le=0.95)
     volume_climax_d1_lookback: int = Field(1, ge=1, le=5)
@@ -867,6 +871,28 @@ class BacktestConfig(BaseModel):
     btc_shock_window_hours: int = Field(12, ge=1, le=72)
     btc_shock_drop_pct: float = Field(-2.5, ge=-20.0, le=-0.5)
     btc_shock_cooldown_hours: int = Field(8, ge=1, le=48)
+    # ✅ TITAN-OMEGA_4 — دروع الترتيب الزمني والسيولة والتباطؤ والتبريد وقص الزومبي وقاع الربح (افتراضياً False = بت-بت):
+    omega4_guards_enabled: bool = Field(
+        False,
+        description="TITAN-OMEGA_4: تفعيل طبقة الحماية السببية الكاملة (A1_R2 · A1_R3 · H_A3_RSI · H_VOL_R3D55 · A5_VOL_SLOPE · BTC_BLEED_V2/EX4 · BAR_B · SIG_CD 12h).",
+    )
+    omega4_a1_r2_enabled: bool = Field(True, description="TITAN-OMEGA_4: بند A1_R2 (عمر PPDD > 96س مع RSI 4h > 70).")
+    omega4_a1_r3_enabled: bool = Field(True, description="TITAN-OMEGA_4: بند A1_R3 (عمر RSI4h>50 <= 8س مع تراجع > 6% من قمة PPDD).")
+    omega4_h_a3_rsi_enabled: bool = Field(True, description="TITAN-OMEGA_4: بند H_A3_1D12_RSI (موجة يومية > 180س مع تغيّر RSI 1h بعد PPDD < +5).")
+    omega4_h_vol_r3d55_enabled: bool = Field(True, description="TITAN-OMEGA_4: بند H_VOL_R3D55 (سيولة 24س/وسيط 30ي < 1.05 مع RSI 3d > 55).")
+    omega4_vol_slope_enabled: bool = Field(True, description="TITAN-OMEGA_4: بند A5_VOL_SLOPE (سيولة < 1.05 مع انحدار ترند p25 < -1.5%/س).")
+    omega4_btc_bleed_v2_enabled: bool = Field(True, description="TITAN-OMEGA_4: بند BTC_BLEED_V2 (هبوط BTC 4س < -0.60% أو 12س < -1.20%).")
+    omega4_ex4_exempt_enabled: bool = Field(True, description="TITAN-OMEGA_4: إعفاء الصواريخ القيادية EX4 (RVOL 1h >= 1.5x و RSI 4h <= 70 و RSI 3d <= 55).")
+    omega4_bar_b_hysteresis_enabled: bool = Field(True, description="TITAN-OMEGA_4: قفل التباطؤ BAR_B (48س لـ H_A3 و 6س لـ H_VOL).")
+    omega4_sig_cd_enabled: bool = Field(True, description="TITAN-OMEGA_4: قفل التهدئة الثابت 12 ساعة (SIG_CD FIXED) عند رفض إشارة مكتملة ببند خام.")
+    omega4_sig_cd_hours: float = Field(12.0, ge=0.0, le=72.0, description="TITAN-OMEGA_4: مدة التهدئة الثابتة بالساعات (افتراضياً 12 ساعة).")
+    omega4_e1_zombie_enabled: bool = Field(False, description="TITAN-OMEGA_4: خروج قص الصفقات الخاملة E1_24H (بعد 24س مع MFE < +2% وخسارة <= -2.5%).")
+    omega4_e1_min_hours: float = Field(24.0, ge=1.0, le=240.0)
+    omega4_e1_max_mfe_pct: float = Field(2.0, ge=0.0, le=20.0)
+    omega4_e1_max_pnl_pct: float = Field(-2.5, ge=-20.0, le=0.0)
+    omega4_e2_profit_floor_enabled: bool = Field(False, description="TITAN-OMEGA_4: قاع حماية الأرباح E2_18_9 (بلوغ MFE >= +18% يرفع الستوب الحامي إلى +9%).")
+    omega4_e2_arm_mfe_pct: float = Field(18.0, ge=5.0, le=200.0)
+    omega4_e2_lock_sl_pct: float = Field(9.0, ge=0.5, le=100.0)
     # ✅ MIN-QV24H-GATE1 + ORDERBOOK-DEPTH-2PCT-GATE1 (معطّلان افتراضياً وقابلان للتبديل والتخصيص):
     quote_vol_gate_enabled: Optional[bool] = Field(
         None,

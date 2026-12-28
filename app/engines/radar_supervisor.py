@@ -848,9 +848,9 @@ class RadarSupervisor:
 
     #: حلقات الوضع الجديد: 1m (p200 يحتاج ~1200) · 1h=800 (EMA200+RSI) ·
     #: 4h=220 · 1d=200 (إحماء 180 يوماً) · 3d=80 (إحماء 240 يوماً)
-    # ✅ HOT-SNIPER-TURBO2 + TITAN-1W-RING1:
-    # 1m=3500 · 1h=800 · 4h=220 · 1d=200 · 3d=80 · 1w=100 (أسبوعي أصلي مباشر = سنتان — يغلق ثغرة 28<29!)
-    RM1_RING_SIZES = {"1m": 3500, "1h": 800, "4h": 220, "1d": 200, "3d": 80, "1w": 100}
+    # ✅ HOT-SNIPER-TURBO2 + TITAN-1W-RING1 + TITAN-OMEGA4-WINDOWS1:
+    # 1m=3500 (2.43 يوم) · 1h=800 · 4h=220 · 1d=200 · 3d=120 (360 يوم لإحماء RSI(14) 3d بدقة!) · 1w=100
+    RM1_RING_SIZES = {"1m": 3500, "1h": 800, "4h": 220, "1d": 200, "3d": 120, "1w": 100}
 
     def _ring_size_for_rm1(self, timeframe: str, s) -> int:
         if timeframe == s.gate1_timeframe:
@@ -2055,7 +2055,7 @@ class RadarSupervisor:
                             self._ensure_ring_rm1(sym, "1h", min_candles=750, fetcher=self._hot_fetcher, settings=s),
                             self._ensure_ring_rm1(sym, "4h", min_candles=190, fetcher=self._hot_fetcher, settings=s),
                             self._ensure_ring_rm1(sym, "1d", min_candles=185, fetcher=self._hot_fetcher, settings=s),
-                            self._ensure_ring_rm1(sym, "3d", min_candles=70, fetcher=self._hot_fetcher, settings=s),
+                            self._ensure_ring_rm1(sym, "3d", min_candles=110, fetcher=self._hot_fetcher, settings=s),
                             self._ensure_ring_rm1(sym, "1w", min_candles=90, fetcher=self._hot_fetcher, settings=s),
                         )
                         return _g1w, _c1h_r, _c4h_r, _c1d_r, _c3d_r, _c1w_r
@@ -2223,7 +2223,7 @@ class RadarSupervisor:
                             c1h=c1h, c4h=c4h, live_close=_hot_live_close, rm1_gates_detail=gd,
                         )
                         if _exit_watch_keys or _pre_ok:
-                            _c1m_shared = self.ring_read(sym, "1m", limit=1500)
+                            _c1m_shared = self.ring_read(sym, "1m", limit=3500)
                             if not _c1m_shared and _pre_ok:
                                 _c1m_shared = await _f1m(sym)
                             if not _c1m_shared and _exit_watch_keys and r15:
@@ -2244,6 +2244,7 @@ class RadarSupervisor:
                                     rm1_gates_detail=gd,
                                     exit_watch_keys=_exit_watch_keys,
                                     open_pos_peaks=open_pos_peaks,
+                                    open_pos_by_strat=open_pos_by_strat,
                                     bypass_liquidity_depth_gates=_bypass_liq_depth,
                                 )
                                 for _sk, _er in _extra_res.items():

@@ -283,6 +283,8 @@ def _norm_num(raw: Any, default: int, lo: int = 1, hi: int = 10000) -> int:
 def _build_htf_series(
     t: np.ndarray, o: np.ndarray, h: np.ndarray, l: np.ndarray, c: np.ndarray,
     res: Dict[str, Any],
+    *,
+    tv_jan1_multiday: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, bool, int]:
     """سلسلة دلاء الفريم الأعلى (الإحماء الحقيقي أولاً ثم تجميع القاعدة).
 
@@ -291,19 +293,32 @@ def _build_htf_series(
         القيم مغلقة تاريخياً (لا استشراف).
       · دلاء النافذة (كل دلو يتقاطع مع نافذة القاعدة) مبنية من شموع القاعدة
         نفسها (اتساق مضمون مع إطار الباك-تست — بلا تلفيق).
+      · tv_jan1_multiday=True تُفعَّل حصرياً لـ RSI 3D لمطابقة تقويم TradingView (1 يناير UTC)
+        مع إبقاء الماكدات 2D/3D على تقويم بايننس Epoch لتطابق 100% مع المحرك الحي.
     """
-    starts_i, closes_t, _bo, _bh, _bl, bc = _build_htf_bars(t, o, h, l, c, res)
-    warmup_bars = 0
-    warmup_real = False
     step = int(res.get("step_ms") or 0)
-    t0_base = int(t[0])
-    # ✅ TV-3D-ANCHOR1 + TITAN-1W-RING1: فقط للأيام المتعددة الثابتة (مثل 3D، kind=="fixed") نعيد التجميع
-    # من 1D بمرساة Epoch Floor، بينما الأسبوعي (1W، kind=="week") يستخدم سياق 1W الأصلي من بايننس (مرساة الاثنين)!
     _is_multiday = (
         res.get("kind") == "fixed"
         and step > 86_400_000
         and (step % 86_400_000 == 0)
     )
+    if tv_jan1_multiday and _is_multiday and t.size > 0:
+        from .overlays_macd_matrix_mtf import tv_multiday_buckets_np
+        _tv_st, _tv_cl = tv_multiday_buckets_np(t, max(1, step // 86_400_000))
+        _uniq, _first_idx = np.unique(_tv_st, return_index=True)
+        starts_i = _uniq.astype(np.int64)
+        closes_t = _tv_cl[_first_idx].astype(np.int64)
+        _order = np.argsort(_tv_st, kind="stable")
+        _ks = _tv_st[_order]
+        _cs = c[_order]
+        _bnds = np.flatnonzero(np.diff(_ks) != 0)
+        _seg_ends = np.concatenate((_bnds, [_ks.size - 1]))
+        bc = _cs[_seg_ends]
+    else:
+        starts_i, closes_t, _bo, _bh, _bl, bc = _build_htf_bars(t, o, h, l, c, res)
+    warmup_bars = 0
+    warmup_real = False
+    t0_base = int(t[0])
     ctx_1d = _lmr_context_for("1D") if _is_multiday else None
     if _is_multiday and ctx_1d is not None:
         try:
@@ -323,22 +338,32 @@ def _build_htf_series(
                     continue
             if _d_rows:
                 _d_rows.sort(key=lambda x: x[0])
-                _b_map: Dict[int, float] = {}
-                for _t0, _cl in _d_rows:
-                    _b = (_t0 // step) * step
-                    if (_b + step) <= t0_base:
-                        _b_map[_b] = _cl
+                _md_days = max(1, step // 86_400_000)
+                _b_map: Dict[int, Tuple[int, float]] = {}
+                if tv_jan1_multiday:
+                    from .overlays_macd_matrix_mtf import tv_multiday_bucket_bounds_ms
+                    for _t0, _cl in _d_rows:
+                        _b, _b_end = tv_multiday_bucket_bounds_ms(_t0, _md_days)
+                        if _b_end <= t0_base:
+                            _b_map[_b] = (_b_end, _cl)
+                else:
+                    for _t0, _cl in _d_rows:
+                        _b = (_t0 // step) * step
+                        _b_end = _b + step
+                        if _b_end <= t0_base:
+                            _b_map[_b] = (_b_end, _cl)
                 if _b_map:
                     _first_i = int(starts_i[0]) if starts_i.size else None
                     pre_starts = [b for b in sorted(_b_map) if _first_i is None or b < _first_i]
                     if pre_starts:
-                        pre_closes = [_b_map[b] for b in pre_starts]
+                        pre_close_ts = [_b_map[b][0] for b in pre_starts]
+                        pre_closes = [_b_map[b][1] for b in pre_starts]
                         warmup_real = True
                         warmup_bars = len(pre_starts)
                         starts_all = np.concatenate([
                             np.asarray(pre_starts, dtype=np.int64), starts_i])
                         close_t_all = np.concatenate([
-                            np.asarray([s + step for s in pre_starts], dtype=np.int64),
+                            np.asarray(pre_close_ts, dtype=np.int64),
                             closes_t])
                         bc_all = np.concatenate([
                             np.asarray(pre_closes, dtype=float), bc])
@@ -732,10 +757,10 @@ def lmr_gates(
     # (الدقة المطلوبة: 3D للماكد العلوي · 1D للماكد السفلي وRSI معاً)
     series_cache: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray, bool, int]] = {}
 
-    def _htf(res: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray, np.ndarray, bool, int]:
-        key = str(res.get("label"))
+    def _htf(res: Dict[str, Any], *, tv_jan1_multiday: bool = False) -> Tuple[np.ndarray, np.ndarray, np.ndarray, bool, int]:
+        key = f"{res.get('label')}#tv" if tv_jan1_multiday else str(res.get("label"))
         if key not in series_cache:
-            series_cache[key] = _build_htf_series(t, o, h, l, c, res)
+            series_cache[key] = _build_htf_series(t, o, h, l, c, res, tv_jan1_multiday=tv_jan1_multiday)
         return series_cache[key]
 
     u_starts, u_ct, u_bc, _u_wr, _u_wb = _htf(u_res)
@@ -1361,7 +1386,8 @@ def lmr_gates(
             try:
                 _rk_res = _norm_tf(_rk_tf)
                 if _rk_res and _rk_res.get("step_ms"):
-                    _rs, _rct, _rbc, _, _ = _htf(_rk_res)
+                    # ✅ TV-JAN1-ANCHOR1 مخصّصة حصرياً لـ RSI 3D لمطابقة TradingView 100% (مع إبقاء الماكدات على بايننس Epoch)
+                    _rs, _rct, _rbc, _, _ = _htf(_rk_res, tv_jan1_multiday=(_rk_key == "3d"))
                     _rout = _live_rsi_projection(
                         t, c, base_step, _rs, _rct, _rbc,
                         14, _rk_m, 2.0, live_mode,
@@ -1369,6 +1395,68 @@ def lmr_gates(
                     series[f"lmr_rsi_{_rk_key}_value"] = [_jsonable(x) for x in _rout["value"].tolist()]
             except Exception:  # noqa: BLE001
                 logger.debug("TITAN-CHART-RSIS1 failed for %s", _rk_key, exc_info=True)
+
+    # ✅ VOL-CLIMAX-OVERLAY1 + VOL-CLIMAX-BREAKOUT-GATE1 — تصدير سلاسل ومناطق رسم حارس ذروة الحجم
+    # (التجميد القياسي 1h/1d + خط مقاومة كسر الكليماكس H_1h وحالة ترتيب RSI 3D) للشارت المركزي الحي
+    volume_climax_zones: List[Dict[str, Any]] = []
+    volume_climax_breakout_lines: List[Dict[str, Any]] = []
+    if len(candles) > 0:
+        try:
+            from app.services.indicators.v46_guards import build_volume_climax_overlay_series
+            _v_base = np.array([
+                float((cd.get("volume") if isinstance(cd, dict) else getattr(cd, "volume", 0.0)) or 0.0)
+                for cd in candles
+            ], dtype=np.float64)
+            _c1h_vc = (
+                _lmr_context_for("60")
+                or _lmr_context_for("1h")
+                or _lmr_context_for("1H")
+                or _lmr_context_for("60m")
+            )
+            _c1d_vc = (
+                _lmr_context_for("1D")
+                or _lmr_context_for("1d")
+                or _lmr_context_for("D")
+            )
+            _vc_live_ov = build_volume_climax_overlay_series(
+                t, o, h, l, c, _v_base,
+                htf_1h_candles=_c1h_vc,
+                htf_1d_candles=_c1d_vc,
+                h1_rvol_min=7.0, h1_lookback=3,
+                d1_rvol_min=3.0, d1_uw_min=0.45, d1_lookback=1,
+                base_step_ms=int(base_step),
+            )
+            series["vol_climax_1h_rvol"] = [round(float(x), 3) if np.isfinite(x) else None for x in _vc_live_ov["h1_rvol"]]
+            series["vol_climax_1h_blocked"] = [float(x) for x in _vc_live_ov["h1_blocked"]]
+            series["vol_climax_1h_event"] = [float(x) for x in _vc_live_ov["h1_event"]]
+            series["vol_climax_1d_rvol"] = [round(float(x), 3) if np.isfinite(x) else None for x in _vc_live_ov["d1_rvol"]]
+            series["vol_climax_1d_blocked"] = [float(x) for x in _vc_live_ov["d1_blocked"]]
+            series["vol_climax_blocked"] = [float(x) for x in _vc_live_ov["blocked_num"]]
+            volume_climax_zones = _vc_live_ov["zones"]
+            # خط امتداد كسر الكليماكس 1h + حالة ترتيب RSI 3D (للرسم الفوري على الشارت المركزي الحي)
+            _rsi3_live_raw = series.get("lmr_rsi_3d_value")
+            _rsi3_live_np = (
+                np.array([float(x) if x is not None else np.nan for x in _rsi3_live_raw], dtype=np.float64)
+                if isinstance(_rsi3_live_raw, list) and len(_rsi3_live_raw) == len(t)
+                else None
+            )
+            _vc_bo_ov = build_volume_climax_overlay_series(
+                t, o, h, l, c, _v_base,
+                htf_1h_candles=_c1h_vc,
+                htf_1d_candles=_c1d_vc,
+                h1_rvol_min=7.0, h1_lookback=0,
+                d1_rvol_min=3.0, d1_uw_min=0.45, d1_lookback=1,
+                base_step_ms=int(base_step),
+                h1_breakout_mode=True,
+                rsi_3d_vals=_rsi3_live_np,
+            )
+            series["vol_climax_1h_level"] = [round(float(x), 8) if np.isfinite(x) else None for x in _vc_bo_ov["h1_level"]]
+            series["vol_climax_1h_break_event"] = [float(x) for x in _vc_bo_ov["h1_break_event"]]
+            series["vol_climax_1h_break_state"] = [float(x) for x in _vc_bo_ov["h1_break_state"]]
+            series["vol_climax_rsi_pre50_blocked"] = [float(x) for x in _vc_bo_ov["rsi_pre50_blocked"]]
+            volume_climax_breakout_lines = _vc_bo_ov["breakout_lines"]
+        except Exception:  # noqa: BLE001
+            logger.debug("VOL-CLIMAX-OVERLAY1 live chart export failed", exc_info=True)
 
     def _count(x: np.ndarray) -> int:
         return int(np.count_nonzero(x > 0.5)) if x.size else 0
@@ -1619,6 +1707,8 @@ def lmr_gates(
         },
         "cross_events": cross_events,
         "gate_intervals": gate_intervals,
+        "volume_climax_zones": volume_climax_zones,
+        "volume_climax_breakout_lines": volume_climax_breakout_lines,
         "params_echo": {
             "macd_upper_timeframe": u_res.get("label"),
             "macd_upper_fast": u_f, "macd_upper_slow": u_s,
@@ -1963,6 +2053,8 @@ def lmr_gates(
         "time_to": int(t[-1]) if N else None,
         "series": series,
         "signals": [],
+        "volume_climax_zones": volume_climax_zones,
+        "volume_climax_breakout_lines": volume_climax_breakout_lines,
         "meta": meta,
         "notes": "LMR-GATES1 (محرك معزول — إضافة تسجيل فقط): بوابة الدخول "
                  "الحية «MACD(3D 5/11/4) فوق MACD(1D 12/26/4) ∧ RSI(1D "

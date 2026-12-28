@@ -519,18 +519,27 @@ class BacktestEngine:
         res_a = await self.run_backtest(BacktestConfig(**d_a), on_progress=on_progress)
         res_b = await self.run_backtest(BacktestConfig(**d_b), on_progress=on_progress)
 
-        # ✅ TITAN-RSI3D-DUAL CHART EXPORT: حقن سلسلتي RSI 3D و RSI 1W الحيتين من المسار B داخل
-        # visual_candles الموحّدة لكي يرسمها شارت الباك-تست (backtest-chart-pro.tsx) تلقائياً في لوحة RSI.
+        # ✅ TITAN-RSI3D-DUAL CHART EXPORT: حقن سلسلتي RSI 3D و RSI 1W + حالات كسر الكليماكس من المسار B داخل
+        # visual_candles الموحّدة لكي يرسمها شارت الباك-تست (backtest-chart-pro.tsx) تلقائياً.
         try:
             _rsi_exp_map = getattr(self, "_last_rsi_3d_1w_export_by_symbol", None) or {}
             if _rsi_exp_map and (res_a.visual_candles or []):
-                _rsi_lookup = {
-                    _sym_k: {
-                        int(_ts_arr[_idx]): (_r3_arr[_idx], _r1w_arr[_idx])
+                _rsi_lookup = {}
+                for _sym_k, _tup in _rsi_exp_map.items():
+                    _ts_arr = _tup[0]
+                    _r3_arr = _tup[1]
+                    _r1w_arr = _tup[2]
+                    _bs_arr = _tup[3] if len(_tup) > 3 else None
+                    _p50_arr = _tup[4] if len(_tup) > 4 else None
+                    _rsi_lookup[_sym_k] = {
+                        int(_ts_arr[_idx]): (
+                            _r3_arr[_idx],
+                            _r1w_arr[_idx],
+                            (_bs_arr[_idx] if _bs_arr is not None else None),
+                            (_p50_arr[_idx] if _p50_arr is not None else None),
+                        )
                         for _idx in range(len(_ts_arr))
                     }
-                    for _sym_k, (_ts_arr, _r3_arr, _r1w_arr) in _rsi_exp_map.items()
-                }
                 _fallback_sym = next(iter(_rsi_lookup.keys()), None)
                 for _vc in res_a.visual_candles:
                     _sym_vc = getattr(_vc, "symbol", None) or _fallback_sym
@@ -539,14 +548,18 @@ class BacktestEngine:
                     if not _tmap or _ts_vc is None:
                         continue
                     _ts_ms = int(pd.Timestamp(_ts_vc).value // 10**6)
-                    _pair = _tmap.get(_ts_ms)
-                    if _pair is not None:
+                    _quad = _tmap.get(_ts_ms)
+                    if _quad is not None:
                         if _vc.indicators is None:
                             _vc.indicators = {}
-                        if _pair[0] is not None:
-                            _vc.indicators["ind_lmr_rsi_3d_value"] = _pair[0]
-                        if _pair[1] is not None:
-                            _vc.indicators["ind_lmr_rsi_1w_value"] = _pair[1]
+                        if _quad[0] is not None:
+                            _vc.indicators["ind_lmr_rsi_3d_value"] = _quad[0]
+                        if _quad[1] is not None:
+                            _vc.indicators["ind_lmr_rsi_1w_value"] = _quad[1]
+                        if _quad[2] is not None:
+                            _vc.indicators["ind_vol_climax_1h_break_state"] = _quad[2]
+                        if _quad[3] is not None:
+                            _vc.indicators["ind_vol_climax_rsi_pre50_blocked"] = _quad[3]
         except Exception as _rsi_merge_exc:
             logger.warning(f"TITAN-RSI3D-DUAL visual_candles RSI merge warning: {_rsi_merge_exc}")
         finally:
@@ -2501,25 +2514,24 @@ class BacktestEngine:
                 bb_std=float(getattr(config, "daily_shooting_star_bb_std", 2.0) or 2.0),
                 invalidate_above_high=bool(getattr(config, "daily_shooting_star_invalidate_above_high", False)),
             )
+        _mm_export_series: Dict[str, List[Optional[float]]] = {}
         # ✅ V4.6 VOL-CLIMAX-GATE1 — بوابة منع الدخول بعد ذروة الحجم الانفجاري (1h L3 + 1d UW L1)
+        # + ✅ VOL-CLIMAX-BREAKOUT-GATE1 (عند volume_climax_h1_breakout_mode=True):
+        #    يُلغى تجميد 3 ساعات ويُؤجّل الحساب لبعد RSI 3D + ZZ15m لبناء خط الكليماكس وقواعد الكسر الدقيقة.
         _vol_climax_gate_enabled: bool = bool(getattr(config, "volume_climax_gate_enabled", False))
+        _vol_climax_breakout_mode: bool = (
+            _vol_climax_gate_enabled and bool(getattr(config, "volume_climax_h1_breakout_mode", False))
+        )
         _vol_climax_blocked_mask = None
-        if _vol_climax_gate_enabled and len(data) > 0:
-            from app.services.indicators.v46_guards import build_backtest_volume_climax_blocked_mask
-            _vc_ts_ms = (
-                _fvg_ts_ms if _fvg_gate_enabled else (
-                    _ss_ts_ms if _daily_ss_gate_enabled else np.array([
-                        int(t.timestamp() * 1000) if hasattr(t, "timestamp") else int(t)
-                        for t in data.index
-                    ], dtype=np.int64)
-                )
-            )
+        _vc_ts_ms = np.asarray(timestamps_sec, dtype=np.int64) * 1000 if (_vol_climax_gate_enabled and len(data) > 0) else None
+        if _vol_climax_gate_enabled and (not _vol_climax_breakout_mode) and len(data) > 0:
+            from app.services.indicators.v46_guards import build_volume_climax_overlay_series
             _vol_arr = (
                 np.asarray(data["volume"].values, dtype=np.float64)
                 if "volume" in data.columns
                 else np.zeros(len(data), dtype=np.float64)
             )
-            _vol_climax_blocked_mask = build_backtest_volume_climax_blocked_mask(
+            _vc_ov = build_volume_climax_overlay_series(
                 _vc_ts_ms,
                 np.asarray(open_prices, dtype=np.float64),
                 np.asarray(high_prices, dtype=np.float64),
@@ -2532,9 +2544,18 @@ class BacktestEngine:
                 d1_uw_min=float(getattr(config, "volume_climax_d1_uw_min", 0.45) or 0.45),
                 d1_lookback=int(getattr(config, "volume_climax_d1_lookback", 1) or 1),
             )
+            _vol_climax_blocked_mask = _vc_ov["blocked"]
+            _mm_export_series["ind_vol_climax_1h_rvol"] = [round(float(x), 3) if np.isfinite(x) else None for x in _vc_ov["h1_rvol"]]
+            _mm_export_series["ind_vol_climax_1h_blocked"] = [float(x) for x in _vc_ov["h1_blocked"]]
+            _mm_export_series["ind_vol_climax_1h_event"] = [float(x) for x in _vc_ov["h1_event"]]
+            _mm_export_series["ind_vol_climax_1d_rvol"] = [round(float(x), 3) if np.isfinite(x) else None for x in _vc_ov["d1_rvol"]]
+            _mm_export_series["ind_vol_climax_1d_blocked"] = [float(x) for x in _vc_ov["d1_blocked"]]
+            _mm_export_series["ind_vol_climax_blocked"] = [float(x) for x in _vc_ov["blocked_num"]]
         # ✅ V4.6 BTC-SHOCK-GATE1 — بوابة تبريد الشراء عند صدمة هبوط BTCUSDT (12h <= -2.5% · CD 8h)
         _btc_shock_gate_enabled: bool = bool(getattr(config, "btc_shock_gate_enabled", False))
         _btc_shock_blocked_mask = None
+        _btc_open_ms = None
+        _btc_c = None
         if _btc_shock_gate_enabled and len(data) > 0:
             try:
                 from app.services.indicators.v46_guards import build_backtest_btc_shock_blocked_mask
@@ -2616,21 +2637,26 @@ class BacktestEngine:
                 _d2_vol_arr,
                 min_depth_2pct_usd=_min_depth2_usd,
             )
-        _mm_export_series: Dict[str, List[Optional[float]]] = {}
         # ✅ RSI-3D-1W-GATE1 — بوابة RSI(14) 3D الحي اللحظي > 50 وفوق RSI(14) 1W (معطّلة افتراضياً)
         _rsi_3d_1w_gate_on: bool = bool(getattr(config, "rsi_3d_1w_gate_enabled", False))
         _rsi_3d_1w_blocked_mask = None
+        _rv3_arr_for_vc = None
+        _r3_ts_ms_cache = None
+        _rv3_list_cache = None
+        _rv1w_list_cache = None
         if _rsi_3d_1w_gate_on and len(data) > 0:
             try:
                 from app.services.indicators.overlays_lmr_gates import _live_rsi_projection
-                _r3_ts_ms = (data.index.astype("int64") // 10**6).to_numpy(dtype=np.int64)
+                from app.services.indicators.overlays_macd_matrix_mtf import tv_multiday_buckets_np
+                _r3_ts_ms = np.asarray(timestamps_sec, dtype=np.int64) * 1000
                 _r3_c = np.asarray(close_prices, dtype=np.float64)
                 _r3_n = len(_r3_c)
                 _r3_start = data.index[0]
                 _r3_end = data.index[-1] + timedelta(hours=1)
                 _fetch_fn = getattr(self.data_service, "get_historicallastvirsion", None) or getattr(self.data_service, "get_historical_data", None)
-                _df_3d = await _fetch_fn(
-                    symbol=symbol, timeframe="3d",
+                # ✅ TV-JAN1-ANCHOR1: جلب 1d لإعادة تجميع 3D بمرساة 1 يناير UTC مطابقة لـ TradingView 100%
+                _df_1d_for_3d = await _fetch_fn(
+                    symbol=symbol, timeframe="1d",
                     start_date=_r3_start - timedelta(days=200), end_date=_r3_end,
                     market=getattr(config, "market", "crypto"),
                 )
@@ -2639,6 +2665,31 @@ class BacktestEngine:
                     start_date=_r3_start - timedelta(days=450), end_date=_r3_end,
                     market=getattr(config, "market", "crypto"),
                 )
+                def _mk_htf_rsi_tv3d(hdf_1d):
+                    b_st, b_cl = tv_multiday_buckets_np(_r3_ts_ms, 3)
+                    ch = np.empty(_r3_n, dtype=bool); ch[0] = True; ch[1:] = b_st[1:] != b_st[:-1]
+                    st = np.flatnonzero(ch)
+                    en = np.empty_like(st); en[:-1] = st[1:] - 1; en[-1] = _r3_n - 1
+                    ms, mct, mc = b_st[st], b_cl[st], _r3_c[en]
+                    if hdf_1d is not None and len(hdf_1d) > 0:
+                        hts_1d = np.asarray(
+                            [int(pd.Timestamp(t).timestamp()) * 1000 for t in hdf_1d.index],
+                            dtype=np.int64,
+                        )
+                        hcl_1d = hdf_1d["close"].to_numpy(dtype=np.float64)
+                        h_st, h_cl = tv_multiday_buckets_np(hts_1d, 3)
+                        pre_map: Dict[int, Tuple[int, float]] = {}
+                        first_ms = int(ms[0])
+                        for _ii in range(len(h_st)):
+                            _bs = int(h_st[_ii])
+                            if _bs < first_ms:
+                                pre_map[_bs] = (int(h_cl[_ii]), float(hcl_1d[_ii]))
+                        if pre_map:
+                            p_keys = sorted(pre_map.keys())
+                            ms = np.concatenate([np.asarray(p_keys, dtype=np.int64), ms])
+                            mct = np.concatenate([np.asarray([pre_map[k][0] for k in p_keys], dtype=np.int64), mct])
+                            mc = np.concatenate([np.asarray([pre_map[k][1] for k in p_keys], dtype=np.float64), mc])
+                    return ms, mct, mc
                 def _mk_htf_rsi(hdf, step_ms, anchor_off):
                     b = ((_r3_ts_ms + anchor_off) // step_ms) * step_ms - anchor_off
                     ch = np.empty(_r3_n, dtype=bool); ch[0] = True; ch[1:] = b[1:] != b[:-1]
@@ -2646,22 +2697,29 @@ class BacktestEngine:
                     en = np.empty_like(st); en[:-1] = st[1:] - 1; en[-1] = _r3_n - 1
                     ms, mc = b[st], _r3_c[en]
                     if hdf is not None and len(hdf) > 0:
-                        hts = (hdf.index.astype("int64") // 10**6).to_numpy(dtype=np.int64)
+                        hts = np.asarray(
+                            [int(pd.Timestamp(t).timestamp()) * 1000 for t in hdf.index],
+                            dtype=np.int64,
+                        )
                         hcl = hdf["close"].to_numpy(dtype=np.float64)
                         pre = hts < int(ms[0])
                         if np.any(pre):
                             ms = np.concatenate([hts[pre], ms])
                             mc = np.concatenate([hcl[pre], mc])
                     return ms, ms + step_ms, mc
-                _s3, _ct3, _bc3 = _mk_htf_rsi(_df_3d, 3 * 86_400_000, 0)
+                _s3, _ct3, _bc3 = _mk_htf_rsi_tv3d(_df_1d_for_3d)
                 _s1w, _ct1w, _bc1w = _mk_htf_rsi(_df_1w, 7 * 86_400_000, 3 * 86_400_000)
                 _rv3 = _live_rsi_projection(_r3_ts_ms, _r3_c, 60_000, _s3, _ct3, _bc3, 14, 6, 2.0, True)["value"]
                 _rv1w = _live_rsi_projection(_r3_ts_ms, _r3_c, 60_000, _s1w, _ct1w, _bc1w, 14, 14, 2.0, True)["value"]
+                _rv3_arr_for_vc = _rv3
                 _rsi3_ok = np.isfinite(_rv3) & np.isfinite(_rv1w) & (_rv3 > 50.0) & (_rv3 > _rv1w)
                 _rsi_3d_1w_blocked_mask = ~_rsi3_ok
                 # ✅ تصدير سلسلتي RSI 3D و RSI 1W الحيتين داخل visual_candles للرسم في شارت الباك-تست
                 _rv3_list = [round(float(x), 4) if np.isfinite(x) else None for x in _rv3]
                 _rv1w_list = [round(float(x), 4) if np.isfinite(x) else None for x in _rv1w]
+                _r3_ts_ms_cache = _r3_ts_ms
+                _rv3_list_cache = _rv3_list
+                _rv1w_list_cache = _rv1w_list
                 _mm_export_series["ind_lmr_rsi_3d_value"] = _rv3_list
                 _mm_export_series["ind_lmr_rsi_1w_value"] = _rv1w_list
                 try:
@@ -2674,6 +2732,8 @@ class BacktestEngine:
                     pass
             except Exception as _r3_exc:
                 logger.warning(f"RSI-3D-1W-GATE1 backtest mask failed: {_r3_exc}")
+        _mm_htf_ctx: Dict[str, Any] = {}
+        _mm_series: Dict[str, List[Optional[float]]] = {}
         if (_mm_export_enabled or _mm_export_keys or _mm_entry_on or _mm_exit_on or _pdd_exit_enabled) and len(data) > 0:
             from app.services.indicators.macd_matrix_rules import (
                 build_macd_matrix_backtest_summary,
@@ -2765,6 +2825,98 @@ class BacktestEngine:
                 )
             except Exception:
                 pass
+        # ✅ TITAN-OMEGA_4 — طبقة الحماية السببية الكاملة (تطابق 100% مع الإثبات على 65 عملة · افتراضياً False = بت-بت)
+        _omega4_guards_on: bool = bool(getattr(config, "omega4_guards_enabled", False))
+        _omega4_bundle: Optional[Dict[str, Any]] = None
+        _omega4_ts_ms = None
+        _omega4_sig_cd_on: bool = _omega4_guards_on and bool(getattr(config, "omega4_sig_cd_enabled", True))
+        _omega4_cd_ms: int = int(round(float(getattr(config, "omega4_sig_cd_hours", 12.0) or 12.0) * 3_600_000.0))
+        _omega4_cd_until_ms: int = -10**18
+        _omega4_e1_on: bool = bool(getattr(config, "omega4_e1_zombie_enabled", False))
+        _omega4_e1_min_min: float = float(getattr(config, "omega4_e1_min_hours", 24.0) or 24.0) * 60.0
+        _omega4_e1_max_mfe: float = float(getattr(config, "omega4_e1_max_mfe_pct", 2.0) or 2.0)
+        _omega4_e1_max_pnl: float = float(getattr(config, "omega4_e1_max_pnl_pct", -2.5) or -2.5)
+        _omega4_e2_on: bool = bool(getattr(config, "omega4_e2_profit_floor_enabled", False))
+        _omega4_e2_arm_mult: float = 1.0 + float(getattr(config, "omega4_e2_arm_mfe_pct", 18.0) or 18.0) / 100.0
+        _omega4_e2_lock_mult: float = 1.0 + float(getattr(config, "omega4_e2_lock_sl_pct", 9.0) or 9.0) / 100.0
+        _omega4_e2_lock_pct_lbl: float = float(getattr(config, "omega4_e2_lock_sl_pct", 9.0) or 9.0)
+        if _omega4_guards_on and len(data) > 0:
+            try:
+                from app.services.indicators.omega4_guards import build_backtest_omega4_bundle
+                _idx_utc = data.index.tz_convert("UTC").tz_localize(None) if getattr(data.index, "tz", None) is not None else data.index
+                _omega4_ts_ms = ((_idx_utc - pd.Timestamp("1970-01-01")) // pd.Timedelta("1ms")).to_numpy(dtype=np.int64)
+                _o4_btc_open_ms = None
+                _o4_btc_c = None
+                try:
+                    _o4_btc_df = await self.data_service.get_historical_data(
+                        symbol="BTCUSDT",
+                        timeframe="15m",
+                        start_date=data.index[0] - timedelta(days=3),
+                        end_date=data.index[-1] + timedelta(hours=1),
+                        market="crypto",
+                    )
+                    if _o4_btc_df is not None and len(_o4_btc_df) > 50:
+                        _b_idx = _o4_btc_df.index.tz_convert("UTC").tz_localize(None) if getattr(_o4_btc_df.index, "tz", None) is not None else _o4_btc_df.index
+                        _o4_btc_open_ms = ((_b_idx - pd.Timestamp("1970-01-01")) // pd.Timedelta("1ms")).to_numpy(dtype=np.int64)
+                        _o4_btc_c = np.asarray(_o4_btc_df["close"].values, dtype=np.float64)
+                except Exception:
+                    _o4_btc_open_ms = _btc_open_ms
+                    _o4_btc_c = _btc_c
+                _o4_3d_rows = (_mm_htf_ctx or {}).get("3d")
+                if not _o4_3d_rows:
+                    try:
+                        _o4_3d_ctx = await self._fetch_macd_matrix_htf_candles(symbol, config, ["3d"])
+                        _o4_3d_rows = (_o4_3d_ctx or {}).get("3d")
+                    except Exception:
+                        _o4_3d_rows = None
+                _o4_df_ind = full_calculated_data if full_calculated_data is not None else data
+                _o4_ppdd_on = (
+                    pd.to_numeric(_o4_df_ind["ind_ppdd_gate_on"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64) > 0.5
+                    if "ind_ppdd_gate_on" in _o4_df_ind.columns else np.zeros(len(data), dtype=bool)
+                )
+                _o4_ppdd_lvl = (
+                    pd.to_numeric(_o4_df_ind["ind_ppdd_level"], errors="coerce").to_numpy(dtype=np.float64)
+                    if "ind_ppdd_level" in _o4_df_ind.columns else np.full(len(data), np.nan, dtype=np.float64)
+                )
+                _o4_p25_up = (
+                    pd.to_numeric(_o4_df_ind["ind_trf_p25_upper"], errors="coerce").to_numpy(dtype=np.float64)
+                    if "ind_trf_p25_upper" in _o4_df_ind.columns else np.full(len(data), np.nan, dtype=np.float64)
+                )
+                _o4_pos_1d12_raw = _mm_series.get("macd_1d_12_26_4_pos")
+                if isinstance(_o4_pos_1d12_raw, list) and len(_o4_pos_1d12_raw) == len(data):
+                    _o4_pos_1d12 = np.array([float(x) if x is not None else np.nan for x in _o4_pos_1d12_raw], dtype=np.float64)
+                else:
+                    _o4_pos_1d12 = np.full(len(data), np.nan, dtype=np.float64)
+                _o4_vol = np.asarray(data["volume"].values, dtype=np.float64) if "volume" in data.columns else np.zeros(len(data), dtype=np.float64)
+                _omega4_bundle = build_backtest_omega4_bundle(
+                    ts_ms=_omega4_ts_ms,
+                    h_arr=np.asarray(high_prices, dtype=np.float64),
+                    c_arr=np.asarray(close_prices, dtype=np.float64),
+                    v_arr=_o4_vol,
+                    htf_3d_rows=_o4_3d_rows,
+                    btc_open_ms=_o4_btc_open_ms,
+                    btc_c=_o4_btc_c,
+                    ppdd_on=_o4_ppdd_on,
+                    ppdd_lvl=_o4_ppdd_lvl,
+                    p25_upper=_o4_p25_up,
+                    pos_1d12=_o4_pos_1d12,
+                    a1_r2_enabled=bool(getattr(config, "omega4_a1_r2_enabled", True)),
+                    a1_r3_enabled=bool(getattr(config, "omega4_a1_r3_enabled", True)),
+                    h_a3_rsi_enabled=bool(getattr(config, "omega4_h_a3_rsi_enabled", True)),
+                    h_vol_r3d55_enabled=bool(getattr(config, "omega4_h_vol_r3d55_enabled", True)),
+                    vol_slope_enabled=bool(getattr(config, "omega4_vol_slope_enabled", True)),
+                    btc_bleed_v2_enabled=bool(getattr(config, "omega4_btc_bleed_v2_enabled", True)),
+                    ex4_exempt_enabled=bool(getattr(config, "omega4_ex4_exempt_enabled", True)),
+                    bar_b_hysteresis_enabled=bool(getattr(config, "omega4_bar_b_hysteresis_enabled", True)),
+                )
+                _mm_export_series["ind_omega4_blocked"] = [1.0 if bool(x) else 0.0 for x in _omega4_bundle["bar_blocked"]]
+                _mm_export_series["ind_omega4_b1_vr"] = [round(float(x), 3) if np.isfinite(x) else None for x in _omega4_bundle["b1_vr"]]
+                _mm_export_series["ind_omega4_age_ppdd_h"] = [round(float(x), 2) if np.isfinite(x) else None for x in _omega4_bundle["age_ppdd_h"]]
+                _mm_export_series["ind_omega4_btc_ret_4h"] = [round(float(x), 3) if np.isfinite(x) else None for x in _omega4_bundle["btc_ret_4h"]]
+                _mm_export_series["ind_omega4_btc_ret_12h"] = [round(float(x), 3) if np.isfinite(x) else None for x in _omega4_bundle["btc_ret_12h"]]
+                _mm_export_series["ind_omega4_ex4_exempt"] = [1.0 if bool(x) else 0.0 for x in _omega4_bundle["ex4_exempt"]]
+            except Exception as _o4_exc:
+                logger.warning(f"TITAN-OMEGA_4 backtest bundle failed (fail-open): {_o4_exc}")
         # المستويات المعلقة للمركز الأساسي (نسخة مستقلة لكل صفقة) + الكمية
         # المرجعية الأصلية (النسب تُحسب منها — الربع ربع الكمية الأصلية)
         split_tp_pending: List[Dict[str, float]] = []
@@ -2905,7 +3057,7 @@ class BacktestEngine:
         # لإبطال قفل التريلينق وإيقاف رسم الخط المنقّط البرتقالي فور تكوّن أول زقزاق 15m جديد —
         # لكل استراتيجية تستخدم التريلينق (RM1 + TITAN-6M + SCALP + TITAN-RSI3D-DUAL + غيرها).
         _tr_zz15m_pivot_mask = None
-        if _tr_reclaim_on and len(data) > 0:
+        if (_tr_reclaim_on or _vol_climax_breakout_mode) and len(data) > 0:
             try:
                 from app.services.indicators.zigzag_fib_core import zigzag_detect as _zz15_detect
                 _z15_ts_ms = np.asarray(timestamps_sec, dtype=np.int64) * 1000
@@ -2938,6 +3090,62 @@ class BacktestEngine:
                     _tr_zz15m_pivot_mask = _pmask
             except Exception as _zz15_exc:
                 logger.warning(f"TRAIL-RECLAIM-ZZ15M-CANCEL1 precompute failed: {_zz15_exc}")
+        # ✅ VOL-CLIMAX-BREAKOUT-GATE1 (أمر صاحب القرار 2026-12-27 · حصرياً لـ TITAN-RSI3D-DUAL):
+        # إلغاء تجميد 3 ساعات لـ Vol Climax 1h واستبداله بخط مقاومة أعلى شمعة الكليماكس (H_1h)
+        # يُكسر بإغلاق شمعة دقيقة فوقه (أو يُلغى بزقزاق 15m جديد)، مع إبقاء حارس اليومي 1d كما هو:
+        #   - ذراع [MACD-3D]: ينتهي حجب الكليماكس فوراً على شمعة كسر الخط نفسها.
+        #   - ذراع [RSI-3D]: يُمنع إذا كان RSI 3D قد تجاوز 50 قبل كسر الخط، ويُفتح بعد تبريده <= 50.
+        if _vol_climax_breakout_mode and len(data) > 0:
+            from app.services.indicators.v46_guards import build_volume_climax_overlay_series
+            _vol_arr_bo = (
+                np.asarray(data["volume"].values, dtype=np.float64)
+                if "volume" in data.columns
+                else np.zeros(len(data), dtype=np.float64)
+            )
+            _vc_ov = build_volume_climax_overlay_series(
+                _vc_ts_ms,
+                np.asarray(open_prices, dtype=np.float64),
+                np.asarray(high_prices, dtype=np.float64),
+                np.asarray(low_prices, dtype=np.float64),
+                np.asarray(close_prices, dtype=np.float64),
+                _vol_arr_bo,
+                h1_rvol_min=float(getattr(config, "volume_climax_h1_rvol", 7.0) or 7.0),
+                h1_lookback=0,
+                d1_rvol_min=float(getattr(config, "volume_climax_d1_rvol", 3.0) or 3.0),
+                d1_uw_min=float(getattr(config, "volume_climax_d1_uw_min", 0.45) or 0.45),
+                d1_lookback=int(getattr(config, "volume_climax_d1_lookback", 1) or 1),
+                h1_breakout_mode=True,
+                rsi_3d_vals=_rv3_arr_for_vc,
+                zz15m_pivot_mask=_tr_zz15m_pivot_mask,
+            )
+            _vol_climax_blocked_mask = _vc_ov["blocked_rsi"] if _rsi_3d_1w_gate_on else _vc_ov["blocked_macd"]
+            _vc_bstate_list = [float(x) for x in _vc_ov["h1_break_state"]]
+            _vc_pre50_list = [float(x) for x in _vc_ov["rsi_pre50_blocked"]]
+            _mm_export_series["ind_vol_climax_1h_rvol"] = [round(float(x), 3) if np.isfinite(x) else None for x in _vc_ov["h1_rvol"]]
+            _mm_export_series["ind_vol_climax_1h_blocked"] = [float(x) for x in _vc_ov["h1_blocked"]]
+            _mm_export_series["ind_vol_climax_1h_event"] = [float(x) for x in _vc_ov["h1_event"]]
+            _mm_export_series["ind_vol_climax_1h_level"] = [round(float(x), 8) if np.isfinite(x) else None for x in _vc_ov["h1_level"]]
+            _mm_export_series["ind_vol_climax_1h_break_event"] = [float(x) for x in _vc_ov["h1_break_event"]]
+            _mm_export_series["ind_vol_climax_1h_break_state"] = _vc_bstate_list
+            _mm_export_series["ind_vol_climax_rsi_pre50_blocked"] = _vc_pre50_list
+            _mm_export_series["ind_vol_climax_1d_rvol"] = [round(float(x), 3) if np.isfinite(x) else None for x in _vc_ov["d1_rvol"]]
+            _mm_export_series["ind_vol_climax_1d_blocked"] = [float(x) for x in _vc_ov["d1_blocked"]]
+            _mm_export_series["ind_vol_climax_blocked"] = [float(x) for x in _vol_climax_blocked_mask.astype(np.float64)]
+            if _rsi_3d_1w_gate_on and _r3_ts_ms_cache is not None and _rv3_list_cache is not None:
+                try:
+                    _rsi_cache_map = getattr(self, "_last_rsi_3d_1w_export_by_symbol", None)
+                    if not isinstance(_rsi_cache_map, dict):
+                        _rsi_cache_map = {}
+                        self._last_rsi_3d_1w_export_by_symbol = _rsi_cache_map
+                    _rsi_cache_map[symbol] = (
+                        _r3_ts_ms_cache,
+                        _rv3_list_cache,
+                        _rv1w_list_cache,
+                        _vc_bstate_list,
+                        _vc_pre50_list,
+                    )
+                except Exception:
+                    pass
         _tr_gate_locked = False
         _tr_gate_ref_price: Optional[float] = None
         _tr_gate_dir: Optional[str] = None
@@ -3739,11 +3947,26 @@ class BacktestEngine:
                 _pdd_c_prev = float(close_prices[i - 1])
                 if _pdd_mfe >= _pdd_mfe_min and _pdd_c_prev <= trail_peak * (1.0 - _pdd_dd_pct / 100.0):
                     _pdd_exit_trig = True
+            _e1_zombie_exit_trig = False
+            if (
+                _omega4_e1_on
+                and current_state == 'LONG'
+                and i > 0
+                and entry_price > 0.0
+                and entry_time is not None
+                and current_time is not None
+            ):
+                if (current_time - entry_time).total_seconds() / 60.0 >= _omega4_e1_min_min:
+                    _e1_mfe_pct = ((trail_peak / entry_price) - 1.0) * 100.0 if trail_peak > 0.0 else 0.0
+                    _e1_c_prev = float(close_prices[i - 1])
+                    if _e1_mfe_pct < _omega4_e1_max_mfe and ((_e1_c_prev / entry_price) - 1.0) * 100.0 <= _omega4_e1_max_pnl:
+                        _e1_zombie_exit_trig = True
             should_close_position = (
                 (target_state != 'NEUTRAL' and current_state != 'NEUTRAL' and current_state != target_state)
                 or exit_signal_triggered
                 or _mm_exit_trig
                 or _pdd_exit_trig
+                or _e1_zombie_exit_trig
             )
             # ✅ SMART-EXIT1 — الرئيسي الرابح لا يُغلق بإشارة «الخاسر فقط»
             # (الانعكاس يحتفظ بدلالته الكاملة). الإضافية الخاسرة تُغلق في
@@ -3782,7 +4005,11 @@ class BacktestEngine:
                         else (
                             "PDD MACD Exit"
                             if _pdd_exit_trig
-                            else f"Signal Reversal: {target_state}"
+                            else (
+                                "OMEGA4 E1 Zombie Exit (24h)"
+                                if _e1_zombie_exit_trig
+                                else f"Signal Reversal: {target_state}"
+                            )
                         )
                     )
                 )
@@ -4283,6 +4510,35 @@ class BacktestEngine:
                         "reason": f"MACD-MATRIX-RULES1: شروط الماكد ({_mm_entry_mode}) غير مكتملة",
                     })
                     target_state = 'NEUTRAL'
+            # ✅ TITAN-OMEGA_4 — بوابة الحماية الزمنية والسيولة + قفل التباطؤ BAR_B + التبريد الثابت SIG_CD 12h
+            if _omega4_guards_on and _omega4_bundle is not None and target_state == 'LONG' and current_state == 'NEUTRAL':
+                _o4_sig_idx = max(0, i - 1)
+                if _o4_sig_idx < len(_omega4_ts_ms):
+                    _o4_now_ms = int(_omega4_ts_ms[_o4_sig_idx])
+                    _o4_block_code = None
+                    if bool(_omega4_bundle["raw_nonbtc_cd"][_o4_sig_idx]):
+                        if _omega4_sig_cd_on and _o4_now_ms > _omega4_cd_until_ms:
+                            _omega4_cd_until_ms = _o4_now_ms + _omega4_cd_ms
+                        _o4_block_code = _omega4_bundle["reason_code"][_o4_sig_idx] or "RAW_NONBTC"
+                    elif bool(_omega4_bundle["bar_blocked"][_o4_sig_idx]):
+                        _o4_block_code = _omega4_bundle["reason_code"][_o4_sig_idx] or "BAR_BLOCKED"
+                    elif _omega4_sig_cd_on and _o4_now_ms <= _omega4_cd_until_ms:
+                        _o4_block_code = "SIG_CD_12H"
+                    if _o4_block_code is not None:
+                        _skipped_store.append({
+                            "timestamp": current_time,
+                            "type": "skipped_entry",
+                            "symbol": symbol,
+                            "direction": "long",
+                            "would_be_price": float(open_price),
+                            "position_type": "long",
+                            "decision_reason": (executed_decision.reason if executed_decision else None),
+                            "fill_entry": fill_model_str,
+                            "gate_name": "omega4_sig_cd_12h" if _o4_block_code == "SIG_CD_12H" else "omega4_guards",
+                            "line_value": None,
+                            "reason": f"OMEGA4:{_o4_block_code}",
+                        })
+                        target_state = 'NEUTRAL'
             if target_state != 'NEUTRAL' and current_state == 'NEUTRAL' and account_balance > 0:
                 entry_price = open_price
                 entry_time = current_time
@@ -4569,14 +4825,25 @@ class BacktestEngine:
                 if current_state == 'LONG':
                     _eff_sl = sl_price if sl_active else None
                     _is_step_sl = False
+                    _is_e2_floor_sl = False
                     if _main_step_sl is not None and (_eff_sl is None or _main_step_sl > _eff_sl):
                         _eff_sl = _main_step_sl
                         _is_step_sl = True
+                    # ✅ TITAN-OMEGA_4 (E2_18_9): يُفحص بالقمة المسجلة قبل شمعة i حصراً (صفر استشراف داخل نفس الشمعة!)
+                    if _omega4_e2_on and entry_price > 0.0 and trail_peak >= entry_price * _omega4_e2_arm_mult:
+                        _e2_floor_sl = entry_price * _omega4_e2_lock_mult
+                        if _eff_sl is None or _e2_floor_sl > _eff_sl:
+                            _eff_sl = _e2_floor_sl
+                            _is_e2_floor_sl = True
                     if _eff_sl is not None and low_price <= _eff_sl:
                         exit_price = _eff_sl
                         exit_reason = (
-                            (f"TP Step SL (TP{_main_tp_hits - 1})" if _main_tp_hits >= 2 else "TP Step SL (BE 0%)")
-                            if _is_step_sl else "Stop Loss Hit"
+                            f"OMEGA4 E2 Profit Floor (+{_omega4_e2_lock_pct_lbl:g}%)"
+                            if _is_e2_floor_sl
+                            else (
+                                (f"TP Step SL (TP{_main_tp_hits - 1})" if _main_tp_hits >= 2 else "TP Step SL (BE 0%)")
+                                if _is_step_sl else "Stop Loss Hit"
+                            )
                         )
                         stop_hit = True
                 elif current_state == 'SHORT':

@@ -1418,6 +1418,13 @@ class ExecSupervisor:
             pos_be_enabled = bool(rp.get("tp_step_sl_enabled", False))
             pos_be_offset = float(rp.get("tp_step_sl_be_offset_pct") or 0.0)
             pos_hard_sl_pct = rp.get("hard_sl_pct")
+            pos_e2_on = bool(rp.get("e2_profit_floor_enabled", False))
+            pos_e2_arm_pct = float(rp.get("e2_arm_mfe_pct", 18.0) or 18.0)
+            pos_e2_lock_pct = float(rp.get("e2_lock_sl_pct", 9.0) or 9.0)
+            pos_e1_on = bool(rp.get("e1_zombie_exit_enabled", False))
+            pos_e1_min_h = float(rp.get("e1_min_hours", 24.0) or 24.0)
+            pos_e1_max_mfe = float(rp.get("e1_max_mfe_pct", 2.0) or 2.0)
+            pos_e1_max_pnl = float(rp.get("e1_max_pnl_pct", -2.5) or -2.5)
             pos_sn = pos_sn or rp.get("display_name") or pos_sk
 
             client = self.client_for(acc)
@@ -1453,12 +1460,25 @@ class ExecSupervisor:
             initial_qty = float(rs.get("initial_qty") or cur_qty)
             if initial_qty < cur_qty:
                 initial_qty = cur_qty
-            peak_price = max(float(rs.get("peak_price") or avg_price), float(live_price), avg_price)
+            prev_peak_price = float(rs.get("peak_price") or avg_price)
+            peak_price = max(prev_peak_price, float(live_price), avg_price)
             tp_hits = [float(x) for x in (rs.get("tp_hits") or [])]
             trail_price = peak_price * (1.0 - pos_trail_pct / 100.0) if (pos_trail_on and pos_trail_pct > 0) else None
             pnl_pct = ((float(live_price) / avg_price) - 1.0) * 100.0
             be_locked = bool(rs.get("be_locked") or (pos_be_enabled and len(tp_hits) > 0))
             be_stop_price = round(avg_price * (1.0 + pos_be_offset / 100.0), 10) if be_locked else None
+            # ✅ TITAN-OMEGA_4 (E2_18_9): تسليح قاع الربح (+9%) بالقمة السابقة حصراً (صفر استشراف داخل نفس النبضة!)
+            e2_armed_prior = bool(rs.get("e2_floor_armed") or (pos_e2_on and prev_peak_price >= avg_price * (1.0 + pos_e2_arm_pct / 100.0)))
+            e2_armed_now = bool(e2_armed_prior or (pos_e2_on and peak_price >= avg_price * (1.0 + pos_e2_arm_pct / 100.0)))
+            e2_floor_price = round(avg_price * (1.0 + pos_e2_lock_pct / 100.0), 10) if e2_armed_now else None
+            _elapsed_h = 0.0
+            if getattr(pos, "opened_at", None) is not None:
+                try:
+                    _op_dt = pos.opened_at.replace(tzinfo=None) if getattr(pos.opened_at, "tzinfo", None) else pos.opened_at
+                    _elapsed_h = max(0.0, (_utcnow() - _op_dt).total_seconds() / 3600.0)
+                except Exception:
+                    _elapsed_h = 0.0
+            _peak_mfe_pct = ((peak_price / avg_price) - 1.0) * 100.0 if avg_price > 0 else 0.0
 
             rs.update({
                 "strategy_key": pos_sk,
@@ -1467,6 +1487,8 @@ class ExecSupervisor:
                 "tp_hits": tp_hits,
                 "be_locked": be_locked,
                 "be_stop_price": be_stop_price,
+                "e2_floor_armed": e2_armed_now,
+                "e2_floor_price": e2_floor_price,
                 "hard_sl_pct": pos_hard_sl_pct,
                 "trailing_stop_pct": pos_trail_pct if pos_trail_on else None,
                 "trailing_stop_price": round(trail_price, 10) if trail_price else None,
@@ -1566,10 +1588,23 @@ class ExecSupervisor:
                     logger.exception("TP جزئي فشل على %s (%s) (تم التراجع لإعادة المحاولة)", pos.symbol, pos_sk)
                 continue
 
-            # 1ب) ✅ MULTI-STRATEGY-V1: قفل التعادل (TP-Step-SL BE 0%) + وقف الخسارة الثابت (Hard SL -5% لـ AEGIS-TITAN)
+            # 1ب) ✅ MULTI-STRATEGY-V1 + TITAN-OMEGA_4: قاع الربح E2 (+9%) + قفل التعادل BE + وقف الخسارة الثابت + قص الزومبي E1 (24h)
             _protective_exit = None
-            if be_locked and be_stop_price is not None and float(live_price) <= be_stop_price and not rs.get("be_triggered_at"):
-                _protective_exit = ("be_stop", f"تأمين التعادل BE ({pos_be_offset:+g}%) [{pos_sn}]", be_stop_price)
+            if (
+                pos_e2_on
+                and e2_armed_prior
+                and e2_floor_price is not None
+                and float(live_price) <= e2_floor_price
+                and not rs.get("e2_floor_triggered_at")
+            ):
+                _protective_exit = (
+                    "e2_profit_floor",
+                    f"قاع الربح E2 (+{pos_e2_lock_pct:g}% بعد +{pos_e2_arm_pct:g}%) [{pos_sn}]",
+                    e2_floor_price,
+                    "e2_floor_triggered_at",
+                )
+            elif be_locked and be_stop_price is not None and float(live_price) <= be_stop_price and not rs.get("be_triggered_at"):
+                _protective_exit = ("be_stop", f"تأمين التعادل BE ({pos_be_offset:+g}%) [{pos_sn}]", be_stop_price, "be_triggered_at")
             elif (
                 pos_hard_sl_pct is not None
                 and float(pos_hard_sl_pct) > 0
@@ -1577,13 +1612,31 @@ class ExecSupervisor:
                 and pnl_pct <= -float(pos_hard_sl_pct)
                 and not rs.get("hard_sl_triggered_at")
             ):
-                _protective_exit = ("hard_stop_loss", f"وقف خسارة ثابت (-{float(pos_hard_sl_pct):g}%) [{pos_sn}]", avg_price * (1.0 - float(pos_hard_sl_pct) / 100.0))
+                _protective_exit = (
+                    "hard_stop_loss",
+                    f"وقف خسارة ثابت (-{float(pos_hard_sl_pct):g}%) [{pos_sn}]",
+                    avg_price * (1.0 - float(pos_hard_sl_pct) / 100.0),
+                    "hard_sl_triggered_at",
+                )
+            elif (
+                pos_e1_on
+                and _elapsed_h >= pos_e1_min_h
+                and _peak_mfe_pct < pos_e1_max_mfe
+                and pnl_pct <= pos_e1_max_pnl
+                and not rs.get("e1_zombie_triggered_at")
+            ):
+                _protective_exit = (
+                    "e1_zombie_exit",
+                    f"قص صفقة خاملة E1 ({pos_e1_min_h:g}س · MFE<{pos_e1_max_mfe:g}%) [{pos_sn}]",
+                    float(live_price),
+                    "e1_zombie_triggered_at",
+                )
 
             if _protective_exit is not None:
-                _src_kind, _lbl_ar, _ref_px = _protective_exit
+                _src_kind, _lbl_ar, _ref_px, _flag_key = _protective_exit
                 sell_qty = round_qty_to_step(cur_qty, lot) if lot else cur_qty
                 if sell_qty > 0 and (not lot or qty_min_valid(sell_qty, lot)):
-                    rs["be_triggered_at" if _src_kind == "be_stop" else "hard_sl_triggered_at"] = _utcnow().isoformat() + "Z"
+                    rs[_flag_key] = _utcnow().isoformat() + "Z"
                     async with maker() as session:
                         p_db = await session.get(ExecPosition, int(pos.id))
                         if p_db is not None:

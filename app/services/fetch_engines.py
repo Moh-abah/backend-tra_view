@@ -43,10 +43,13 @@ def _utcnow() -> datetime:
 # ---------------------------------------------------------------------------
 # التطبيع الموحد: صيغة الشمعة الواحدة open_time·open·high·low·close·volume
 # ---------------------------------------------------------------------------
-def _norm(o, h, l, c, v) -> Dict:
+def _norm(o, h, l, c, v, qv=None) -> Dict:
+    cf = float(c)
+    vf = float(v or 0.0)
+    qvf = float(qv) if (qv is not None and float(qv or 0.0) > 0.0) else (cf * vf)
     return {
         "open": float(o), "high": float(h), "low": float(l),
-        "close": float(c), "volume": float(v or 0.0),
+        "close": cf, "volume": vf, "quote_volume": qvf,
     }
 
 
@@ -243,7 +246,7 @@ class BinanceEngine(FetchEngine):
                 resp.raise_for_status()
                 data = resp.json()
                 return [
-                    {"open_time": int(k[0]), **_norm(k[1], k[2], k[3], k[4], k[5])}
+                    {"open_time": int(k[0]), **_norm(k[1], k[2], k[3], k[4], k[5], k[7] if len(k) > 7 else None)}
                     for k in data
                 ]
             except httpx.HTTPStatusError as exc:
@@ -287,7 +290,7 @@ class KucoinEngine(FetchEngine):
         data = body.get("data") or []
         rows = []
         for k in data:  # [time(sec), open, close, high, low, volume, turnover]
-            rows.append({"open_time": int(k[0]) * 1000, **_norm(k[1], k[3], k[4], k[2], k[5])})
+            rows.append({"open_time": int(k[0]) * 1000, **_norm(k[1], k[3], k[4], k[2], k[5], k[6] if len(k) > 6 else None)})
         return rows
 
 
@@ -313,7 +316,7 @@ class BybitEngine(FetchEngine):
         data = (body.get("result") or {}).get("list") or []
         rows = []
         for k in data:  # [startTime, open, high, low, close, volume, turnover]
-            rows.append({"open_time": int(k[0]), **_norm(k[1], k[2], k[3], k[4], k[5])})
+            rows.append({"open_time": int(k[0]), **_norm(k[1], k[2], k[3], k[4], k[5], k[6] if len(k) > 6 else None)})
         return rows
 
 
@@ -341,7 +344,7 @@ class BitgetEngine(FetchEngine):
         data = body.get("data") or []
         rows = []
         for k in data:  # [ts, open, high, low, close, baseVol, quoteVol]
-            rows.append({"open_time": int(k[0]), **_norm(k[1], k[2], k[3], k[4], k[5])})
+            rows.append({"open_time": int(k[0]), **_norm(k[1], k[2], k[3], k[4], k[5], k[6] if len(k) > 6 else None)})
         return rows
 
 

@@ -77,7 +77,8 @@ async def _manage_rm1_position(
         remaining_qty = min(_tracked_rem, abs(float(pos_amt)))
     else:
         remaining_qty = abs(float(pos_amt))
-    peak_price = max(float(rs.get("peak_price") or entry), entry, mark)
+    prev_peak_price = float(rs.get("peak_price") or entry)
+    peak_price = max(prev_peak_price, entry, mark)
     if tsk == "rm1_v2":
         trail_pct = float(
             rs.get("trailing_stop_pct")
@@ -92,6 +93,13 @@ async def _manage_rm1_position(
     be_enabled = bool(rs.get("tp_step_sl_enabled", rp.get("tp_step_sl_enabled", False)))
     be_offset = float(rs.get("tp_step_sl_be_offset_pct", rp.get("tp_step_sl_be_offset_pct", 0.0)) or 0.0)
     hard_sl_pct = rs.get("hard_sl_pct") if "hard_sl_pct" in rs else rp.get("hard_sl_pct")
+    e2_on = bool(rs.get("e2_profit_floor_enabled", rp.get("e2_profit_floor_enabled", False)))
+    e2_arm_pct = float(rs.get("e2_arm_mfe_pct", rp.get("e2_arm_mfe_pct", 18.0)) or 18.0)
+    e2_lock_pct = float(rs.get("e2_lock_sl_pct", rp.get("e2_lock_sl_pct", 9.0)) or 9.0)
+    e1_on = bool(rs.get("e1_zombie_exit_enabled", rp.get("e1_zombie_exit_enabled", False)))
+    e1_min_h = float(rs.get("e1_min_hours", rp.get("e1_min_hours", 24.0)) or 24.0)
+    e1_max_mfe = float(rs.get("e1_max_mfe_pct", rp.get("e1_max_mfe_pct", 2.0)) or 2.0)
+    e1_max_pnl = float(rs.get("e1_max_pnl_pct", rp.get("e1_max_pnl_pct", -2.5)) or -2.5)
 
     trail_price = round(peak_price * (1.0 - trail_pct / 100.0), 8)
     pnl_pct = round((mark - entry) / entry * 100.0, 4)
@@ -100,6 +108,19 @@ async def _manage_rm1_position(
     hit_pcts = {round(float(h.get("profit_pct", 0.0)), 4) for h in tp_hits if isinstance(h, dict)}
     be_locked = bool(rs.get("be_locked") or (be_enabled and len(tp_hits) > 0))
     be_stop_price = round(entry * (1.0 + be_offset / 100.0), 8) if be_locked else None
+    # ✅ TITAN-OMEGA_4 (E2_18_9): تسليح قاع الربح (+9%) بالقمة السابقة حصراً (صفر استشراف داخل نفس النبضة!)
+    e2_armed_prior = bool(rs.get("e2_floor_armed") or (e2_on and prev_peak_price >= entry * (1.0 + e2_arm_pct / 100.0)))
+    e2_armed_now = bool(e2_armed_prior or (e2_on and peak_price >= entry * (1.0 + e2_arm_pct / 100.0)))
+    e2_floor_price = round(entry * (1.0 + e2_lock_pct / 100.0), 8) if e2_armed_now else None
+    _ent_ms = int(getattr(trade, "entry_time_ms", None) or 0)
+    if _ent_ms <= 0 and getattr(trade, "created_at", None) is not None:
+        try:
+            _cd = trade.created_at.replace(tzinfo=timezone.utc) if getattr(trade.created_at, "tzinfo", None) is None else trade.created_at
+            _ent_ms = int(_cd.timestamp() * 1000)
+        except Exception:
+            _ent_ms = 0
+    _elapsed_h = max(0.0, (storage.now_ms() - _ent_ms) / 3_600_000.0) if _ent_ms > 0 else 0.0
+    _peak_mfe_pct = ((peak_price / entry) - 1.0) * 100.0 if entry > 0 else 0.0
 
     rs.update({
         "strategy_key": tsk,
@@ -109,6 +130,8 @@ async def _manage_rm1_position(
         "tp_hits": tp_hits,
         "be_locked": be_locked,
         "be_stop_price": be_stop_price,
+        "e2_floor_armed": e2_armed_now,
+        "e2_floor_price": e2_floor_price,
         "hard_sl_pct": hard_sl_pct,
         "trailing_stop_pct": trail_pct,
         "trailing_stop_price": trail_price,
@@ -116,7 +139,12 @@ async def _manage_rm1_position(
         "last_price": mark,
         "last_check_at": now_iso,
     })
-    trade.sl_price = be_stop_price if (be_locked and be_stop_price and be_stop_price > trail_price) else trail_price
+    _eff_sl_candidates = [trail_price]
+    if be_locked and be_stop_price:
+        _eff_sl_candidates.append(be_stop_price)
+    if e2_armed_now and e2_floor_price:
+        _eff_sl_candidates.append(e2_floor_price)
+    trade.sl_price = max(_eff_sl_candidates)
     trade.quantity = remaining_qty
 
     await client.load_exchange_info()
@@ -188,9 +216,18 @@ async def _manage_rm1_position(
         except Exception as exc:  # noqa: BLE001 — التراجع عن التسجيل لإعادة المحاولة
             logger.warning("liquidity_auto %s-TP فشل بيع جزء %s (+%.2f%%): %s", sn_lbl, trade.symbol, p_pct, exc)
 
-    # 1ب) ✅ MULTI-STRATEGY-V1: قفل التعادل (TP-Step-SL BE 0%) + وقف الخسارة الثابت (Hard SL -5% لـ AEGIS-TITAN)
+    # 1ب) ✅ MULTI-STRATEGY-V1 + TITAN-OMEGA_4: قاع الربح E2 (+9%) + قفل التعادل BE + وقف الخسارة الثابت + قص الزومبي E1 (24h)
     _prot_exit_label = None
-    if remaining_qty > 0 and be_locked and be_stop_price is not None and mark <= be_stop_price and not rs.get("be_triggered_at"):
+    if (
+        remaining_qty > 0
+        and e2_on
+        and e2_armed_prior
+        and e2_floor_price is not None
+        and mark <= e2_floor_price
+        and not rs.get("e2_floor_triggered_at")
+    ):
+        _prot_exit_label = (f"إغلاق قاع الربح E2 (+{e2_lock_pct:g}% بعد +{e2_arm_pct:g}%) [{sn_lbl}]", "e2_floor_triggered_at")
+    elif remaining_qty > 0 and be_locked and be_stop_price is not None and mark <= be_stop_price and not rs.get("be_triggered_at"):
         _prot_exit_label = (f"إغلاق تأمين التعادل BE ({be_offset:+g}%) [{sn_lbl}]", "be_triggered_at")
     elif (
         remaining_qty > 0
@@ -201,6 +238,15 @@ async def _manage_rm1_position(
         and not rs.get("hard_sl_triggered_at")
     ):
         _prot_exit_label = (f"وقف خسارة ثابت (-{float(hard_sl_pct):g}%) [{sn_lbl}]", "hard_sl_triggered_at")
+    elif (
+        remaining_qty > 0
+        and e1_on
+        and _elapsed_h >= e1_min_h
+        and _peak_mfe_pct < e1_max_mfe
+        and pnl_pct <= e1_max_pnl
+        and not rs.get("e1_zombie_triggered_at")
+    ):
+        _prot_exit_label = (f"إغلاق صفقة خاملة E1 ({e1_min_h:g}س · MFE<{e1_max_mfe:g}%) [{sn_lbl}]", "e1_zombie_triggered_at")
 
     if _prot_exit_label is not None:
         _reason_txt, _flag_k = _prot_exit_label

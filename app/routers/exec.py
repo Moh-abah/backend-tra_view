@@ -2455,3 +2455,11 @@ async def patch_live_strategy(strategy_key: str, body: Dict[str, Any]):
     except KeyError:
         raise AppError("EXEC_STRATEGY_NOT_FOUND", f"استراتيجية غير معروفة: {strategy_key}")
     return ok_data(updated)
+
+
+@router.get("/omega4-status")
+async def get_omega4_live_status():
+    """✅ TITAN-OMEGA_4 — ملخّص لحظي لحالة أقفال التباطؤ BAR_B (48س/6س) والتبريد SIG_CD (12س) وآخر الحجوب الحية."""
+    from app.services.indicators.omega4_guards import get_omega4_live_status_snapshot
+
+    return ok_data(get_omega4_live_status_snapshot())

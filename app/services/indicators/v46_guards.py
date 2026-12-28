@@ -81,6 +81,7 @@ def build_backtest_volume_climax_blocked_mask(
     if n == 0:
         return blocked
 
+
     # --- 1h Blow-Off Volume (rvol_prev20 >= 7.0, L=3) ---
     if h1_rvol_min > 0.0 and h1_lookback > 0:
         b1h = (ts_ms // _TF_1H_MS) * _TF_1H_MS
@@ -124,6 +125,414 @@ def build_backtest_volume_climax_blocked_mask(
 
     return blocked
 
+
+
+def build_volume_climax_overlay_series(
+    ts_ms: np.ndarray,
+    o_1m: np.ndarray,
+    h_1m: np.ndarray,
+    l_1m: np.ndarray,
+    c_1m: np.ndarray,
+    v_1m: np.ndarray,
+    *,
+    htf_1h_candles: Optional[List[Dict[str, Any]]] = None,
+    htf_1d_candles: Optional[List[Dict[str, Any]]] = None,
+    h1_rvol_min: float = 7.0,
+    h1_lookback: int = 3,
+    d1_rvol_min: float = 3.0,
+    d1_uw_min: float = 0.45,
+    d1_lookback: int = 1,
+    base_step_ms: int = 60_000,
+    h1_breakout_mode: bool = False,
+    rsi_3d_vals: Optional[np.ndarray] = None,
+    zz15m_pivot_mask: Optional[np.ndarray] = None,
+) -> Dict[str, Any]:
+    """✅ VOL-CLIMAX-OVERLAY1 + VOL-CLIMAX-BREAKOUT-GATE1:
+    - الوضع القياسي (h1_breakout_mode=False): تجميد 3 ساعات لـ 1h + يوم لـ 1d (مطابق 100% لـ V4.6).
+    - وضع كسر خط الكليماكس (h1_breakout_mode=True — لـ TITAN-RSI3D-DUAL):
+      يلغي تجميد 3 ساعات، ويرسم خط مقاومة أفقي عند أعلى شمعة الكليماكس (H_1h) يُكسر بإغلاق دقيقة فوقه
+      (close_1m > H_1h) أو يُلغى بتكوّن محور زقزاق 15m جديد، مع إبقاء حارس 1d كما هو؛
+      وعند الكسر يُفتح ذراع [MACD-3D] فوراً، بينما يُمنع ذراع [RSI-3D] إذا كان RSI 3D قد تجاوز 50
+      قبل كسر خط الكليماكس (ويُعاد فتحه فور هبوط RSI 3D <= 50)."""
+    n = len(c_1m)
+    empty_f = np.full(n, np.nan, dtype=np.float64)
+    empty_z = np.zeros(n, dtype=np.float64)
+    empty_b = np.zeros(n, dtype=bool)
+    if n == 0:
+        return {
+            "blocked": empty_b,
+            "blocked_macd": empty_b,
+            "blocked_rsi": empty_b,
+            "h1_rvol": empty_f, "h1_blocked": empty_z, "h1_event": empty_z,
+            "h1_level": empty_f, "h1_break_event": empty_z, "h1_break_state": empty_z,
+            "rsi_pre50_blocked": empty_z,
+            "d1_rvol": empty_f, "d1_blocked": empty_z, "blocked_num": empty_z,
+            "zones": [],
+            "breakout_lines": [],
+        }
+
+    def _norm_htf_bars(raw_bars: Optional[List[Dict[str, Any]]], step_ms: int):
+        if not raw_bars:
+            return None
+        rows = []
+        for cd in raw_bars:
+            if not isinstance(cd, dict):
+                continue
+            t_raw = cd.get("time", cd.get("open_time", cd.get("timestamp")))
+            if t_raw is None:
+                continue
+            ti = int(t_raw)
+            tms = ti * 1000 if 0 < ti < 10_000_000_000 else ti
+            tms = (tms // step_ms) * step_ms
+            rows.append((
+                tms,
+                float(cd.get("open") or 0.0),
+                float(cd.get("high") or 0.0),
+                float(cd.get("low") or 0.0),
+                float(cd.get("close") or 0.0),
+                float(cd.get("volume") or 0.0),
+            ))
+        if not rows:
+            return None
+        rows.sort(key=lambda x: x[0])
+        dedup = {}
+        for r in rows:
+            dedup[r[0]] = r
+        keys = sorted(dedup.keys())
+        return (
+            np.array(keys, dtype=np.int64),
+            np.array([dedup[k][1] for k in keys], dtype=np.float64),
+            np.array([dedup[k][2] for k in keys], dtype=np.float64),
+            np.array([dedup[k][3] for k in keys], dtype=np.float64),
+            np.array([dedup[k][4] for k in keys], dtype=np.float64),
+            np.array([dedup[k][5] for k in keys], dtype=np.float64),
+        )
+
+    blocked = np.zeros(n, dtype=bool)
+    blocked_macd = np.zeros(n, dtype=bool)
+    blocked_rsi = np.zeros(n, dtype=bool)
+    h1_rvol_out = np.full(n, np.nan, dtype=np.float64)
+    h1_blk_out = np.zeros(n, dtype=np.float64)
+    h1_evt_out = np.zeros(n, dtype=np.float64)
+    h1_level_out = np.full(n, np.nan, dtype=np.float64)
+    h1_break_evt_out = np.zeros(n, dtype=np.float64)
+    h1_break_state_out = np.zeros(n, dtype=np.float64)
+    rsi_pre50_blk_out = np.zeros(n, dtype=np.float64)
+    d1_rvol_out = np.full(n, np.nan, dtype=np.float64)
+    d1_blk_out = np.zeros(n, dtype=np.float64)
+    zones: List[Dict[str, Any]] = []
+    breakout_lines: List[Dict[str, Any]] = []
+    close_ts = ts_ms + int(base_step_ms)
+
+    # --- 1h Volume Climax ---
+    if h1_rvol_min > 0.0 and (h1_lookback > 0 or h1_breakout_mode):
+        b1h = (ts_ms // _TF_1H_MS) * _TF_1H_MS
+        ch1 = np.empty(n, dtype=bool); ch1[0] = True; ch1[1:] = b1h[1:] != b1h[:-1]
+        st1 = np.flatnonzero(ch1)
+        m_ts1 = b1h[st1]
+        en1 = np.empty_like(st1); en1[:-1] = st1[1:] - 1; en1[-1] = n - 1
+        m_h1 = np.maximum.reduceat(h_1m, st1)
+        m_c1 = c_1m[en1]
+        m_v1 = np.add.reduceat(v_1m, st1)
+        pre1 = _norm_htf_bars(htf_1h_candles, _TF_1H_MS)
+        if pre1 is not None:
+            keep = pre1[0] < int(m_ts1[0])
+            if np.any(keep):
+                m_ts1 = np.concatenate([pre1[0][keep], m_ts1])
+                m_h1 = np.concatenate([pre1[2][keep], m_h1])
+                m_c1 = np.concatenate([pre1[4][keep], m_c1])
+                m_v1 = np.concatenate([pre1[5][keep], m_v1])
+        htf_close_1h = m_ts1 + _TF_1H_MS
+        rv_1h = _rvol_prev20(m_v1, period=20)
+        f_1h = np.isfinite(rv_1h) & (rv_1h >= float(h1_rvol_min))
+        lc_1h = np.searchsorted(htf_close_1h, close_ts, side="right") - 1
+        ok1 = lc_1h >= 0
+        h1_rvol_out[ok1] = rv_1h[lc_1h[ok1]]
+
+        # ✅ VOL-CLIMAX-BREAKOUT-GATE1: بناء خط مقاومة أعلى شمعة الكليماكس (H_1h) + كسر إغلاق 1m + تحقق ترتيب RSI 3D
+        # (يُحسب للرسم دائماً عند التفعيل أو للمقارنة في الشارت المركزي، ويفعّل الحجب البديل عند h1_breakout_mode=True)
+        h1_blk_macd_mask = np.zeros(n, dtype=bool)
+        h1_blk_rsi_mask = np.zeros(n, dtype=bool)
+        if np.any(f_1h):
+            # خريطة ولادة أحداث الكليماكس 1h على شموع القاعدة 1m (سببياً 100% عند إغلاق شمعة الساعة)
+            ev_high_at_bar: Dict[int, Tuple[float, float, int, int]] = {}
+            t_min = int(ts_ms[0])
+            _first_in_win_1h = int(np.searchsorted(htf_close_1h, t_min, side="left"))
+            for h_idx in np.flatnonzero(f_1h):
+                ct_ms = int(htf_close_1h[h_idx])
+                h_lvl = float(m_h1[h_idx])
+                r_val = float(rv_1h[h_idx])
+                trig_t = int(m_ts1[h_idx] // 1000)
+                if ct_ms < t_min:
+                    # كليماكس سابق لبداية النافذة (الشارت المركزي): لا نُفعّله إلا إذا لم تُغلِق أي ساعة لاحقة قبل النافذة فوقه
+                    _pre_broken = bool(
+                        (h_idx + 1 < _first_in_win_1h)
+                        and np.any(m_c1[h_idx + 1 : _first_in_win_1h] > h_lvl)
+                    )
+                    if not _pre_broken:
+                        ev_high_at_bar[0] = (h_lvl, r_val, trig_t, int(ct_ms // 1000))
+                else:
+                    pos_ev = int(np.searchsorted(close_ts, ct_ms, side="left"))
+                    if 0 <= pos_ev < n and close_ts[pos_ev] >= ct_ms:
+                        ev_high_at_bar[pos_ev] = (h_lvl, r_val, trig_t, int(ct_ms // 1000))
+                        h1_evt_out[pos_ev] = 1.0
+
+            if h1_breakout_mode:
+                _has_rsi3 = (rsi_3d_vals is not None and len(rsi_3d_vals) == n)
+                _has_zz15 = (zz15m_pivot_mask is not None and len(zz15m_pivot_mask) == n)
+                _ev_positions = sorted(ev_high_at_bar.keys())
+                _ev_ptr = 0
+                _num_ev = len(_ev_positions)
+
+                line_active = False
+                line_level = 0.0
+                line_start_idx = -1
+                line_start_sec = 0
+                line_trig_sec = 0
+                line_rvol = 0.0
+                rsi_pre50_blocked = False
+
+                i = 0
+                while i < n:
+                    # قفزة سريعة O(1) عندما لا يوجد خط نشط ولا حجب pre50 (تسرّع 1.19M شمعة إلى <30ms!)
+                    if (not line_active) and (not rsi_pre50_blocked):
+                        while _ev_ptr < _num_ev and _ev_positions[_ev_ptr] < i:
+                            _ev_ptr += 1
+                        if _ev_ptr >= _num_ev:
+                            break
+                        i = _ev_positions[_ev_ptr]
+
+                    # 1) فحص تبريد RSI 3D <= 50 لإلغاء حظر ما بعد كسر pre50
+                    if rsi_pre50_blocked and _has_rsi3:
+                        _rv_cur = float(rsi_3d_vals[i])
+                        if np.isfinite(_rv_cur) and _rv_cur <= 50.0:
+                            rsi_pre50_blocked = False
+
+                    # 2) هل أُغلقت شمعة كليماكس 1h جديدة عند الدقيقة i؟
+                    if i in ev_high_at_bar:
+                        _nh, _nr, _nt, _ns = ev_high_at_bar[i]
+                        if line_active:
+                            breakout_lines.append({
+                                "start_time": int(line_start_sec),
+                                "end_time": int(ts_ms[i] // 1000),
+                                "trigger_candle_time": int(line_trig_sec),
+                                "price_level": round(float(line_level), 8),
+                                "trigger_rvol": round(float(line_rvol), 2),
+                                "end_reason": "replaced_by_new_climax",
+                                "break_time": None,
+                                "break_price": None,
+                                "rsi3d_before_break": None,
+                                "rsi3d_at_break": None,
+                            })
+                        line_active = True
+                        line_level = _nh
+                        line_start_idx = i
+                        line_start_sec = _ns
+                        line_trig_sec = _nt
+                        line_rvol = _nr
+                        rsi_pre50_blocked = False
+
+                    # 3) متابعة الخط النشط: كسر إغلاق 1m فوق H_1h (الأولوية 1) أو إبطال بزقزاق 15m جديد (الأولوية 2)
+                    if line_active:
+                        if i > line_start_idx and float(c_1m[i]) > line_level:
+                            # ✅ كسر صريح بإغلاق شمعة دقيقة فوق أعلى شمعة الكليماكس!
+                            h1_level_out[i] = line_level
+                            h1_break_evt_out[i] = 1.0
+                            _r_prev = float(rsi_3d_vals[i - 1]) if (_has_rsi3 and i > 0) else np.nan
+                            _r_now = float(rsi_3d_vals[i]) if _has_rsi3 else np.nan
+                            _is_pre50 = bool(_has_rsi3 and np.isfinite(_r_prev) and _r_prev > 50.0)
+                            if _is_pre50:
+                                rsi_pre50_blocked = True
+                                h1_break_state_out[i] = -1.0
+                                _end_rsn = "broken_rsi_pre50"
+                            else:
+                                rsi_pre50_blocked = False
+                                h1_break_state_out[i] = 1.0
+                                _end_rsn = "broken_ok"
+                            breakout_lines.append({
+                                "start_time": int(line_start_sec),
+                                "end_time": int(ts_ms[i] // 1000),
+                                "trigger_candle_time": int(line_trig_sec),
+                                "price_level": round(float(line_level), 8),
+                                "trigger_rvol": round(float(line_rvol), 2),
+                                "end_reason": _end_rsn,
+                                "break_time": int(ts_ms[i] // 1000),
+                                "break_price": round(float(c_1m[i]), 8),
+                                "rsi3d_before_break": round(_r_prev, 4) if np.isfinite(_r_prev) else None,
+                                "rsi3d_at_break": round(_r_now, 4) if np.isfinite(_r_now) else None,
+                            })
+                            line_active = False
+                            # ذراع الماكد يُفتح فوراً على شمعة الكسر نفسها؛ وذراع RSI يُفتح إن لم يكن pre50!
+                            h1_blk_macd_mask[i] = False
+                            h1_blk_rsi_mask[i] = rsi_pre50_blocked
+                            if rsi_pre50_blocked:
+                                rsi_pre50_blk_out[i] = 1.0
+                        elif _has_zz15 and i > line_start_idx and bool(zz15m_pivot_mask[i]):
+                            # ✅ إبطال خط كليماكس غير مكسور عند تكوّن ضلع/محور زقزاق 15m جديد (منع التجميد الأبدي)
+                            breakout_lines.append({
+                                "start_time": int(line_start_sec),
+                                "end_time": int(ts_ms[i] // 1000),
+                                "trigger_candle_time": int(line_trig_sec),
+                                "price_level": round(float(line_level), 8),
+                                "trigger_rvol": round(float(line_rvol), 2),
+                                "end_reason": "zz15m_invalidated",
+                                "break_time": None,
+                                "break_price": None,
+                                "rsi3d_before_break": None,
+                                "rsi3d_at_break": None,
+                            })
+                            line_active = False
+                            h1_blk_macd_mask[i] = False
+                            h1_blk_rsi_mask[i] = False
+                        else:
+                            # الخط ما زال نشطاً وغير مكسور → رسم الخط + حجب الشراء لكلا الذراعين
+                            h1_level_out[i] = line_level
+                            h1_blk_macd_mask[i] = True
+                            h1_blk_rsi_mask[i] = True
+                    else:
+                        if rsi_pre50_blocked:
+                            h1_blk_rsi_mask[i] = True
+                            rsi_pre50_blk_out[i] = 1.0
+                    i += 1
+
+                # إذا بقي خط مفتوحاً حتى آخر شمعة في الشارت نُصدره للرسم المستمر
+                if line_active:
+                    breakout_lines.append({
+                        "start_time": int(line_start_sec),
+                        "end_time": int(ts_ms[-1] // 1000),
+                        "trigger_candle_time": int(line_trig_sec),
+                        "price_level": round(float(line_level), 8),
+                        "trigger_rvol": round(float(line_rvol), 2),
+                        "end_reason": "active",
+                        "break_time": None,
+                        "break_price": None,
+                        "rsi3d_before_break": None,
+                        "rsi3d_at_break": None,
+                    })
+
+                h1_blk_out[h1_blk_macd_mask] = 1.0
+                blocked_macd |= h1_blk_macd_mask
+                blocked_rsi |= h1_blk_rsi_mask
+                blocked |= h1_blk_macd_mask
+                for _bl in breakout_lines:
+                    zones.append({
+                        "kind": "1h_breakout",
+                        "start_time": _bl["start_time"],
+                        "end_time": _bl["end_time"],
+                        "trigger_candle_time": _bl["trigger_candle_time"],
+                        "price_level": _bl["price_level"],
+                        "trigger_rvol": _bl["trigger_rvol"],
+                        "threshold": float(h1_rvol_min),
+                        "end_reason": _bl["end_reason"],
+                        "break_time": _bl["break_time"],
+                        "break_price": _bl["break_price"],
+                        "rsi3d_before_break": _bl["rsi3d_before_break"],
+                        "rsi3d_at_break": _bl["rsi3d_at_break"],
+                        "label": f"Climax 1h Line ({_bl['trigger_rvol']:.2f}x @ {_bl['price_level']} · {_bl['end_reason']})",
+                    })
+
+        if not h1_breakout_mode and h1_lookback > 0:
+            r_1h = _rolling_or(f_1h, lookback=int(h1_lookback))
+            b1_mask = np.zeros(n, dtype=bool)
+            b1_mask[ok1] = r_1h[lc_1h[ok1]]
+            h1_blk_out[b1_mask] = 1.0
+            blocked |= b1_mask
+            blocked_macd |= b1_mask
+            blocked_rsi |= b1_mask
+            # Event marker on the exact first bar where a new 1h climax candle becomes closed
+            if np.any(f_1h):
+                t_min = int(ts_ms[0])
+                t_max = int(ts_ms[-1])
+                for h_idx in np.flatnonzero(f_1h):
+                    ct_ms = int(htf_close_1h[h_idx])
+                    end_ms = ct_ms + int(h1_lookback) * _TF_1H_MS
+                    if end_ms >= t_min and ct_ms <= t_max:
+                        zones.append({
+                            "kind": "1h",
+                            "start_time": int(ct_ms // 1000),
+                            "end_time": int(min(end_ms, t_max + int(base_step_ms)) // 1000),
+                            "trigger_candle_time": int(m_ts1[h_idx] // 1000),
+                            "price_level": round(float(m_h1[h_idx]), 8),
+                            "trigger_rvol": round(float(rv_1h[h_idx]), 2),
+                            "threshold": float(h1_rvol_min),
+                            "lookback_bars": int(h1_lookback),
+                            "label": f"Vol Climax 1h ({float(rv_1h[h_idx]):.2f}x ≥ {h1_rvol_min:g}x · تجميد {int(h1_lookback)}س)",
+                        })
+
+    # --- 1d Upper-Wick Volume Climax ---
+    if d1_rvol_min > 0.0 and d1_lookback > 0:
+        b1d = (ts_ms // _TF_1D_MS) * _TF_1D_MS
+        chd = np.empty(n, dtype=bool); chd[0] = True; chd[1:] = b1d[1:] != b1d[:-1]
+        std = np.flatnonzero(chd)
+        endd = np.empty_like(std); endd[:-1] = std[1:] - 1; endd[-1] = n - 1
+        m_tsd = b1d[std]
+        ho_d = o_1m[std]
+        hh_d = np.maximum.reduceat(h_1m, std)
+        hl_d = np.minimum.reduceat(l_1m, std)
+        hc_d = c_1m[endd]
+        hv_d = np.add.reduceat(v_1m, std)
+        pred = _norm_htf_bars(htf_1d_candles, _TF_1D_MS)
+        if pred is not None:
+            keep = pred[0] < int(m_tsd[0])
+            if np.any(keep):
+                m_tsd = np.concatenate([pred[0][keep], m_tsd])
+                ho_d = np.concatenate([pred[1][keep], ho_d])
+                hh_d = np.concatenate([pred[2][keep], hh_d])
+                hl_d = np.concatenate([pred[3][keep], hl_d])
+                hc_d = np.concatenate([pred[4][keep], hc_d])
+                hv_d = np.concatenate([pred[5][keep], hv_d])
+        htf_close_1d = m_tsd + _TF_1D_MS
+        rv_d = _rvol_prev20(hv_d, period=20)
+        rng_d = np.maximum(hh_d - hl_d, _EPS)
+        uw_r_d = (hh_d - np.maximum(ho_d, hc_d)) / rng_d
+        f_1d = np.isfinite(rv_d) & (rv_d >= float(d1_rvol_min)) & (uw_r_d >= float(d1_uw_min))
+        r_1d = _rolling_or(f_1d, lookback=int(d1_lookback))
+        lc_1d = np.searchsorted(htf_close_1d, close_ts, side="right") - 1
+        okd = lc_1d >= 0
+        d1_rvol_out[okd] = rv_d[lc_1d[okd]]
+        bd_mask = np.zeros(n, dtype=bool)
+        bd_mask[okd] = r_1d[lc_1d[okd]]
+        d1_blk_out[bd_mask] = 1.0
+        blocked |= bd_mask
+        blocked_macd |= bd_mask
+        blocked_rsi |= bd_mask
+        if np.any(f_1d):
+            t_min = int(ts_ms[0])
+            t_max = int(ts_ms[-1])
+            for d_idx in np.flatnonzero(f_1d):
+                ct_ms = int(htf_close_1d[d_idx])
+                end_ms = ct_ms + int(d1_lookback) * _TF_1D_MS
+                if end_ms >= t_min and ct_ms <= t_max:
+                    zones.append({
+                        "kind": "1d",
+                        "start_time": int(ct_ms // 1000),
+                        "end_time": int(min(end_ms, t_max + int(base_step_ms)) // 1000),
+                        "trigger_candle_time": int(m_tsd[d_idx] // 1000),
+                        "trigger_rvol": round(float(rv_d[d_idx]), 2),
+                        "upper_wick_ratio": round(float(uw_r_d[d_idx]), 3),
+                        "threshold": float(d1_rvol_min),
+                        "lookback_bars": int(d1_lookback),
+                        "label": f"Vol Climax 1d ({float(rv_d[d_idx]):.2f}x · ذيل {float(uw_r_d[d_idx])*100:.0f}%)",
+                    })
+
+    zones.sort(key=lambda z: (z["start_time"], z["kind"]))
+    return {
+        "blocked": blocked,
+        "blocked_macd": blocked_macd,
+        "blocked_rsi": blocked_rsi,
+        "h1_rvol": h1_rvol_out,
+        "h1_blocked": h1_blk_out,
+        "h1_event": h1_evt_out,
+        "h1_level": h1_level_out,
+        "h1_break_event": h1_break_evt_out,
+        "h1_break_state": h1_break_state_out,
+        "rsi_pre50_blocked": rsi_pre50_blk_out,
+        "d1_rvol": d1_rvol_out,
+        "d1_blocked": d1_blk_out,
+        "blocked_num": blocked.astype(np.float64),
+        "zones": zones,
+        "breakout_lines": breakout_lines,
+    }
 
 def check_live_volume_climax_ok(
     *,
@@ -225,6 +634,7 @@ def build_backtest_btc_shock_blocked_mask(
     if n == 0 or m <= ret_bars:
         return blocked
 
+
     ret = np.full(m, np.nan, dtype=np.float64)
     prev = btc_15m_close[:-ret_bars]
     valid = prev > _EPS
@@ -239,6 +649,7 @@ def build_backtest_btc_shock_blocked_mask(
     ok = lc >= 0
     blocked[ok] = rolled[lc[ok]]
     return blocked
+
 
 
 _BTC_CACHE_LOCK = threading.Lock()

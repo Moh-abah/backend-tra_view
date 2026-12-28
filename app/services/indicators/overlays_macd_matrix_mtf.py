@@ -85,8 +85,81 @@ _APPROX_STEP_MS: Dict[str, int] = {
     "1mo": 28 * 86_400_000,
 }
 
-_WEEK_MS = 7 * 86_400_000
-_MON_OFFSET_MS = 3 * 86_400_000  # 1970-01-01 كان الخميس (+3 أيام لمحاذاة الإثنين 00:00 UTC)
+_DAY_MS = 86_400_000
+_WEEK_MS = 7 * _DAY_MS
+_MON_OFFSET_MS = 3 * _DAY_MS  # 1970-01-01 كان الخميس (+3 أيام لمحاذاة الإثنين 00:00 UTC)
+
+# ✅ TV-JAN1-ANCHOR1: TradingView's exact multi-day (2D/3D) bucket rule — resets on Jan 1 00:00 UTC every year.
+# Precomputed O(1) day-index LUT covering 2010..2045 (zero Python loops on 1M+ bars, exact leap-year handling).
+_TV_LUT_START_YEAR = 2010
+_TV_LUT_END_YEAR = 2046
+_TV_LUT_BASE_DAY = int(datetime(_TV_LUT_START_YEAR, 1, 1, tzinfo=timezone.utc).timestamp() // 86400)
+_TV_MULTIDAY_LUT: Dict[int, Tuple[List[int], List[int]]] = {}
+
+
+def _get_tv_multiday_lut(days: int) -> Tuple[List[int], List[int]]:
+    lut = _TV_MULTIDAY_LUT.get(days)
+    if lut is not None:
+        return lut
+    starts_l: List[int] = []
+    closes_l: List[int] = []
+    for yr in range(_TV_LUT_START_YEAR, _TV_LUT_END_YEAR):
+        jan1_s = int(datetime(yr, 1, 1, tzinfo=timezone.utc).timestamp())
+        nxt_s = int(datetime(yr + 1, 1, 1, tzinfo=timezone.utc).timestamp())
+        n_days = (nxt_s - jan1_s) // 86400
+        jan1_ms = jan1_s * 1000
+        nxt_ms = nxt_s * 1000
+        for d0 in range(n_days):
+            b_st = jan1_ms + ((d0 // days) * days) * _DAY_MS
+            b_cl = min(b_st + days * _DAY_MS, nxt_ms)
+            starts_l.append(b_st)
+            closes_l.append(b_cl)
+    lut = (starts_l, closes_l)
+    _TV_MULTIDAY_LUT[days] = lut
+    return lut
+
+
+def tv_multiday_bucket_bounds_ms(t_ms: int, days: int) -> Tuple[int, int]:
+    """Return TradingView Jan-1-anchored (bucket_start_ms, bucket_close_ms) for multi-day tf (2D/3D)."""
+    days = max(1, int(days))
+    if days == 1:
+        st = (t_ms // _DAY_MS) * _DAY_MS
+        return st, st + _DAY_MS
+    starts_l, closes_l = _get_tv_multiday_lut(days)
+    idx = (t_ms // _DAY_MS) - _TV_LUT_BASE_DAY
+    if 0 <= idx < len(starts_l):
+        return starts_l[idx], closes_l[idx]
+    dt = datetime.fromtimestamp(t_ms / 1000.0, tz=timezone.utc)
+    jan1 = datetime(dt.year, 1, 1, tzinfo=timezone.utc)
+    nxt = datetime(dt.year + 1, 1, 1, tzinfo=timezone.utc)
+    doy0 = (dt - jan1).days
+    b_st = int(jan1.timestamp() * 1000) + ((doy0 // days) * days) * _DAY_MS
+    b_cl = min(b_st + days * _DAY_MS, int(nxt.timestamp() * 1000))
+    return b_st, b_cl
+
+
+def tv_multiday_buckets_np(t_ms_arr: Any, days: int):
+    """Vectorized O(N) TradingView Jan-1-anchored (starts_ms, closes_ms) numpy arrays."""
+    import numpy as np
+    arr = np.asarray(t_ms_arr, dtype=np.int64)
+    days = max(1, int(days))
+    if arr.size == 0:
+        e = np.array([], dtype=np.int64)
+        return e, e
+    if days == 1:
+        st = (arr // _DAY_MS) * _DAY_MS
+        return st, st + _DAY_MS
+    starts_l, closes_l = _get_tv_multiday_lut(days)
+    st_lut = np.asarray(starts_l, dtype=np.int64)
+    cl_lut = np.asarray(closes_l, dtype=np.int64)
+    idx = (arr // _DAY_MS) - _TV_LUT_BASE_DAY
+    if int(idx.min()) >= 0 and int(idx.max()) < st_lut.size:
+        return st_lut[idx], cl_lut[idx]
+    out_st = np.empty(arr.size, dtype=np.int64)
+    out_cl = np.empty(arr.size, dtype=np.int64)
+    for i in range(arr.size):
+        out_st[i], out_cl[i] = tv_multiday_bucket_bounds_ms(int(arr[i]), days)
+    return out_st, out_cl
 
 
 def _norm_tf_key(raw: str) -> str:
@@ -412,7 +485,9 @@ def macd_matrix_mtf(
         if tf_key not in tf_series_cache:
             tf_approx = _APPROX_STEP_MS.get(tf_key, 60_000)
             ctx_pair = norm_ctx.get(tf_key)
-            # 2D و3D يشتقان إحماءهما تلقائياً من سياق 1D، و2W من 1W، و5s من 1s
+            # ✅ BINANCE-EPOCH-MACD1 (قرار المالك 2026-12-27): ماكد 2D/3D يلتزم بمرساة بايننس Epoch
+            # لضمان تطابق 100% مع المحرك الحي (live_registry + radar_supervisor) في 2024..2027+،
+            # بينما مرساة TradingView Jan-1 (tv_multiday_buckets_np) مخصّصة لـ RSI 3D فقط!
             if ctx_pair is None and tf_key in ("2d", "3d") and "1d" in norm_ctx:
                 ctx_pair = norm_ctx["1d"]
             elif ctx_pair is None and tf_key == "2w" and "1w" in norm_ctx:

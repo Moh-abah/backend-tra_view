@@ -2919,6 +2919,44 @@ def _build_titan_prime_6m5_preset() -> Dict[str, Any]:
 TITAN_PRIME_6M5_V1: Dict[str, Any] = _build_titan_prime_6m5_preset()
 
 
+def _build_titan_omega4_preset() -> Dict[str, Any]:
+    """🏆 TITAN-OMEGA_5A — البطل الحي المعتمد (+2,094.19% صافي · PF 2.480 · 86/86 R15 · 58/58 R20 · 54/65 عملة رابحة)."""
+    from copy import deepcopy
+    p = deepcopy(TITAN_PRIME_6M5_V1)
+    p["name"] = "🏆 TITAN-OMEGA_5A (+2,094.19% · PF 2.48 · 86/86 صاروخ)"
+    p["description"] = (
+        "🏆 الاستراتيجية الحية المعتمدة TITAN-OMEGA_5A (ترقية OMEGA_4 بربط H_A3 بتبريد SIG_CD 12س · +2,094.19% صافي · +874.3% فوق TITAN-6M-5/6 · PF 2.480 · WR 52.9% · 1,147 صفقة · 54/65 عملة رابحة · 86/86 صاروخ R15 · 58/58 صاروخ R20 · متوسط/أقصى تراجع 3.78%/11.11%): "
+        "نواة TITAN-6M (5/6) + 6 دروع زمنية وسيولة وبيتكوين (A1_R2 · A1_R3 · H_A3_RSI · H_VOL_R3D55 · A5_VOL_SLOPE · BTC_BLEED_V2 بإعفاء EX4) "
+        "+ قفل التباطؤ BAR_B (48س/6س) + تبريد الإشارات الثابت SIG_CD 12س (مُفعَّل أيضاً من H_A3 لسدّ التسلّل) + قص الصفقات الخاملة E1 (24س) + قاع حماية الأرباح E2 (+18% → +9%)."
+    )
+    if isinstance(p.get("strategy_config"), dict):
+        p["strategy_config"]["name"] = "🏆 TITAN-OMEGA_5A"
+    # ✅ تطابق 100% مع الإثبات التتابعي الحقيقي على 65 عملة (daily_shooting_star_invalidate_above_high=False)
+    p["daily_shooting_star_invalidate_above_high"] = False
+    p["omega4_guards_enabled"] = True
+    p["omega4_a1_r2_enabled"] = True
+    p["omega4_a1_r3_enabled"] = True
+    p["omega4_h_a3_rsi_enabled"] = True
+    p["omega4_h_vol_r3d55_enabled"] = True
+    p["omega4_vol_slope_enabled"] = True
+    p["omega4_btc_bleed_v2_enabled"] = True
+    p["omega4_ex4_exempt_enabled"] = True
+    p["omega4_bar_b_hysteresis_enabled"] = True
+    p["omega4_sig_cd_enabled"] = True
+    p["omega4_sig_cd_hours"] = 12.0
+    p["omega4_e1_zombie_enabled"] = True
+    p["omega4_e1_min_hours"] = 24.0
+    p["omega4_e1_max_mfe_pct"] = 2.0
+    p["omega4_e1_max_pnl_pct"] = -2.5
+    p["omega4_e2_profit_floor_enabled"] = True
+    p["omega4_e2_arm_mfe_pct"] = 18.0
+    p["omega4_e2_lock_sl_pct"] = 9.0
+    return p
+
+
+TITAN_OMEGA_4_V1: Dict[str, Any] = _build_titan_omega4_preset()
+
+
 def _build_titan_scalp_34_preset() -> Dict[str, Any]:
     """⚡ TITAN-SCALP 3/4 — محرك السكالبينق السريع المستقل (+794.43% خام / +542.23% صافي · TP +3% 100% / SL -4%)."""
     from copy import deepcopy
@@ -2952,6 +2990,7 @@ def _build_titan_rsi3d_dual_preset() -> Dict[str, Any]:
     from copy import deepcopy
     p = deepcopy(TITAN_PRIME_6M5_V1)
     p["volume_climax_gate_enabled"] = True
+    p["volume_climax_h1_breakout_mode"] = True
     p["quote_vol_gate_enabled"] = False
     p["orderbook_depth_gate_enabled"] = False
     p["titan_rsi3d_dual_enabled"] = True
@@ -2988,14 +3027,24 @@ def _build_titan_rsi3d_dual_preset() -> Dict[str, Any]:
         r for r in (p.get("macd_matrix_exit_rules") or [])
         if "4h_6_13_4" not in _json.dumps(r)
     ]
-    p["name"] = "⚡ TITAN-RSI3D-DUAL (MACD 3D>0 + RSI 3D>50 & >1W · مركزان متوازيان)"
+    p["name"] = "⚡ TITAN-RSI3D-DUAL (MACD 3D>0 + RSI 3D>50 & >1W · كسر خط الكليماكس)"
     p["description"] = (
-        "استراتيجية مستنسخة ومستقلة عن TITAN-6M-5/6 (بدون 4h 6/13/4 كلياً): "
+        "استراتيجية مستنسخة ومستقلة عن TITAN-6M-5/6 (بدون 4h 6/13/4 وبدون ترند p25 · 1d/3d إلزامي بلا إعفاء · 1w مُعفى عند الإدراج · "
+        "كسر خط الكليماكس 1h بدلاً من تجميد 3 ساعات مع إبقاء حارس اليومي 1d): "
         "تفتح دخولين متوازيين مستقلين عند تحقق MACD 3D (6/13/4) إيجابياً وفوق الصفر "
-        "و/أو تحقق RSI(14) 3D الحي اللحظي > 50 وفوق RSI(14) 1W الحي اللحظي — كل تحقق لأحدهما يفتح مركزه المستقل."
+        "و/أو تحقق RSI(14) 3D الحي اللحظي > 50 وفوق RSI(14) 1W الحي اللحظي — مع اشتراط عدم تجاوز RSI 3D للـ 50 قبل كسر خط الكليماكس 1h."
     )
     if isinstance(p.get("strategy_config"), dict):
         p["strategy_config"]["name"] = p["name"]
+        # ✅ إلغاء الترند الفركتالي p25 كلياً من TITAN-RSI3D-DUAL (أمر صاحب القرار 2026-12-26)
+        p["strategy_config"]["indicators"] = [
+            ind for ind in (p["strategy_config"].get("indicators") or [])
+            if not (isinstance(ind, dict) and ind.get("name") == "trend_fractal")
+        ]
+        p["strategy_config"]["execution_gates"] = [
+            g for g in (p["strategy_config"].get("execution_gates") or [])
+            if not (isinstance(g, dict) and "trf_p25" in str(g.get("column") or ""))
+        ]
     return p
 
 
@@ -3466,10 +3515,25 @@ def get_presets() -> List[Dict[str, Any]]:
             "payload": TITAN_PRIME_V1,
             "notes": "قالب TITAN-PRIME V4.6 المؤرشف (موقوف للدخول الجديد في المحرك الحي — محفوظ للمقارنة المرجعية).",
         },
-        # ⚡ TITAN-PRIME V4.6-6M (5/6) — البطل الحي الجديد المعتمد (+1,102.64% خام / +1,011.44% صافي · بدون 1w_18/2w/1mo!)
+        # 🏆 TITAN-OMEGA_5A — البطل الحي المعتمد (+2,094.19% صافي · PF 2.480 · 86/86 صاروخ R15 · 58/58 R20 · 54/65 رابحة!)
+        {
+            "id": "titan_omega4_v1",
+            "title": "🏆 TITAN-OMEGA_5A (البطل الحي المعتمد · +2,094.19% صافي · PF 2.48 · 86/86 صاروخ) — ZERO FEE",
+            "description": "البطل الحي المعتمد على مستوى المنظومة كلها بعد ترقية OMEGA_5A (تطابق 100% بين الباك-تست والتداول الحي · صفر بارامترات جديدة): "
+                           "نواة TITAN-6M (5/6) + 6 دروع زمنية وسيولة وبيتكوين (A1_R2 · A1_R3 · H_A3_RSI · H_VOL_R3D55 · A5_VOL_SLOPE · BTC_BLEED_V2 مع إعفاء الصواريخ القيادية EX4) "
+                           "+ قفل التباطؤ BAR_B (48س/6س) + تبريد الإشارات الثابت SIG_CD 12س (مربوط أيضاً بـ H_A3 لسدّ ثغرة التسلل خلال 1–2 دقيقة) + قص الصفقات الخاملة E1 (24س) + قاع حماية الأرباح E2 (+18% → +9%).",
+            "source": "اعتماد صاحب القرار (2026-12-28 · ترقية OMEGA_5A بإجماع 3/3 نقّاد عدائيين · إثبات BacktestEngine المتسلسل الحقيقي على 65 عملة × 403.6 يوم)",
+            "reference_result": "🏆 نتائج TITAN-OMEGA_5A المثبتة على المحرك الحقيقي BacktestEngine (65 عملة · 403.6 يوم · مركز واحد 1.0×): "
+                                "صافي +2,094.19% (+66.37% فوق OMEGA_4 و +874.34% فوق TITAN-6M-5/6!) · خام +2,323.59% · 1,147 صفقة (WR 52.92% · حذف 13 تسلل بدقة 84.6%!) · "
+                                "PF 2.480 (+0.098!) · متوسط/أقصى MDD 3.78%/11.11% · 54/65 عملة رابحة · 86/86 صاروخ R15 و 58/58 R20 (0 صاروخ مفقود!) · "
+                                "محفظة S20c الواقعية: +125.79% تراكمي · أقصى تراجع 5.23% (-10.6%) · Calmar 20.80 · 215.7 يوماً في السوق و 187.9 يوماً كاش.",
+            "payload": TITAN_OMEGA_4_V1,
+            "notes": "قالب 🏆 TITAN-OMEGA_5A (المعرّف التقني titan_omega4_v1 لتوافق كامل مع المنظومة والواجهة) مفعّل حيّاً الآن على مستوى المنظومة كلها.",
+        },
+        # 📦 TITAN-PRIME V4.6-6M (5/6) — مرجع مؤرشف (استُبدلت حيّاً بـ TITAN-OMEGA_4)
         {
             "id": "titan_prime_6m5_v1",
-            "title": "TITAN-PRIME V4.6-6M ⚡ (5/6 · بدون 1w18/2w/1mo) — +1,102.64% خام / +1,011.44% صافي — ZERO FEE",
+            "title": "TITAN-PRIME V4.6-6M 📦 [مؤرشفة · 5/6] — +1,219.85% صافي (65 عملة) — ZERO FEE",
             "description": "البطل الحي الجديد المعتمد V4.6-6M (5/6 · مفعّل حيّاً على مستوى المنظومة كلها): "
                            "خالٍ تماماً من الماكدات الثلاثة البطيئة (1w_18_39_4 · 2w_12_26_2 · 1mo_12_26_2) ويعتمد على تناغم 5/6 من الـ 6 ماكدات السريعة فقط "
                            "+ كامل دروع V4.6 (Vol Climax + BTC Shock + 1D-SS + FVG 1D+1h + صائد القمم الحيّ PDD_MACD 15m + جني 5% BE 0% وتريلينق 9% + S8).",
