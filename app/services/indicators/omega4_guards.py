@@ -171,6 +171,80 @@ def _candle_qv(bar: Dict[str, Any]) -> float:
     return float(bar.get("close") or 0.0) * float(bar.get("volume") or 0.0)
 
 
+def wilder_adx_atr_rvol_1h_closed(
+    h: np.ndarray,
+    l: np.ndarray,
+    c: np.ndarray,
+    v: np.ndarray,
+    period: int = 14,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """✅ RM1-OMEGA: حساب float64 سببي حرفي لـ Wilder ADX(14) و ATR%(14) (مقسوماً على إغلاق الساعة المغلقة) و RVOL(20)."""
+    h = np.asarray(h, dtype=np.float64)
+    l = np.asarray(l, dtype=np.float64)
+    c = np.asarray(c, dtype=np.float64)
+    v = np.asarray(v, dtype=np.float64)
+    n = len(c)
+    adx = np.full(n, np.nan, dtype=np.float64)
+    atr_pct = np.full(n, np.nan, dtype=np.float64)
+    rvol = np.full(n, np.nan, dtype=np.float64)
+    if n <= period + 1:
+        return adx, atr_pct, rvol
+
+    tr = np.zeros(n, dtype=np.float64)
+    pdm = np.zeros(n, dtype=np.float64)
+    mdm = np.zeros(n, dtype=np.float64)
+    for k in range(1, n):
+        tr[k] = max(h[k] - l[k], abs(h[k] - c[k - 1]), abs(l[k] - c[k - 1]))
+        up = h[k] - h[k - 1]
+        dn = l[k - 1] - l[k]
+        pdm[k] = up if (up > dn and up > 0.0) else 0.0
+        mdm[k] = dn if (dn > up and dn > 0.0) else 0.0
+
+    atr_v = float(np.mean(tr[1 : period + 1]))
+    if c[period] > _EPS:
+        atr_pct[period] = (atr_v / c[period]) * 100.0
+    for k in range(period + 1, n):
+        atr_v = (atr_v * (period - 1) + tr[k]) / period
+        if c[k] > _EPS:
+            atr_pct[k] = (atr_v / c[k]) * 100.0
+
+    tr_w = float(np.sum(tr[1 : period + 1]))
+    p_w = float(np.sum(pdm[1 : period + 1]))
+    m_w = float(np.sum(mdm[1 : period + 1]))
+    dx = np.full(n, np.nan, dtype=np.float64)
+    if tr_w > _EPS:
+        pdi = 100.0 * p_w / tr_w
+        mdi = 100.0 * m_w / tr_w
+        dx[period] = 100.0 * abs(pdi - mdi) / (pdi + mdi) if (pdi + mdi) > _EPS else 0.0
+    for k in range(period + 1, n):
+        tr_w = tr_w - (tr_w / period) + tr[k]
+        p_w = p_w - (p_w / period) + pdm[k]
+        m_w = m_w - (m_w / period) + mdm[k]
+        if tr_w > _EPS:
+            pdi = 100.0 * p_w / tr_w
+            mdi = 100.0 * m_w / tr_w
+            dx[k] = 100.0 * abs(pdi - mdi) / (pdi + mdi) if (pdi + mdi) > _EPS else 0.0
+        else:
+            dx[k] = 0.0
+
+    if n >= 2 * period:
+        adx_v = float(np.nanmean(dx[period : 2 * period]))
+        adx[2 * period - 1] = adx_v
+        for k in range(2 * period, n):
+            if np.isfinite(dx[k]):
+                adx_v = (adx_v * (period - 1) + dx[k]) / period
+                adx[k] = adx_v
+
+    if n >= 21:
+        cs = np.concatenate([[0.0], np.cumsum(v)])
+        for k in range(20, n):
+            m20 = (cs[k] - cs[k - 20]) / 20.0
+            if m20 > _EPS:
+                rvol[k] = v[k] / m20
+
+    return adx, atr_pct, rvol
+
+
 # ===========================================================================
 # 2) محرك الباك-تست المتجهي الكامل (Bit-Exact مع إثبات الـ 65 عملة!)
 # ===========================================================================
@@ -195,6 +269,14 @@ def build_backtest_omega4_bundle(
     btc_bleed_v2_enabled: bool = True,
     ex4_exempt_enabled: bool = True,
     bar_b_hysteresis_enabled: bool = True,
+    l_arr: Optional[np.ndarray] = None,
+    htf_1h_rows: Optional[List[Dict[str, Any]]] = None,
+    rm1_a1_enabled: bool = False,
+    rm1_a1_adx_max: float = 34.0,
+    rm1_a1_ru6h_min: float = 12.0,
+    rm1_s2_enabled: bool = False,
+    rm1_s2_rvol_max: float = 1.30,
+    rm1_s2_atr1h_min: float = 2.80,
 ) -> Dict[str, Any]:
     """يحسب أقنعة وبيانات التشخيص السببية الكاملة لـ TITAN-OMEGA_4 على كل شمعة دقيقة k."""
     ts_ms = np.asarray(ts_ms, dtype=np.int64)
@@ -377,15 +459,50 @@ def build_backtest_omega4_bundle(
         h_a3 = c_a3_raw
         h_vol = c_vol_raw
 
-    bar_blocked = c_a1_r2 | c_a1_r3 | h_a3 | h_vol | c_vol_slope | c_btc_v2
-    # ✅ OMEGA_5A_M104 (إجماع 3/3 نقّاد عدائيين · +66.37% صافي · PF 2.480 · 0 صاروخ مفقود):
-    # ربط تبريد SIG_CD 12س بقفل H_A3 (BAR_B) بدلاً من c_a3_raw فقط لمنع التسلّل بعد 1-2 دقيقة من فك القفل!
-    raw_nonbtc_cd = c_a1_r3 | h_a3 | c_vol_raw | c_vol_slope
+    # --- 7ب) درعا RM1-OMEGA الإضافيان (A1: ADX 1h مغلق + ru6h مع SIG_CD · S2: RVOL 1h + ATR% 1h بلا CD) ---
+    c_rm1_a1 = np.zeros(n, dtype=bool)
+    c_rm1_s2 = np.zeros(n, dtype=bool)
+    if rm1_a1_enabled or rm1_s2_enabled:
+        if htf_1h_rows and len(htf_1h_rows) >= 20:
+            _h1_open = np.array([_candle_open_ms(b) for b in htf_1h_rows], dtype=np.int64)
+            _h1_cm = _h1_open + _TF_1H_MS
+            _h1_hi = np.array([float(b.get("high") or 0.0) for b in htf_1h_rows], dtype=np.float64)
+            _h1_lo = np.array([float(b.get("low") or 0.0) for b in htf_1h_rows], dtype=np.float64)
+            _h1_cl = np.array([float(b.get("close") or 0.0) for b in htf_1h_rows], dtype=np.float64)
+            _h1_vl = np.array([float(b.get("volume") or 0.0) for b in htf_1h_rows], dtype=np.float64)
+        else:
+            _l_use = np.asarray(l_arr, dtype=np.float64) if l_arr is not None else c_arr
+            _h1_cm = h1_close_ms
+            _h1_hi = np.maximum.reduceat(h_arr, st1)
+            _h1_lo = np.minimum.reduceat(_l_use, st1)
+            _h1_cl = h1_c
+            _h1_vl = h1_v
+        _adx1, _atr1, _rvol1 = wilder_adx_atr_rvol_1h_closed(_h1_hi, _h1_lo, _h1_cl, _h1_vl, period=14)
+        _j1 = np.searchsorted(_h1_cm, close_ts_ms, side="right") - 1
+        _ok1 = _j1 >= 0
+        _j1s = np.clip(_j1, 0, max(0, len(_adx1) - 1))
+        _adx_1m = np.where(_ok1, _adx1[_j1s], np.nan)
+        _atr_1m = np.where(_ok1, _atr1[_j1s], np.nan)
+        _rvol_1m = np.where(_ok1, _rvol1[_j1s], np.nan)
+        if rm1_a1_enabled:
+            import pandas as _pd
+            _l_1m = np.asarray(l_arr, dtype=np.float64) if l_arr is not None else c_arr
+            _min_l6 = _pd.Series(_l_1m).rolling(360, min_periods=1).min().to_numpy(dtype=np.float64)
+            _ru6h = np.where(_min_l6 > _EPS, (c_arr / np.maximum(_min_l6, _EPS) - 1.0) * 100.0, 0.0)
+            c_rm1_a1 = np.isfinite(_adx_1m) & (_adx_1m < float(rm1_a1_adx_max)) & (_ru6h > float(rm1_a1_ru6h_min))
+        if rm1_s2_enabled:
+            c_rm1_s2 = np.isfinite(_rvol_1m) & np.isfinite(_atr_1m) & (_rvol_1m < float(rm1_s2_rvol_max)) & (_atr_1m > float(rm1_s2_atr1h_min))
+
+    bar_blocked = c_a1_r2 | c_a1_r3 | h_a3 | h_vol | c_vol_slope | c_btc_v2 | c_rm1_a1 | c_rm1_s2
+    # ✅ OMEGA_5A_M104 + RM1-OMEGA: ربط تبريد SIG_CD 12س بـ H_A3 و RM1_A1 (مع إبقاء RM1_S2 بـ 0h CD بلا تبريد!)
+    raw_nonbtc_cd = c_a1_r3 | h_a3 | c_vol_raw | c_vol_slope | c_rm1_a1
 
     # وسم السبب الأساسي على كل شمعة للتشخيص والتصدير
     reason_code: List[Optional[str]] = [None] * n
     for i in np.flatnonzero(bar_blocked):
-        if c_a1_r3[i]:
+        if c_rm1_a1[i]:
+            reason_code[i] = "RM1_A1_ADX_RU6H"
+        elif c_a1_r3[i]:
             reason_code[i] = "A1_R3"
         elif c_a3_raw[i]:
             reason_code[i] = "A3_1D12_RSI"
@@ -397,6 +514,8 @@ def build_backtest_omega4_bundle(
             reason_code[i] = "H_VOL_BAR_B"
         elif c_vol_slope[i]:
             reason_code[i] = "A5_VOL_SLOPE"
+        elif c_rm1_s2[i]:
+            reason_code[i] = "RM1_S2_VOL_ATR"
         elif c_a1_r2[i]:
             reason_code[i] = "A1_R2"
         elif c_btc_v2[i]:
@@ -645,6 +764,62 @@ def exact_ppdd_4h_live(
     }
 
 
+def compute_live_rsi3d_tv(
+    c1d: List[Dict[str, Any]],
+    live_close: float,
+    now_ms: int,
+    period: int = 14,
+) -> Optional[float]:
+    """✅ TV-JAN1-3D-RSI1: حساب RSI(14) 3D الحي اللحظي مطابقاً لـ TradingView والباك-تست 100.000%.
+
+    يُجمّع شموع 1d إلى دلاء 3D بمرساة 1 يناير UTC (`tv_multiday_buckets_np`) ثم يُحدّث
+    الدلو الجاري بالسعر الحي `live_close` (أو يفتح دلواً جديداً عند انتقال الوعاء الزمني)
+    ويحسب Wilder RSI(14). يُعيد `None` في العملات حديثة الإدراج (< 15 شمعة 3d).
+    """
+    if not c1d or live_close is None or float(live_close) <= 0.0:
+        return None
+    try:
+        from app.services.indicators.overlays_macd_matrix_mtf import tv_multiday_buckets_np
+
+        px = float(live_close)
+        ref_ms = int(now_ms) if int(now_ms or 0) > 0 else int(time.time() * 1000)
+        ts_list: List[int] = []
+        cl_list: List[float] = []
+        for b in c1d:
+            t_b = _candle_open_ms(b)
+            c_b = float(b.get("close") or 0.0)
+            if t_b > 0 and c_b > 0.0:
+                ts_list.append(t_b)
+                cl_list.append(c_b)
+        if not ts_list:
+            return None
+        ts_arr = np.asarray(ts_list, dtype=np.int64)
+        cl_arr = np.asarray(cl_list, dtype=np.float64)
+        order = np.argsort(ts_arr, kind="stable")
+        ts_arr = ts_arr[order]
+        cl_arr = cl_arr[order]
+
+        b_st, _ = tv_multiday_buckets_np(ts_arr, 3)
+        bucket_closes: Dict[int, float] = {}
+        for i in range(len(b_st)):
+            bucket_closes[int(b_st[i])] = float(cl_arr[i])
+
+        # حقن السعر الحي في دلو 3D الجاري لـ ref_ms (دون الكتابة فوق الدلو المغلق السابق!)
+        cur_st, _ = tv_multiday_buckets_np(np.asarray([ref_ms], dtype=np.int64), 3)
+        bucket_closes[int(cur_st[0])] = px
+
+        keys = sorted(bucket_closes.keys())
+        if len(keys) <= period:
+            return None
+        closes_3d = np.asarray([bucket_closes[k] for k in keys], dtype=np.float64)
+        r_ser, _, _ = rsi_wilder_with_state(closes_3d, period)
+        val = r_ser[-1]
+        return float(val) if np.isfinite(val) else None
+    except Exception:  # noqa: BLE001
+        logger.debug("compute_live_rsi3d_tv failed", exc_info=True)
+        return None
+
+
 def evaluate_live_omega4_entry(
     *,
     symbol: str,
@@ -661,6 +836,14 @@ def evaluate_live_omega4_entry(
     ppdd_info: Optional[Dict[str, Any]] = None,
     btc_c15: Optional[List[Dict[str, Any]]] = None,
     cd_hours: float = 12.0,
+    strategy_key: str = "titan_omega4_v1",
+    btc_bleed_enabled: bool = True,
+    rm1_a1_enabled: bool = False,
+    rm1_a1_adx_max: float = 34.0,
+    rm1_a1_ru6h_min: float = 12.0,
+    rm1_s2_enabled: bool = False,
+    rm1_s2_rvol_max: float = 1.30,
+    rm1_s2_atr1h_min: float = 2.80,
 ) -> Tuple[bool, Dict[str, Any]]:
     """تقييم فوري (<0.4ms في الرام) لجميع طبقات TITAN-OMEGA_4 الحية + تحديث حالة التباطؤ والتبريد."""
     _ensure_state_loaded()
@@ -796,21 +979,77 @@ def evaluate_live_omega4_entry(
     c_vol_raw = bool((b1_vr is not None) and (b1_vr < 1.05) and (r3d_val > 55.0))
     c_vol_slope = bool((b1_vr is not None) and (b1_vr < 1.05) and (p25_slope_pct_h < -1.5))
 
-    c_btc_v1 = bool((btc_ret_4h < -0.60) or (btc_ret_12h < -1.20))
+    c_btc_v1 = bool((btc_ret_4h < -0.60) or (btc_ret_12h < -1.20)) if btc_bleed_enabled else False
     ex4_exempt = bool(
         (rvol_1h is not None and rvol_1h >= 1.50)
         and (r4h_val is not None and r4h_val <= 70.0)
         and (r3d_val <= 55.0)
     )
-    c_btc_v2 = bool(c_btc_v1 and (not ex4_exempt))
+    c_btc_v2 = bool(c_btc_v1 and (not ex4_exempt)) if btc_bleed_enabled else False
 
-    # تحديث قفل التباطؤ BAR_B (48h لـ H_A3 و 6h لـ H_VOL) + قفل SIG_CD 12h FIXED
+    # ✅ RM1-OMEGA: درعا A1 (ADX 1h مغلق + ru6h مع SIG_CD 12h) و S2 (RVOL 1h + ATR% 1h مغلق بلا CD)
+    adx_1h_closed_val: Optional[float] = None
+    atr1h_closed_pct: Optional[float] = None
+    ru6h_pct_val: Optional[float] = None
+    c_rm1_a1 = False
+    c_rm1_s2 = False
+    if rm1_a1_enabled or rm1_s2_enabled:
+        if len(c1h_closed) >= 20:
+            _h1c = np.array([float(b.get("high") or 0.0) for b in c1h_closed], dtype=np.float64)
+            _l1c = np.array([float(b.get("low") or 0.0) for b in c1h_closed], dtype=np.float64)
+            _c1c = np.array([float(b.get("close") or 0.0) for b in c1h_closed], dtype=np.float64)
+            _v1c = np.array([float(b.get("volume") or 0.0) for b in c1h_closed], dtype=np.float64)
+            _adx_s, _atr_s, _rvol_s = wilder_adx_atr_rvol_1h_closed(_h1c, _l1c, _c1c, _v1c, period=14)
+            if np.isfinite(_adx_s[-1]):
+                adx_1h_closed_val = float(_adx_s[-1])
+            if np.isfinite(_atr_s[-1]):
+                atr1h_closed_pct = float(_atr_s[-1])
+            if np.isfinite(_rvol_s[-1]):
+                rvol_1h = float(_rvol_s[-1])
+        if rm1_a1_enabled and c1m and px > _EPS:
+            _w360 = c1m[-360:]
+            _lows_360 = [float(b.get("low") or 0.0) for b in _w360 if float(b.get("low") or 0.0) > _EPS]
+            if _lows_360:
+                _min_l = min(min(_lows_360), px)
+                if _min_l > _EPS:
+                    ru6h_pct_val = (px / _min_l - 1.0) * 100.0
+            c_rm1_a1 = bool(
+                adx_1h_closed_val is not None
+                and ru6h_pct_val is not None
+                and adx_1h_closed_val < float(rm1_a1_adx_max)
+                and ru6h_pct_val > float(rm1_a1_ru6h_min)
+            )
+        if rm1_s2_enabled:
+            c_rm1_s2 = bool(
+                rvol_1h is not None
+                and atr1h_closed_pct is not None
+                and rvol_1h < float(rm1_s2_rvol_max)
+                and atr1h_closed_pct > float(rm1_s2_atr1h_min)
+            )
+
+    # تحديث قفل التباطؤ BAR_B (48h لـ H_A3 و 6h لـ H_VOL — مشترك لبيانات السوق) + قفل SIG_CD 12h FIXED (مستقل تماماً لكل استراتيجية!)
+    sk_u = str(strategy_key or "titan_omega4_v1").strip() or "titan_omega4_v1"
+    is_primary_o4 = (sk_u == "titan_omega4_v1")
+    log_tag = (
+        "TITAN-OMEGA_5A"
+        if is_primary_o4
+        else (
+            "TITAN-OMEGA-RSI3D"
+            if sk_u == "titan_omega_rsi3d_v1"
+            else ("RM1-OMEGA" if sk_u == "rm1_omega_v1" else sk_u)
+        )
+    )
     cd_ms = int(round(cd_hours * 3_600_000.0))
     with _STATE_LOCK:
         st = dict(_LIVE_STATE.get(sym_u) or {})
+        by_strat = dict(st.get("by_strategy") or {})
+        st_sk = dict(by_strat.get(sk_u) or {})
         a3_latched_at = int(st.get("a3_latched_at_ms") or 0)
         vol_latched_at = int(st.get("vol_latched_at_ms") or 0)
-        cd_until_ms = int(st.get("cd_until_ms") or 0)
+        if is_primary_o4:
+            cd_until_ms = int(st.get("cd_until_ms") or st_sk.get("cd_until_ms") or 0)
+        else:
+            cd_until_ms = int(st_sk.get("cd_until_ms") or 0)
         state_dirty = False
 
         # BAR_B #1: H_A3_1D12_RSI (48h)
@@ -835,13 +1074,13 @@ def evaluate_live_omega4_entry(
                 state_dirty = True
         h_vol = bool(c_vol_raw or (vol_latched_at > 0 and (now_ms - vol_latched_at) <= 6 * 3_600_000))
 
-        # ✅ OMEGA_5A_M104: ربط تبريد SIG_CD 12س بقفل H_A3 (BAR_B) لسدّ ثغرة التسلّل بعد 1-2 دقيقة
-        raw_nonbtc_blk = bool(c_a1_r3 or h_a3 or c_vol_raw or c_vol_slope)
-        bar_blk = bool(c_a1_r2 or c_a1_r3 or h_a3 or h_vol or c_vol_slope or c_btc_v2)
+        # ✅ OMEGA_5A_M104 + RM1-OMEGA: ربط تبريد SIG_CD 12س بـ H_A3 و RM1_A1 (مع بقاء RM1_S2 بـ 0h CD بلا تبريد!)
+        raw_nonbtc_blk = bool(c_a1_r3 or h_a3 or c_vol_raw or c_vol_slope or c_rm1_a1)
+        bar_blk = bool(c_a1_r2 or c_a1_r3 or h_a3 or h_vol or c_vol_slope or c_btc_v2 or c_rm1_a1 or c_rm1_s2)
 
         # تحديد القرار النهائي بدقة مطابقاً 100% لـ OmegaSignalCooldownEntryWrapper!
         passed = bool(base_titan_ok)
-        reason_code = "PASS" if passed else "BASE_TITAN_WAIT"
+        reason_code = "PASS" if passed else ("BASE_RM1_WAIT" if sk_u == "rm1_omega_v1" else "BASE_TITAN_WAIT")
         cd_armed_now = False
         if base_titan_ok and is_flat:
             if raw_nonbtc_blk:
@@ -850,7 +1089,9 @@ def evaluate_live_omega4_entry(
                     cd_armed_now = True
                     state_dirty = True
                 passed = False
-                if c_a1_r3:
+                if c_rm1_a1:
+                    reason_code = "RM1_A1_ADX_RU6H"
+                elif c_a1_r3:
                     reason_code = "A1_R3"
                 elif c_a3_raw:
                     reason_code = "A3_1D12_RSI"
@@ -866,6 +1107,8 @@ def evaluate_live_omega4_entry(
                     reason_code = "H_A3_RSI_BAR_B"
                 elif h_vol:
                     reason_code = "H_VOL_BAR_B"
+                elif c_rm1_s2:
+                    reason_code = "RM1_S2_VOL_ATR"
                 elif c_a1_r2:
                     reason_code = "A1_R2"
                 else:
@@ -882,14 +1125,15 @@ def evaluate_live_omega4_entry(
 
         is_real_block = bool(base_titan_ok and is_flat and (not passed))
         is_real_pass = bool(base_titan_ok and is_flat and passed)
-        prev_blk_ms = int(st.get("last_block_ms") or 0)
-        prev_blk_rsn = str(st.get("last_block_reason") or "")
+        prev_blk_ms = int((st.get("last_block_ms") if is_primary_o4 else st_sk.get("last_block_ms")) or 0)
+        prev_blk_rsn = str((st.get("last_block_reason") if is_primary_o4 else st_sk.get("last_block_reason")) or "")
         should_log_block = is_real_block and ((reason_code != prev_blk_rsn) or ((now_ms - prev_blk_ms) >= 60_000))
 
-        is_new_or_changed = (sym_u not in _LIVE_STATE) or (st.get("last_reason") != reason_code) or is_real_block
-        st.update({
-            "a3_latched_at_ms": a3_latched_at,
-            "vol_latched_at_ms": vol_latched_at,
+        prev_rsn_sk = st.get("last_reason") if is_primary_o4 else st_sk.get("last_reason")
+        is_new_or_changed = (sym_u not in _LIVE_STATE) or (sk_u not in by_strat) or (prev_rsn_sk != reason_code) or is_real_block
+        st["a3_latched_at_ms"] = a3_latched_at
+        st["vol_latched_at_ms"] = vol_latched_at
+        st_sk.update({
             "cd_until_ms": cd_until_ms,
             "last_eval_ms": now_ms,
             "last_reason": reason_code,
@@ -898,30 +1142,50 @@ def evaluate_live_omega4_entry(
             "last_btc_ret_4h": round(btc_ret_4h, 3),
             "last_btc_ret_12h": round(btc_ret_12h, 3),
         })
-        # ✅ FIX-RECENT-BLOCKS1: حفظ آخر حجب فعلي بعد اكتمال Base TITAN في حقل مستقل لا يمحوه BASE_TITAN_WAIT!
         if is_real_block:
-            st["last_block_reason"] = reason_code
-            st["last_block_ms"] = now_ms
-            st["last_block_btc_4h"] = round(btc_ret_4h, 3)
-            st["last_block_btc_12h"] = round(btc_ret_12h, 3)
-            st["last_block_ex4"] = ex4_exempt
+            st_sk["last_block_reason"] = reason_code
+            st_sk["last_block_ms"] = now_ms
+            st_sk["last_block_btc_4h"] = round(btc_ret_4h, 3)
+            st_sk["last_block_btc_12h"] = round(btc_ret_12h, 3)
+            st_sk["last_block_ex4"] = ex4_exempt
+        by_strat[sk_u] = st_sk
+        st["by_strategy"] = by_strat
+
+        if is_primary_o4:
+            st.update({
+                "cd_until_ms": cd_until_ms,
+                "last_eval_ms": now_ms,
+                "last_reason": reason_code,
+                "last_passed": passed,
+                "last_ex4_exempt": ex4_exempt,
+                "last_btc_ret_4h": round(btc_ret_4h, 3),
+                "last_btc_ret_12h": round(btc_ret_12h, 3),
+            })
+            # ✅ FIX-RECENT-BLOCKS1: حفظ آخر حجب فعلي بعد اكتمال Base TITAN في حقل مستقل لا يمحوه BASE_TITAN_WAIT!
+            if is_real_block:
+                st["last_block_reason"] = reason_code
+                st["last_block_ms"] = now_ms
+                st["last_block_btc_4h"] = round(btc_ret_4h, 3)
+                st["last_block_btc_12h"] = round(btc_ret_12h, 3)
+                st["last_block_ex4"] = ex4_exempt
         _LIVE_STATE[sym_u] = st
         if state_dirty or cd_armed_now or is_new_or_changed:
             _persist_state_locked(force=(cd_armed_now or is_real_block or _LAST_FLUSH_MONO == 0.0))
 
     if should_log_block:
         logger.info(
-            "🛡️ TITAN-OMEGA_5A BLOCK %s | reason=%s | btc4h=%.2f%% btc12h=%.2f%% | ex4=%s | sig_cd_armed=%s | p25_slope=%.2f",
-            sym_u, reason_code, btc_ret_4h, btc_ret_12h, ex4_exempt, cd_armed_now, p25_slope_pct_h,
+            "🛡️ %s BLOCK %s | reason=%s | btc4h=%.2f%% btc12h=%.2f%% | ex4=%s | sig_cd_armed=%s | p25_slope=%.2f",
+            log_tag, sym_u, reason_code, btc_ret_4h, btc_ret_12h, ex4_exempt, cd_armed_now, p25_slope_pct_h,
         )
     elif is_real_pass:
         logger.info(
-            "🚀 TITAN-OMEGA_5A PASS %s | btc4h=%.2f%% btc12h=%.2f%% | ex4=%s | p25_slope=%.2f",
-            sym_u, btc_ret_4h, btc_ret_12h, ex4_exempt, p25_slope_pct_h,
+            "🚀 %s PASS %s | btc4h=%.2f%% btc12h=%.2f%% | ex4=%s | p25_slope=%.2f",
+            log_tag, sym_u, btc_ret_4h, btc_ret_12h, ex4_exempt, p25_slope_pct_h,
         )
 
     cd_rem_min = round(max(0.0, (cd_until_ms - now_ms) / 60_000.0), 1) if cd_until_ms > now_ms else 0.0
     detail = {
+        "strategy_key": sk_u,
         "passed": passed,
         "reason_code": reason_code,
         "ex4_exempt": ex4_exempt,
@@ -942,6 +1206,8 @@ def evaluate_live_omega4_entry(
             "BTC_BLEED_V1": c_btc_v1,
             "BTC_BLEED_V2": c_btc_v2,
             "EX4_EXEMPT": ex4_exempt,
+            "RM1_A1_ADX_RU6H": c_rm1_a1,
+            "RM1_S2_VOL_ATR": c_rm1_s2,
         },
         "metrics": {
             "ppdd_level": ppdd_lvl,
@@ -957,73 +1223,97 @@ def evaluate_live_omega4_entry(
             "p25_slope_pct_h": round(p25_slope_pct_h, 3),
             "btc_ret_4h": round(btc_ret_4h, 3),
             "btc_ret_12h": round(btc_ret_12h, 3),
+            "adx_1h_closed": round(adx_1h_closed_val, 2) if adx_1h_closed_val is not None else None,
+            "atr1h_closed_pct": round(atr1h_closed_pct, 3) if atr1h_closed_pct is not None else None,
+            "ru6h_pct": round(ru6h_pct_val, 2) if ru6h_pct_val is not None else None,
         },
     }
     return passed, detail
 
 
-def get_omega4_live_status_snapshot() -> Dict[str, Any]:
-    """ملخّص خفيف لحالة جميع أقفال TITAN-OMEGA_4 الحية (للوحة الواجهة ومراقبة التطابق 24 ساعة)."""
-    _ensure_state_loaded()
-    now_ms = int(time.time() * 1000)
+def _build_strategy_snapshot_from_state(
+    state_map: Dict[str, Dict[str, Any]],
+    sk: str,
+    now_ms: int,
+) -> Dict[str, Any]:
+    is_primary = (sk == "titan_omega4_v1")
     active_cds: List[Dict[str, Any]] = []
     active_bar_b: List[Dict[str, Any]] = []
     recent_blocks: List[Dict[str, Any]] = []
-    with _STATE_LOCK:
-        _refresh_state_from_disk_locked()
-        total_tracked = len(_LIVE_STATE)
-        for sym, st in _LIVE_STATE.items():
-            cd_u = int(st.get("cd_until_ms") or 0)
+    tracked_sk = 0
+    for sym, st in state_map.items():
+        by_st = st.get("by_strategy") if isinstance(st.get("by_strategy"), dict) else {}
+        sub = by_st.get(sk) if isinstance(by_st.get(sk), dict) else (st if is_primary else None)
+        if sub is not None:
+            tracked_sk += 1
+            cd_u = int(sub.get("cd_until_ms") or (st.get("cd_until_ms") if is_primary else 0) or 0)
             if cd_u > now_ms:
                 active_cds.append({
                     "symbol": sym,
                     "cd_until_ms": cd_u,
                     "remaining_min": round((cd_u - now_ms) / 60_000.0, 1),
-                    "last_reason": st.get("last_reason"),
+                    "last_reason": sub.get("last_reason"),
                 })
-            a3_t = int(st.get("a3_latched_at_ms") or 0)
-            v_t = int(st.get("vol_latched_at_ms") or 0)
-            a3_on = a3_t > 0 and (now_ms - a3_t) <= 48 * 3_600_000
-            v_on = v_t > 0 and (now_ms - v_t) <= 6 * 3_600_000
-            if a3_on or v_on:
-                active_bar_b.append({
-                    "symbol": sym,
-                    "bar_b_a3_48h": a3_on,
-                    "bar_b_vol_6h": v_on,
-                    "last_reason": st.get("last_reason"),
-                })
-            # ✅ FIX-RECENT-BLOCKS1: قراءة آخر حجب فعلي محفوظ (حتى 24 ساعة) دون أن يمحوه BASE_TITAN_WAIT
-            blk_rsn = str(st.get("last_block_reason") or "")
-            blk_ms = int(st.get("last_block_ms") or 0)
+            blk_rsn = str(sub.get("last_block_reason") or (st.get("last_block_reason") if is_primary else "") or "")
+            blk_ms = int(sub.get("last_block_ms") or (st.get("last_block_ms") if is_primary else 0) or 0)
             if blk_rsn and blk_ms > 0 and (now_ms - blk_ms) <= 24 * 3_600_000:
                 recent_blocks.append({
                     "symbol": sym,
                     "reason": blk_rsn,
                     "eval_ms": blk_ms,
-                    "btc_ret_4h": st.get("last_block_btc_4h", st.get("last_btc_ret_4h")),
-                    "btc_ret_12h": st.get("last_block_btc_12h", st.get("last_btc_ret_12h")),
-                    "ex4_exempt": st.get("last_block_ex4", st.get("last_ex4_exempt")),
+                    "btc_ret_4h": sub.get("last_block_btc_4h", sub.get("last_btc_ret_4h")),
+                    "btc_ret_12h": sub.get("last_block_btc_12h", sub.get("last_btc_ret_12h")),
+                    "ex4_exempt": sub.get("last_block_ex4", sub.get("last_ex4_exempt")),
                 })
             else:
-                rsn = str(st.get("last_reason") or "")
-                if rsn and rsn not in ("PASS", "BASE_TITAN_WAIT", "IN_POSITION"):
+                rsn = str(sub.get("last_reason") or "")
+                if rsn and rsn not in ("PASS", "BASE_TITAN_WAIT", "BASE_RM1_WAIT", "IN_POSITION"):
                     recent_blocks.append({
                         "symbol": sym,
                         "reason": rsn,
-                        "eval_ms": int(st.get("last_eval_ms") or 0),
-                        "btc_ret_4h": st.get("last_btc_ret_4h"),
-                        "btc_ret_12h": st.get("last_btc_ret_12h"),
-                        "ex4_exempt": st.get("last_ex4_exempt"),
+                        "eval_ms": int(sub.get("last_eval_ms") or 0),
+                        "btc_ret_4h": sub.get("last_btc_ret_4h"),
+                        "btc_ret_12h": sub.get("last_btc_ret_12h"),
+                        "ex4_exempt": sub.get("last_ex4_exempt"),
                     })
+        a3_t = int(st.get("a3_latched_at_ms") or 0)
+        v_t = int(st.get("vol_latched_at_ms") or 0)
+        a3_on = a3_t > 0 and (now_ms - a3_t) <= 48 * 3_600_000
+        v_on = v_t > 0 and (now_ms - v_t) <= 6 * 3_600_000
+        if a3_on or v_on:
+            active_bar_b.append({
+                "symbol": sym,
+                "bar_b_a3_48h": a3_on,
+                "bar_b_vol_6h": v_on,
+                "last_reason": (sub.get("last_reason") if sub is not None else st.get("last_reason")),
+            })
     active_cds.sort(key=lambda x: -x["remaining_min"])
     recent_blocks.sort(key=lambda x: -x["eval_ms"])
     return {
-        "strategy_key": "titan_omega4_v1",
+        "strategy_key": sk,
         "now_ms": now_ms,
-        "tracked_symbols": total_tracked,
+        "tracked_symbols": len(state_map) if is_primary else tracked_sk,
         "active_sig_cd_count": len(active_cds),
         "active_bar_b_count": len(active_bar_b),
         "active_sig_cd": active_cds[:50],
         "active_bar_b": active_bar_b[:50],
         "recent_blocks": recent_blocks[:50],
     }
+
+
+def get_omega4_live_status_snapshot(strategy_key: Optional[str] = None) -> Dict[str, Any]:
+    """ملخّص خفيف لحالة جميع أقفال TITAN-OMEGA_5A و TITAN-OMEGA-RSI3D الحية (متوافق خلفياً 100%)."""
+    _ensure_state_loaded()
+    now_ms = int(time.time() * 1000)
+    with _STATE_LOCK:
+        _refresh_state_from_disk_locked()
+        snapshot_copy = dict(_LIVE_STATE)
+    req_sk = str(strategy_key).strip() if strategy_key else "titan_omega4_v1"
+    main = _build_strategy_snapshot_from_state(snapshot_copy, req_sk, now_ms)
+    if not strategy_key:
+        main["strategies"] = {
+            "titan_omega4_v1": _build_strategy_snapshot_from_state(snapshot_copy, "titan_omega4_v1", now_ms),
+            "titan_omega_rsi3d_v1": _build_strategy_snapshot_from_state(snapshot_copy, "titan_omega_rsi3d_v1", now_ms),
+            "rm1_omega_v1": _build_strategy_snapshot_from_state(snapshot_copy, "rm1_omega_v1", now_ms),
+        }
+    return main

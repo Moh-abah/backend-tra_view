@@ -108,6 +108,77 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
         "entry_variant": "rm1_p25",
         "description": "🛡️ بطل المسار (أ) المعتمد حيّاً — RM1-p25 V2 (+377.48% خام · نسبة النجاح 56.0% · معامل الربح PF 2.30 = $2.30 ربح لكل $1 خسارة · أقصى تراجع MDD 2.93%): قمع RM1-p25 الهيكلي + (+DI > -DI على 1h) + 5 دروع غير ماكدية (FVG 1D+1h · 1d-SS L3 · Vol Climax · BTC Shock · حارس قفزة دقيقة PG 10%/1h) + جني 5%×5% وقفل تعادل BE 0% + تريلينق 9% + صائد القمم PDD 15m + خروج 4h+1h 45د.",
     },
+    "rm1_omega_v1": {
+        "strategy_key": "rm1_omega_v1",
+        "radar_label": "RADAR-RM1-OMEGA",
+        "display_name": "🛡️ RM1-OMEGA (+1,172.07% · PF 2.05 · Calmar 5.12)",
+        "short_name": "🛡️ RM1-OMEGA",
+        "engine": "macd_matrix_v3",
+        "enabled_spot": True,
+        "enabled_futures": True,
+        "max_open_positions": None,
+        "quote_per_order": None,
+        "symbol_whitelist": [],
+        "quote_vol_gate_enabled": False,
+        "min_quote_vol_24h_usd": 2_000_000.0,
+        "orderbook_depth_gate_enabled": False,
+        "min_orderbook_depth_2pct_usd": 100_000.0,
+        "risk_profile": {
+            "partial_tp_levels": [
+                {"profit_pct": 5.0, "close_pct": 5.0},
+            ],
+            "trailing_stop_enabled": True,
+            "trailing_stop_pct": 9.0,
+            "tp_step_sl_enabled": True,
+            "tp_step_sl_be_offset_pct": 0.0,
+            "hard_sl_pct": None,
+            "exit_mode": "rm1_4h1h_45m_or_pdd_m25_15m_live_e2_dual",
+            "max_entry_candle_jump_pct": 10.0,
+            "pump_guard_cooldown_hours": 1.0,
+            "trailing_reclaim_bars": 3,
+            "pdd_macd_exit_enabled": True,
+            "pdd_macd_mfe_min_pct": 25.0,
+            "pdd_macd_dd_pct": 4.5,
+            "pdd_macd_key": "15m_12_26_4",
+            "bearish_fvg_gate_enabled": True,
+            "bearish_fvg_timeframes": ["1d", "1h"],
+            "bearish_fvg_max_dist_pct": 3.0,
+            "bearish_fvg_max_age_bars": 100,
+            "bearish_fvg_max_boxes": 10,
+            "daily_shooting_star_gate_enabled": True,
+            "daily_shooting_star_lookback_bars": 3,
+            "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": False,
+            "volume_climax_gate_enabled": True,
+            "volume_climax_h1_rvol": 7.0,
+            "volume_climax_h1_lookback": 3,
+            "volume_climax_d1_rvol": 3.0,
+            "volume_climax_d1_uw_min": 0.45,
+            "volume_climax_d1_lookback": 1,
+            "btc_shock_gate_enabled": True,
+            "btc_shock_window_hours": 12,
+            "btc_shock_drop_pct": -2.5,
+            "btc_shock_cooldown_hours": 8,
+            "require_di_bull_1h": True,
+            "omega4_guards_enabled": True,
+            "omega4_btc_bleed_v2_enabled": False,
+            "omega4_rm1_a1_enabled": True,
+            "omega4_rm1_s2_enabled": True,
+            "omega4_sig_cd_hours": 12.0,
+            "e1_zombie_exit_enabled": False,
+            "e2_profit_floor_enabled": True,
+            "e2_tier1_arm_mfe_pct": 14.0,
+            "e2_tier1_lock_sl_pct": 6.0,
+            "e2_arm_mfe_pct": 18.0,
+            "e2_lock_sl_pct": 10.0,
+            "quote_vol_gate_enabled": False,
+            "min_quote_vol_24h_usd": 2_000_000.0,
+            "orderbook_depth_gate_enabled": False,
+            "min_orderbook_depth_2pct_usd": 100_000.0,
+        },
+        "entry_variant": "rm1_omega",
+        "description": "🛡️ البطل المطوّر المستقل RM1-OMEGA (إثبات BacktestEngine على 65 عملة × 403.6 يوم: +1,172.07% صافي · +486.72% فوق RM1-p25 V2 · PF 2.048 · WR 54.1% · 752 صفقة · H1 +171.2% · 50/64 عملة تحسّنت · محفظة S20c +58.2% بـ Calmar 5.12 = 3.12×!): نواة RM1-p25 V2 + درع A1 (ADX 1h مغلق <34 + صعود 6س >12%) + درع S1 (سيولة <1.05 + RSI 3D>55 مع BAR_B 6س) + درع S2 (RVOL 1h<1.30 + ATR% 1h>2.80% بلا تبريد 0h CD) + بنود O4_NONBTC (بدون BTC_BLEED) وتبريد SIG_CD 12س مستقل + قاع حماية أرباح E2 بطبقتين (+14%→+6% و +18%→+10%).",
+    },
     "rm1_b4_v2": {
         "strategy_key": "rm1_b4_v2",
         "radar_label": "RADAR-RM1-B4",
@@ -282,6 +353,75 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
         },
         "entry_variant": "titan_omega4",
         "description": "🏆 البطل الحي المعتمد TITAN-OMEGA_5A (ترقية OMEGA_4 بربط H_A3 بتبريد SIG_CD 12س · +2,094.19% صافي · +874.3% فوق TITAN-6M-5/6 · PF 2.480 · WR 52.9% · 1,147 صفقة · 54/65 عملة رابحة · 86/86 صاروخ R15 · 58/58 صاروخ R20 · تراجع 3.78%/11.11% · محفظة S20c +125.79% بـ MDD 5.23% و Calmar 20.80): نواة TITAN-6M (5/6) + 6 دروع زمنية وسيولة وبيتكوين (A1_R2 · A1_R3 · H_A3_RSI · H_VOL_R3D55 · A5_VOL_SLOPE · BTC_BLEED_V2 بإعفاء EX4) + قفل تباطؤ BAR_B (48س/6س) + تبريد ثابت SIG_CD 12س (يشمل H_A3 لسدّ التسلّل) + قص الصفقات الخاملة E1 (24س) + قاع حماية الأرباح E2 (+18% → +9%).",
+    },
+    "titan_omega_rsi3d_v1": {
+        "strategy_key": "titan_omega_rsi3d_v1",
+        "radar_label": "RADAR-TITAN-OMEGA-RSI3D",
+        "display_name": "🔥 TITAN-OMEGA-RSI3D (الذراع الثاني لـ DUAL · RSI 3D>50 · +3,741.48% مع OMEGA_5A)",
+        "short_name": "🔥 TITAN-OMEGA-RSI3D",
+        "engine": "macd_matrix_v3",
+        "enabled_spot": True,
+        "enabled_futures": True,
+        "max_open_positions": None,
+        "quote_per_order": None,
+        "symbol_whitelist": [],
+        "quote_vol_gate_enabled": False,
+        "min_quote_vol_24h_usd": 2_000_000.0,
+        "orderbook_depth_gate_enabled": False,
+        "min_orderbook_depth_2pct_usd": 100_000.0,
+        "risk_profile": {
+            "partial_tp_levels": [
+                {"profit_pct": 5.0, "close_pct": 5.0},
+            ],
+            "trailing_stop_enabled": True,
+            "trailing_stop_pct": 9.0,
+            "tp_step_sl_enabled": True,
+            "tp_step_sl_be_offset_pct": 0.0,
+            "hard_sl_pct": None,
+            "exit_mode": "s8_cb45_or_4h613_neg_or_pdd_m25_15m_live_e1_e2",
+            "max_entry_candle_jump_pct": 3.5,
+            "pump_guard_cooldown_hours": 12.0,
+            "trailing_reclaim_bars": 3,
+            "pdd_macd_exit_enabled": True,
+            "pdd_macd_mfe_min_pct": 25.0,
+            "pdd_macd_dd_pct": 4.5,
+            "pdd_macd_key": "15m_12_26_4",
+            "bearish_fvg_gate_enabled": True,
+            "bearish_fvg_timeframes": ["1d", "1h"],
+            "bearish_fvg_max_dist_pct": 3.0,
+            "bearish_fvg_max_age_bars": 100,
+            "bearish_fvg_max_boxes": 10,
+            "daily_shooting_star_gate_enabled": True,
+            "daily_shooting_star_lookback_bars": 2,
+            "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": False,
+            "volume_climax_gate_enabled": True,
+            "volume_climax_h1_rvol": 7.0,
+            "volume_climax_h1_lookback": 3,
+            "volume_climax_d1_rvol": 3.0,
+            "volume_climax_d1_uw_min": 0.45,
+            "volume_climax_d1_lookback": 1,
+            "btc_shock_gate_enabled": True,
+            "btc_shock_window_hours": 12,
+            "btc_shock_drop_pct": -2.5,
+            "btc_shock_cooldown_hours": 8,
+            "omega4_guards_enabled": True,
+            "omega4_sig_cd_hours": 12.0,
+            "rsi_3d_gt50_only": True,
+            "e1_zombie_exit_enabled": True,
+            "e1_min_hours": 24.0,
+            "e1_max_mfe_pct": 2.0,
+            "e1_max_pnl_pct": -2.5,
+            "e2_profit_floor_enabled": True,
+            "e2_arm_mfe_pct": 18.0,
+            "e2_lock_sl_pct": 9.0,
+            "quote_vol_gate_enabled": False,
+            "min_quote_vol_24h_usd": 2_000_000.0,
+            "orderbook_depth_gate_enabled": False,
+            "min_orderbook_depth_2pct_usd": 100_000.0,
+        },
+        "entry_variant": "titan_omega_rsi3d",
+        "description": "🔥 الذراع الثاني الموازي لـ TITAN-OMEGA_5A (يشكّلان معاً وضع DUAL المثبَت على 65 عملة × 403.6 يوم: +3,741.48% صافي · PF 2.392 · WR 53.1% · 2,114 صفقة · 158 صاروخ R15 · 106 صاروخ R20 · محفظة S20c +200.7% بـ MDD 9.01% و Calmar 18.94): يستبدل شرط ماكد 3d (6/13/4) فقط بشرط RSI(14) 3D الحيّ المطابق لـ TradingView > 50 (دون مقارنة RSI 1W)، مع بقاء كامل شروط ودروع وخروج TITAN-OMEGA_5A الستة وتبريد SIG_CD 12س المستقل تماماً لكل استراتيجية.",
     },
     "titan_prime_6m5_v1": {
         "strategy_key": "titan_prime_6m5_v1",
@@ -461,6 +601,11 @@ _LABEL_TO_KEY["RM1_P25"] = "rm1_p25_v1"
 _LABEL_TO_KEY["RM1-P25"] = "rm1_p25_v1"
 _LABEL_TO_KEY["RADAR-RM1-P25"] = "rm1_p25_v1"
 _LABEL_TO_KEY["RM1-P25 V2"] = "rm1_p25_v1"
+_LABEL_TO_KEY["RM1_OMEGA"] = "rm1_omega_v1"
+_LABEL_TO_KEY["RM1-OMEGA"] = "rm1_omega_v1"
+_LABEL_TO_KEY["🛡️ RM1-OMEGA"] = "rm1_omega_v1"
+_LABEL_TO_KEY["RADAR-RM1-OMEGA"] = "rm1_omega_v1"
+_LABEL_TO_KEY["RM1_OMEGA_V1"] = "rm1_omega_v1"
 _LABEL_TO_KEY["RM1_B4"] = "rm1_b4_v2"
 _LABEL_TO_KEY["RM1-B4"] = "rm1_b4_v2"
 _LABEL_TO_KEY["RM1-B4 V2"] = "rm1_b4_v2"
@@ -482,6 +627,11 @@ _LABEL_TO_KEY["TITAN-OMEGA5A"] = "titan_omega4_v1"
 _LABEL_TO_KEY["TITAN-OMEGA_5A"] = "titan_omega4_v1"
 _LABEL_TO_KEY["🏆 TITAN-OMEGA_5A"] = "titan_omega4_v1"
 _LABEL_TO_KEY["RADAR-TITAN-OMEGA4"] = "titan_omega4_v1"
+_LABEL_TO_KEY["TITAN_OMEGA_RSI3D"] = "titan_omega_rsi3d_v1"
+_LABEL_TO_KEY["TITAN-OMEGA-RSI3D"] = "titan_omega_rsi3d_v1"
+_LABEL_TO_KEY["🔥 TITAN-OMEGA-RSI3D"] = "titan_omega_rsi3d_v1"
+_LABEL_TO_KEY["RADAR-TITAN-OMEGA-RSI3D"] = "titan_omega_rsi3d_v1"
+_LABEL_TO_KEY["TITAN_OMEGA_RSI3D_V1"] = "titan_omega_rsi3d_v1"
 _LABEL_TO_KEY["TITAN_PRIME_6M5"] = "titan_prime_6m5_v1"
 _LABEL_TO_KEY["TITAN-PRIME-6M5"] = "titan_prime_6m5_v1"
 _LABEL_TO_KEY["TITAN-6M-5/6"] = "titan_prime_6m5_v1"
@@ -924,6 +1074,7 @@ def fast_prefilter_extra_strategies(
 
 TITAN_INDEPENDENT_COLD_KEYS = frozenset({
     "titan_omega4_v1",
+    "titan_omega_rsi3d_v1",
     "titan_prime_6m5_v1",
     "titan_scalp_34_v1",
     "titan_prime_v1",
@@ -1170,12 +1321,19 @@ def evaluate_live_macd_strategies(
         ppdd_lvl = float(ppdd_g.get("level") or ppdd_g.get("ppdd_level") or 0.0)
     else:
         ppdd_ok, ppdd_lvl = _ppdd_4h_ok(c4h, live_close=px, c1h=c1h, c1m=c1m, break_bars=2)
-    # ✅ TITAN-OMEGA_4: بوابة PPDD 4h التزايدية الدقيقة (1h 800 بار + 1m 3500 بار) تُحسب مرة واحدة عند تفعيل OMEGA_4
-    _has_omega4_active = any(st.get("entry_variant") == "titan_omega4" for st in active_for_sym)
+    # ✅ TITAN-OMEGA_5A & TITAN-OMEGA-RSI3D & RM1-OMEGA: بوابة PPDD 4h التزايدية الدقيقة تُحسب مرة واحدة لكل استراتيجيات OMEGA
+    _has_omega4_active = any(st.get("entry_variant") in ("titan_omega4", "titan_omega_rsi3d", "rm1_omega") for st in active_for_sym)
+    _has_omega_rsi3d_active = any(st.get("entry_variant") == "titan_omega_rsi3d" for st in active_for_sym)
     _o4_ppdd_info: Optional[Dict[str, Any]] = None
     if _has_omega4_active:
         from app.services.indicators.omega4_guards import exact_ppdd_4h_live
         _o4_ppdd_info = exact_ppdd_4h_live(c1h=c1h, c4h=c4h, c1m=c1m, live_close=px, break_bars=2)
+    _rsi3d_tv_val: Optional[float] = None
+    _rsi3d_gt50_ok: bool = False
+    if _has_omega_rsi3d_active:
+        from app.services.indicators.omega4_guards import compute_live_rsi3d_tv
+        _rsi3d_tv_val = compute_live_rsi3d_tv(c1d=c1d, live_close=px, now_ms=last_1m_ts, period=14)
+        _rsi3d_gt50_ok = bool(_rsi3d_tv_val is not None and _rsi3d_tv_val > 50.0)
     # ✅ V4.1 PPDD break_bars=2: التحقق أن الشمعة المغلقة السابقة أيضاً فوق مستوى PPDD إن توفر
     ppdd_bb2_ok = ppdd_ok and (
         ppdd_lvl <= 0.0 or len(c1m) < 2 or float(c1m[-2].get("close") or 0.0) > ppdd_lvl
@@ -1283,16 +1441,16 @@ def evaluate_live_macd_strategies(
         if _formed(cl_3d, 11, 4)
         else _h4_formed
     )
-    core_s1_ok = (
+    core_s1_no3d6_ok = (
         _pos(m_1h_12)
         and _pos(m_4h_12)
         and _pos(m_4h_6) and float(m_4h_6[0][-1]) > 0.0
         and float(m_5m_6[1][-1]) > 0.0
         and _pos_htf(m_1d_12, cl_1d, 26, 4)
         and _m3d5_ok
-        and _pos_htf(m_3d_6, cl_3d, 13, 4)
         and _pos_htf(m_1w_12, cl_1w, 26, 4)
     )
+    core_s1_ok = core_s1_no3d6_ok and _pos_htf(m_3d_6, cl_3d, 13, 4)
     _coh6_items = (
         (m_1h_6, True),
         (m_1d_6, _formed(cl_1d, 13, 4)),
@@ -1310,6 +1468,7 @@ def evaluate_live_macd_strategies(
     )
     s1_ok = core_s1_ok and (coherence_votes >= 8)
     s1_6m5_ok = core_s1_ok and (_coh6_avail > 0 and coherence_6m_votes >= _coh6_req)
+    s1_6m5_no3d6_ok = core_s1_no3d6_ok and (_coh6_avail > 0 and coherence_6m_votes >= _coh6_req)
 
     # 5) سُلّم منع القمم F08 (Sign-Safe)
     f08_ok = (
@@ -1442,6 +1601,38 @@ def evaluate_live_macd_strategies(
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
+        elif variant == "rm1_omega":
+            # ✅ RM1-OMEGA (ARM5_HYB12H_O4_NONBTC · +1,172.07% · PF 2.048 · Calmar 5.12):
+            # نفس نواة RM1-p25 V2 + دروع A1 (ADX1h مغلق <34 & ru6h>12% + CD 12h) + S1 (b1_vr<1.05 & r3d>55 + BAR_B 6h + CD 12h)
+            # + S2 (rvol1h<1.30 & atr1h>2.80% بلا CD) + O4_NONBTC (بلا BTC_BLEED) وتبريد SIG_CD 12س مستقل تماماً + E2 (14→6 / 18→10)!
+            from app.services.indicators.omega4_guards import evaluate_live_omega4_entry
+            _base_rm1_o_ok = bool(
+                rm1_p25_base_ok and fvg_ok and ss_1d_l3_ok
+                and _vc_ok_st and btc_shock_ok and spike_guard_pg5_ok
+            )
+            _is_flat_rm1_o = bool(sym_u not in ((open_pos_by_strat or {}).get(sk) or set()))
+            _cd_h_rm1_o = float((st.get("risk_profile") or {}).get("omega4_sig_cd_hours", 12.0) or 12.0)
+            buy_ok, _o4_detail = evaluate_live_omega4_entry(
+                symbol=sym_u,
+                base_titan_ok=_base_rm1_o_ok,
+                is_flat=_is_flat_rm1_o,
+                now_ms=last_1m_ts,
+                c1m=c1m,
+                c1h=c1h,
+                c4h=c4h,
+                c1d=c1d,
+                c3d=c3d,
+                live_close=px,
+                p25_upper=p25_upper,
+                ppdd_info=_o4_ppdd_info,
+                cd_hours=_cd_h_rm1_o,
+                strategy_key=sk,
+                btc_bleed_enabled=False,
+                rm1_a1_enabled=True,
+                rm1_s2_enabled=True,
+            )
+            pdd_exit_fired = _check_pdd_15m_live(sk, st)
+            sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
         elif variant == "rm1_b4":
             # ✅ RM1-B4 V2 (B4_No3D_EMA2_ADX15_Exit45m · موثّقة): 1D+4h+1h (بدون 3D) + EMA50/100 + ADX>15 + DI+>DI- + PG 4%/12h + دروع V4.6 (Vol Climax 1h+1d + BTC Shock)
             buy_ok = bool(
@@ -1450,16 +1641,16 @@ def evaluate_live_macd_strategies(
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (rm1_45m_exit_fired or pdd_exit_fired))
-        elif variant == "titan_omega4":
-            # ✅ TITAN-OMEGA_4 (تطابق 100% مع إثبات الـ 65 عملة · +2,027.82% صافي · PF 2.382):
-            # نواة TITAN-6M-5/6 (بـ daily_shooting_star_invalidate_above_high=False) + بوابة PPDD الدقيقة
-            # + دروع OMEGA الستة + قفل التباطؤ BAR_B (48س/6س) + التهدئة الثابتة SIG_CD 12س + خروج S8/PDD/E1/E2!
+        elif variant in ("titan_omega4", "titan_omega_rsi3d"):
+            # ✅ TITAN-OMEGA_5A (Arm 1: MACD 3D 6/13/4) & 🔥 TITAN-OMEGA-RSI3D (Arm 2: RSI(14) 3D > 50 فقط):
+            # تطابق 100% مع إثبات الـ 65 عملة (+2,094.19% لـ OMEGA_5A · +3,741.48% لوضع DUAL المتوازي · تبريد SIG_CD 12س مستقل تماماً لكل استراتيجية!)
             from app.services.indicators.omega4_guards import evaluate_live_omega4_entry
             _tr_titan_ok = ((gd.get("trailing_reclaim") or {}).get("passed", True) is True)
             _o4_ppdd_ok = bool((_o4_ppdd_info or {}).get("passed", False))
+            _arm_s1_ok = (s1_6m5_no3d6_ok and _rsi3d_gt50_ok) if variant == "titan_omega_rsi3d" else s1_6m5_ok
             _base_o4_ok = bool(
                 _o4_ppdd_ok and spike_guard_v41_ok and p25_ok
-                and s1_6m5_ok and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
+                and _arm_s1_ok and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
                 and v41_h5_ok and v41_h2b_ok and fvg_ok and ss_1d_ok
                 and _vc_ok_st and btc_shock_ok and _tr_titan_ok
             )
@@ -1479,6 +1670,7 @@ def evaluate_live_macd_strategies(
                 p25_upper=p25_upper,
                 ppdd_info=_o4_ppdd_info,
                 cd_hours=_cd_h_o4,
+                strategy_key=sk,
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (s8_exit_fired or pdd_exit_fired))
@@ -1537,16 +1729,18 @@ def evaluate_live_macd_strategies(
                 "candle_time": last_1m_ts,
                 "strategy_key": sk,
                 "strategy_name": st["display_name"],
-                "coherence_votes": coherence_6m_votes if variant in ("titan_prime_6m5", "titan_omega4") else coherence_votes,
-                "coherence_max": 6 if variant in ("titan_prime_6m5", "titan_omega4") else 9,
+                "coherence_votes": coherence_6m_votes if variant in ("titan_prime_6m5", "titan_omega4", "titan_omega_rsi3d") else coherence_votes,
+                "coherence_max": 6 if variant in ("titan_prime_6m5", "titan_omega4", "titan_omega_rsi3d") else 9,
                 "ppdd_ok": (
                     bool((_o4_ppdd_info or {}).get("passed", False))
-                    if variant == "titan_omega4"
+                    if variant in ("titan_omega4", "titan_omega_rsi3d")
                     else (ppdd_bb2_ok if variant in ("titan_prime", "titan_prime_6m5") else ppdd_ok)
                 ),
                 "p25_ok": p25_ok,
                 "p25_upper": p25_upper,
-                "spike_guard_v4_ok": spike_guard_v41_ok if variant in ("titan_prime", "titan_prime_6m5", "titan_omega4") else spike_guard_v4_ok,
+                "spike_guard_v4_ok": spike_guard_v41_ok if variant in ("titan_prime", "titan_prime_6m5", "titan_omega4", "titan_omega_rsi3d") else spike_guard_v4_ok,
+                "rsi_3d_tv": round(_rsi3d_tv_val, 4) if _rsi3d_tv_val is not None else None,
+                "rsi_3d_gt50_ok": _rsi3d_gt50_ok if variant == "titan_omega_rsi3d" else None,
                 "f08_ok": f08_ok,
                 "gate_1m_lt_1h": gate_1m_lt_1h,
                 "gate_1m5m_pos": gate_1m5m_pos,

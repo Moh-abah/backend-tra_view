@@ -32,7 +32,7 @@ __all__ = ["CHAMPION_ZIGZAG_HL_V2", "ZLF_TRIPLE_SIGNAL", "ZLF_E2E_TRIPLE_SIGNAL"
            "TRENDY_MACDIZED_RSI_LIGHT", "BLAZING_MACDIZED_RSI_LIGHT",
            "RSI_LIGHT_INSTANCES", "ZLF_ALMIGHTY_QUANTUM_EMA_TRIPLE_SIGNAL",
            "QMOM1_TRIPLE_SIGNAL", "APEX_SNIPER_V1", "AEGIS_TITAN_V1", "TITAN_PRIME_V1", "RM1_V2_LIVE_CHAMPION",
-           "get_presets", "PRESET_NOTES"]
+           "RM1_OMEGA_V1", "get_presets", "PRESET_NOTES"]
 
 
 CHAMPION_ZIGZAG_HL_V2: Dict[str, Any] = {
@@ -2957,6 +2957,53 @@ def _build_titan_omega4_preset() -> Dict[str, Any]:
 TITAN_OMEGA_4_V1: Dict[str, Any] = _build_titan_omega4_preset()
 
 
+def _build_titan_omega_rsi3d_preset() -> Dict[str, Any]:
+    """🔥 TITAN-OMEGA-RSI3D — الذراع الثاني الموازي لـ TITAN-OMEGA_5A (إعفاء 3d_6_13_4 فقط + RSI(14) 3D > 50 فقط)."""
+    from copy import deepcopy
+    p = deepcopy(TITAN_OMEGA_4_V1)
+    p["name"] = "🔥 TITAN-OMEGA-RSI3D (RSI 3D>50 · الذراع الثاني لـ DUAL · +1,647.29%)"
+    p["description"] = (
+        "🔥 الذراع الثاني الموازي المعتمد حيّاً بجوار TITAN-OMEGA_5A (+1,647.29% صافي منفرداً · 967 صفقة · PF 2.303 · 72 صاروخ R15 · "
+        "ومعاً كـ DUAL = +3,741.48% صافي · PF 2.392 · 2,114 صفقة · 158 صاروخ R15): "
+        "يستبدل شرط ماكد 3d (6/13/4) فقط بشرط RSI(14) 3D الحيّ المطابق لـ TradingView > 50 (دون مقارنة RSI 1W)، "
+        "مع بقاء كامل شروط ودروع وخروج TITAN-OMEGA_5A وتبريد SIG_CD 12س المستقل تماماً."
+    )
+    if isinstance(p.get("strategy_config"), dict):
+        p["strategy_config"]["name"] = "🔥 TITAN-OMEGA-RSI3D"
+    p["macd_matrix_entry_rules"] = [
+        r for r in (p.get("macd_matrix_entry_rules") or [])
+        if not (isinstance(r, dict) and r.get("left") == "3d_6_13_4")
+    ]
+    p["rsi_3d_1w_gate_enabled"] = True
+    p["rsi_3d_require_gt_1w"] = False
+    p["titan_omega_dual_enabled"] = False
+    return p
+
+
+TITAN_OMEGA_RSI3D_V1: Dict[str, Any] = _build_titan_omega_rsi3d_preset()
+
+
+def _build_titan_omega_dual_preset() -> Dict[str, Any]:
+    """⚡ TITAN-OMEGA-DUAL — المركزان المتوازيان معاً على شارت واحد (+3,741.48% صافي · PF 2.392 · 2,114 صفقة)."""
+    from copy import deepcopy
+    p = deepcopy(TITAN_OMEGA_4_V1)
+    p["name"] = "⚡ TITAN-OMEGA-DUAL (مركزان متوازيان · OMEGA_5A + RSI3D · +3,741.48%)"
+    p["description"] = (
+        "⚡ الوضع الموحّد للمركزين المتوازيين على شارت واحد (+3,741.48% صافي · +4,164.28% خام · PF 2.392 · WR 53.1% · 2,114 صفقة · "
+        "158 صاروخ R15 · 106 صاروخ R20 · 53/65 عملة رابحة · محفظة S20c +200.7% بـ MDD 9.01% و Calmar 18.94): "
+        "يشغّل ذراع 🏆 TITAN-OMEGA_5A ([OMEGA-MACD-3D]) بالتوازي مع ذراع 🔥 TITAN-OMEGA-RSI3D ([OMEGA-RSI-3D > 50 فقط]) "
+        "بتبريد SIG_CD 12س مستقل لكل ذراع وبلا ZZ 5m وبلا مقارنة RSI 1W."
+    )
+    if isinstance(p.get("strategy_config"), dict):
+        p["strategy_config"]["name"] = "⚡ TITAN-OMEGA-DUAL"
+    p["titan_omega_dual_enabled"] = True
+    p["rsi_3d_require_gt_1w"] = False
+    return p
+
+
+TITAN_OMEGA_DUAL_V1: Dict[str, Any] = _build_titan_omega_dual_preset()
+
+
 def _build_titan_scalp_34_preset() -> Dict[str, Any]:
     """⚡ TITAN-SCALP 3/4 — محرك السكالبينق السريع المستقل (+794.43% خام / +542.23% صافي · TP +3% 100% / SL -4%)."""
     from copy import deepcopy
@@ -3147,6 +3194,55 @@ RM1_B4_V2: Dict[str, Any] = _build_rm1_v2_upgraded_preset(
     relax_ema2=True,
     relax_no3d=True,
 )
+
+
+def _build_rm1_omega_preset() -> Dict[str, Any]:
+    """🛡️ RM1-OMEGA — ترقية RM1-p25 V2 المُثبَتة على 65 عملة × 403.6 يوم (+1,172.07% صافي · PF 2.048 · Calmar 5.12)."""
+    from copy import deepcopy
+    p = deepcopy(RM1_P25_A5_V2)
+    p["name"] = "🛡️ RM1-OMEGA (+1,172.07% · PF 2.05 · Calmar 5.12)"
+    p["description"] = (
+        "🛡️ البطل المطوّر المستقل RM1-OMEGA (إثبات BacktestEngine المتسلسل الحقيقي على 65 عملة × 403.6 يوم: "
+        "+1,172.07% صافي · +486.72% فوق RM1-p25 V2 · PF 2.048 · WR 54.1% · 752 صفقة · H1 +171.2% · 50/64 عملة تحسّنت · "
+        "محفظة S20c +58.2% بـ MDD 10.04% و Calmar 5.12 = 3.12×!): "
+        "نواة RM1-p25 V2 + درع A1 (ADX 1h مغلق <34 + صعود 6س >12% + CD 12س) + درع S1 (سيولة <1.05 + RSI 3D>55 مع BAR_B 6س + CD 12س) "
+        "+ درع S2 (RVOL 1h<1.30 + ATR% 1h>2.80% بلا تبريد 0h CD) + بنود O4_NONBTC (بدون BTC_BLEED) "
+        "+ قاع حماية الأرباح E2 بطبقتين (+14%→+6% و +18%→+10%)."
+    )
+    sc = p.get("strategy_config") or {}
+    sc["name"] = "🛡️ RM1-OMEGA"
+    for ind in sc.get("indicators") or []:
+        if ind.get("name") == "trend_fractal":
+            ind["params"]["periods"] = [25]
+    p["macd_matrix_export_enabled"] = False
+    p["macd_matrix_export_keys"] = ["1d_12_26_4"]
+    p["omega4_guards_enabled"] = True
+    p["omega4_a1_r2_enabled"] = True
+    p["omega4_a1_r3_enabled"] = True
+    p["omega4_h_a3_rsi_enabled"] = True
+    p["omega4_h_vol_r3d55_enabled"] = True
+    p["omega4_vol_slope_enabled"] = True
+    p["omega4_btc_bleed_v2_enabled"] = False
+    p["omega4_ex4_exempt_enabled"] = False
+    p["omega4_bar_b_hysteresis_enabled"] = True
+    p["omega4_sig_cd_enabled"] = True
+    p["omega4_sig_cd_hours"] = 12.0
+    p["omega4_rm1_a1_enabled"] = True
+    p["omega4_rm1_a1_adx_max"] = 34.0
+    p["omega4_rm1_a1_ru6h_min"] = 12.0
+    p["omega4_rm1_s2_enabled"] = True
+    p["omega4_rm1_s2_rvol_max"] = 1.30
+    p["omega4_rm1_s2_atr1h_min"] = 2.80
+    p["omega4_e1_zombie_enabled"] = False
+    p["omega4_e2_profit_floor_enabled"] = True
+    p["omega4_e2_tier1_arm_mfe_pct"] = 14.0
+    p["omega4_e2_tier1_lock_sl_pct"] = 6.0
+    p["omega4_e2_arm_mfe_pct"] = 18.0
+    p["omega4_e2_lock_sl_pct"] = 10.0
+    return p
+
+
+RM1_OMEGA_V1: Dict[str, Any] = _build_rm1_omega_preset()
 
 
 def get_presets() -> List[Dict[str, Any]]:
@@ -3530,6 +3626,28 @@ def get_presets() -> List[Dict[str, Any]]:
             "payload": TITAN_OMEGA_4_V1,
             "notes": "قالب 🏆 TITAN-OMEGA_5A (المعرّف التقني titan_omega4_v1 لتوافق كامل مع المنظومة والواجهة) مفعّل حيّاً الآن على مستوى المنظومة كلها.",
         },
+        # 🔥 TITAN-OMEGA-RSI3D — الذراع الثاني الموازي الحيّ (RSI(14) 3D > 50 فقط · مع OMEGA_5A = +3,741.48%!)
+        {
+            "id": "titan_omega_rsi3d_v1",
+            "title": "🔥 TITAN-OMEGA-RSI3D (الذراع الثاني الحيّ لـ DUAL · RSI 3D>50 فقط · +1,647.29% صافي) — ZERO FEE",
+            "description": "الاستراتيجية المستقلة المفعّلة حيّاً بجوار 🏆 TITAN-OMEGA_5A لتشكيل المركزين المتوازيين (DUAL = +3,741.48% صافي): "
+                           "تستبدل شرط ماكد 3d (6/13/4) فقط بشرط RSI(14) 3D الحيّ المطابق لـ TradingView > 50 (بلا مقارنة RSI 1W وبلا ZZ 5m)، "
+                           "مع بقاء كامل شروط ودروع وخروج TITAN-OMEGA_5A الستة وتبريد SIG_CD 12س المستقل تماماً.",
+            "source": "اعتماد صاحب القرار (2026-12-28 · إثبات BacktestEngine المتسلسل الحقيقي على 65 عملة × 403.6 يوم)",
+            "reference_result": "🔥 نتائج الذراع الثاني منفرداً (65 عملة · 403.6 يوم): +1,647.29% صافي (+1,840.69% خام) · 967 صفقة (WR 53.3%) · PF 2.303 · 72 صاروخ R15 · 48 صاروخ R20 · ومع OMEGA_5A = +3,741.48% صافي!",
+            "payload": TITAN_OMEGA_RSI3D_V1,
+            "notes": "مفعّلة حيّاً الآن بجوار 🏆 TITAN-OMEGA_5A على مستوى المنظومة كلها بتبريد SIG_CD 12س مستقل تماماً.",
+        },
+        # ⚡ TITAN-OMEGA-DUAL — المركزان المتوازيان معاً على شارت باك-تست واحد (+3,741.48% صافي · PF 2.392!)
+        {
+            "id": "titan_omega_dual_v1",
+            "title": "⚡ TITAN-OMEGA-DUAL (المركزان المتوازيان معاً · +3,741.48% صافي · PF 2.39 · 158 صاروخ) — ZERO FEE",
+            "description": "قالب الباك-تست الموحّد للمركزين المتوازيين على شارت واحد: الذراع الأول 🏆 TITAN-OMEGA_5A ([OMEGA-MACD-3D]) + الذراع الثاني 🔥 TITAN-OMEGA-RSI3D ([OMEGA-RSI-3D > 50 فقط]) بتبريد SIG_CD 12س مستقل لكل ذراع وبلا ZZ 5m.",
+            "source": "اعتماد صاحب القرار (2026-12-28 · إثبات BacktestEngine المتسلسل الحقيقي على 65 عملة × 403.6 يوم)",
+            "reference_result": "⚡ نتائج DUAL المثبتة (65 عملة · 403.6 يوم): +3,741.48% صافي (+4,164.28% خام) · 2,114 صفقة (WR 53.1%) · PF 2.392 · 158 صاروخ R15 · 106 صاروخ R20 · 53/65 رابحة · محفظة S20c +200.7% بـ MDD 9.01% و Calmar 18.94.",
+            "payload": TITAN_OMEGA_DUAL_V1,
+            "notes": "يحاكي تماماً العمل الحي المتوازي للاستراتيجيتين المنفصلتين 🏆 TITAN-OMEGA_5A و 🔥 TITAN-OMEGA-RSI3D على شارت واحد.",
+        },
         # 📦 TITAN-PRIME V4.6-6M (5/6) — مرجع مؤرشف (استُبدلت حيّاً بـ TITAN-OMEGA_4)
         {
             "id": "titan_prime_6m5_v1",
@@ -3556,6 +3674,21 @@ def get_presets() -> List[Dict[str, Any]]:
                                 "إجمالي 22 عملة = +794.43% خام (+542.23% صافي) · 1,261 صفقة (780W/481L · WR 61.86%) · PF 1.53 · MDD 4.36% · 21/22 عملة رابحة خام.",
             "payload": TITAN_SCALP_34_V1,
             "notes": "قالب ⚡ TITAN-SCALP 3/4 المفعّل حيّاً الآن بجوار TITAN-6M-5/6 بقرارات ومراكز مستقلة تماماً.",
+        },
+        # 🛡️ RM1-OMEGA — البطل المطوّر المستقل لمسار RM1 (+1,172.07% صافي · PF 2.05 · Calmar 5.12!)
+        {
+            "id": "rm1_omega_v1",
+            "title": "🛡️ RM1-OMEGA (+1,172.07% صافي · PF 2.05 · WR 54.1% · Calmar 5.12) — ZERO FEE",
+            "description": "النسخة المطوّرة والمستقلة والمفعّلة حيّاً لمسار RM1 (بجوار RM1-p25 V2 دون أي تعديل عليها): "
+                           "نواة RM1-p25 V2 + درع A1 (ADX 1h مغلق <34 مع صعود 6س >12% + تبريد 12س) + درع S1 (سيولة <1.05 مع RSI 3D>55 وقفل BAR_B 6س + تبريد 12س) "
+                           "+ درع S2 (RVOL 1h<1.30 مع ATR% 1h>2.80% بلا تبريد 0h CD) + بنود O4_NONBTC (بلا BTC_BLEED) "
+                           "+ قاع حماية الأرباح E2 بطبقتين (+14%→+6% و +18%→+10%).",
+            "source": "اعتماد صاحب القرار (2026-12-28 · إثبات BacktestEngine المتسلسل الحقيقي على 65 عملة × 403.6 يوم)",
+            "reference_result": "🛡️ نتائج RM1-OMEGA المثبتة (65 عملة · 403.6 يوم): +1,172.07% صافي (+486.72% / +71% فوق RM1-p25 V2!) · "
+                                "752 صفقة (-244 صفقة فخ · WR 54.1%) · PF 2.048 · H1 +171.2% (كان -69.9%!) · H2 +1,000.9% · "
+                                "50/64 عملة تحسّنت (boot_p=0.0000) · محفظة S20c +58.2% بـ MDD 10.04% و Calmar 5.12 (3.12×!).",
+            "payload": RM1_OMEGA_V1,
+            "notes": "مفعّلة حيّاً الآن كاستراتيجية مستقلة بجوار RM1-p25 V2 و TITAN-OMEGA_5A و TITAN-OMEGA-RSI3D على مستوى المنظومة كلها.",
         },
         # 🛡️ RM1-P25 V2 (A5_UltraClean_V2) — بطل المسار (أ) المعتمد حيّاً (+385.77% خام / +345.37% صافي · PF 2.33 · MDD 2.91%!)
         {

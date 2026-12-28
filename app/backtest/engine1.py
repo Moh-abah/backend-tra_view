@@ -667,8 +667,172 @@ class BacktestEngine:
             "symbols_performance": sym_perf if sym_perf else res_a.symbols_performance,
         })
 
+    async def _run_titan_omega_dual_unified(self, config: BacktestConfig, on_progress=None) -> BacktestResult:
+        """✅ TITAN-OMEGA-DUAL الموحّد (+3,741.48% صافي · PF 2.392 على 65 عملة):
+        تشغيل المركزين المتوازيين المستقلّين في شارت ونتيجة واحدة:
+          • الذراع 1 [OMEGA-MACD-3D]: 🏆 TITAN-OMEGA_5A الكاملة (تُبقي 4h_6_13_4 و 3d_6_13_4 وكل الدروع).
+          • الذراع 2 [OMEGA-RSI-3D] : 🔥 TITAN-OMEGA-RSI3D (تُعفي 3d_6_13_4 فقط وتستبدله بـ RSI(14) 3D > 50 فقط).
+        لكل ذراع قفل SIG_CD 12س مستقل تماماً، وتُدمج الصفقات ومنحنى الرصيد ومؤشر RSI 3D على شارت واحد."""
+        import copy as _cp
+
+        t_start = datetime.utcnow()
+        d_base = config.model_dump()
+        d_base["titan_omega_dual_enabled"] = False
+        d_base["titan_rsi3d_dual_enabled"] = False
+
+        # الذراع 1: TITAN-OMEGA_5A كما هي 100% بت-بت
+        d_a = _cp.deepcopy(d_base)
+        d_a["rsi_3d_1w_gate_enabled"] = False
+
+        # الذراع 2: TITAN-OMEGA-RSI3D (إزالة 3d_6_13_4 فقط + تفعيل RSI(14) 3D > 50 دون مقارنة 1W)
+        d_b = _cp.deepcopy(d_base)
+        d_b["macd_matrix_entry_rules"] = [
+            r for r in (d_base.get("macd_matrix_entry_rules") or [])
+            if not (isinstance(r, dict) and r.get("left") == "3d_6_13_4")
+        ]
+        d_b["rsi_3d_1w_gate_enabled"] = True
+        d_b["rsi_3d_require_gt_1w"] = False
+
+        res_a = await self.run_backtest(BacktestConfig(**d_a), on_progress=on_progress)
+        res_b = await self.run_backtest(BacktestConfig(**d_b), on_progress=on_progress)
+
+        try:
+            _rsi_exp_map = getattr(self, "_last_rsi_3d_1w_export_by_symbol", None) or {}
+            if _rsi_exp_map and (res_a.visual_candles or []):
+                _rsi_lookup = {}
+                for _sym_k, _tup in _rsi_exp_map.items():
+                    _ts_arr, _r3_arr = _tup[0], _tup[1]
+                    _r1w_arr = _tup[2] if len(_tup) > 2 else None
+                    _rsi_lookup[_sym_k] = {
+                        int(_ts_arr[_idx]): (_r3_arr[_idx], (_r1w_arr[_idx] if _r1w_arr is not None else None))
+                        for _idx in range(len(_ts_arr))
+                    }
+                _fallback_sym = next(iter(_rsi_lookup.keys()), None)
+                for _vc in res_a.visual_candles:
+                    _sym_vc = getattr(_vc, "symbol", None) or _fallback_sym
+                    _tmap = _rsi_lookup.get(_sym_vc)
+                    _ts_vc = getattr(_vc, "timestamp", None)
+                    if not _tmap or _ts_vc is None:
+                        continue
+                    _ts_ms = int(pd.Timestamp(_ts_vc).value // 10**6)
+                    _pair = _tmap.get(_ts_ms)
+                    if _pair is not None:
+                        if _vc.indicators is None:
+                            _vc.indicators = {}
+                        if _pair[0] is not None:
+                            _vc.indicators["ind_lmr_rsi_3d_value"] = _pair[0]
+                        if _pair[1] is not None:
+                            _vc.indicators["ind_lmr_rsi_1w_value"] = _pair[1]
+        except Exception as _om_rsi_exc:
+            logger.warning(f"TITAN-OMEGA-DUAL visual_candles RSI merge warning: {_om_rsi_exc}")
+        finally:
+            if hasattr(self, "_last_rsi_3d_1w_export_by_symbol"):
+                try:
+                    del self._last_rsi_3d_1w_export_by_symbol
+                except Exception:
+                    pass
+
+        merged_trades = []
+        for tr in (res_a.trades or []):
+            t_copy = tr.model_copy(deep=True)
+            t_copy.id = f"{tr.id}-M3D"
+            t_copy.exit_reason = f"[OMEGA-MACD-3D] {tr.exit_reason or ''}".strip()
+            merged_trades.append(t_copy)
+        for tr in (res_b.trades or []):
+            t_copy = tr.model_copy(deep=True)
+            t_copy.id = f"{tr.id}-RSI3D"
+            t_copy.exit_reason = f"[OMEGA-RSI-3D] {tr.exit_reason or ''}".strip()
+            merged_trades.append(t_copy)
+        merged_trades.sort(key=lambda t: t.entry_time)
+
+        merged_points = []
+        for pt in (res_a.trade_points or []):
+            p2 = dict(pt)
+            p2["reason"] = f"[OMEGA-MACD-3D] {p2.get('reason') or ''}".strip()
+            merged_points.append(p2)
+        for pt in (res_b.trade_points or []):
+            p2 = dict(pt)
+            p2["reason"] = f"[OMEGA-RSI-3D] {p2.get('reason') or ''}".strip()
+            merged_points.append(p2)
+        merged_points.sort(key=lambda p: p.get("timestamp") or 0)
+
+        init_cap = float(config.initial_capital or 1000.0)
+        tot_pnl = sum(float(t.pnl or 0.0) for t in merged_trades)
+        tot_pnl_pct = sum(float(t.pnl_percentage or 0.0) for t in merged_trades)
+        final_cap = init_cap + tot_pnl
+        n_tr = len(merged_trades)
+        wins = [t for t in merged_trades if float(t.pnl or 0.0) > 0.0]
+        losses = [t for t in merged_trades if float(t.pnl or 0.0) <= 0.0]
+        n_w, n_l = len(wins), len(losses)
+        wr = (100.0 * n_w / n_tr) if n_tr > 0 else 0.0
+        gw = sum(float(t.pnl or 0.0) for t in wins)
+        gl = abs(sum(float(t.pnl or 0.0) for t in losses))
+        pf = (gw / gl) if gl > 1e-9 else (None if gw > 0 else 0.0)
+        avg_w = (gw / n_w) if n_w > 0 else 0.0
+        avg_l = (sum(float(t.pnl or 0.0) for t in losses) / n_l) if n_l > 0 else 0.0
+        max_w = max((float(t.pnl or 0.0) for t in wins), default=0.0)
+        max_l = min((float(t.pnl or 0.0) for t in losses), default=0.0)
+
+        eq_val = init_cap
+        pk_val = init_cap
+        max_dd_pct = 0.0
+        eq_curve = []
+        dd_curve = []
+        for tr in sorted(merged_trades, key=lambda t: t.exit_time or t.entry_time):
+            eq_val += float(tr.pnl or 0.0)
+            if eq_val > pk_val:
+                pk_val = eq_val
+            dd_p = ((pk_val - eq_val) / pk_val * 100.0) if pk_val > 0 else 0.0
+            if dd_p > max_dd_pct:
+                max_dd_pct = dd_p
+            ts_iso = (tr.exit_time or tr.entry_time).isoformat()
+            eq_curve.append({"timestamp": ts_iso, "equity": round(eq_val, 4), "value": round(eq_val, 4)})
+            dd_curve.append({"timestamp": ts_iso, "drawdown_percent": round(dd_p, 4)})
+
+        sym_perf = {}
+        for tr in merged_trades:
+            sp = sym_perf.setdefault(tr.symbol, {"trades": 0, "winning_trades": 0, "losing_trades": 0, "total_pnl": 0.0, "total_pnl_percent": 0.0})
+            sp["trades"] += 1
+            if float(tr.pnl or 0.0) > 0:
+                sp["winning_trades"] += 1
+            else:
+                sp["losing_trades"] += 1
+            sp["total_pnl"] = round(sp["total_pnl"] + float(tr.pnl or 0.0), 4)
+            sp["total_pnl_percent"] = round(sp["total_pnl_percent"] + float(tr.pnl_percentage or 0.0), 4)
+
+        exec_sec = (datetime.utcnow() - t_start).total_seconds()
+        return res_a.model_copy(update={
+            "id": str(uuid.uuid4()),
+            "config": config,
+            "execution_time_seconds": round(exec_sec, 2),
+            "timestamp": datetime.utcnow(),
+            "trades": merged_trades,
+            "trade_points": merged_points,
+            "initial_capital": init_cap,
+            "final_capital": round(final_cap, 4),
+            "total_pnl": round(tot_pnl, 4),
+            "total_pnl_percent": round(tot_pnl_pct, 4),
+            "total_pnl_percent_on_initial": round((tot_pnl / init_cap * 100.0) if init_cap > 0 else 0.0, 4),
+            "total_trades": n_tr,
+            "winning_trades": n_w,
+            "losing_trades": n_l,
+            "win_rate": round(wr, 2),
+            "profit_factor": round(pf, 3) if pf is not None else None,
+            "max_drawdown_percent": round(max_dd_pct, 3),
+            "avg_winning_trade": round(avg_w, 4),
+            "avg_losing_trade": round(avg_l, 4),
+            "largest_winning_trade": round(max_w, 4),
+            "largest_losing_trade": round(max_l, 4),
+            "equity_curve": eq_curve if eq_curve else res_a.equity_curve,
+            "drawdown_curve": dd_curve if dd_curve else res_a.drawdown_curve,
+            "symbols_performance": sym_perf if sym_perf else res_a.symbols_performance,
+        })
+
     async def run_backtest(self, config: BacktestConfig, on_progress=None) -> BacktestResult:  
         start_time = datetime.utcnow()
+        # ✅ TITAN-OMEGA-DUAL: تشغيل موحّد لمركزين متوازيين (TITAN-OMEGA_5A + TITAN-OMEGA-RSI3D)
+        if bool(getattr(config, "titan_omega_dual_enabled", False)):
+            return await self._run_titan_omega_dual_unified(config, on_progress=on_progress)
         # ✅ TITAN-RSI3D-DUAL: تشغيل موحّد لمركزين متوازيين (MACD 3D 6/13/4 > 0 و RSI 3D > 50 & > RSI 1W)
         # في استراتيجية واحدة وشارت واحد ونتيجة واحدة (لا يؤثر نهائياً على أي استراتيجية أخرى!)
         if bool(getattr(config, "titan_rsi3d_dual_enabled", False)):
@@ -2660,11 +2824,14 @@ class BacktestEngine:
                     start_date=_r3_start - timedelta(days=200), end_date=_r3_end,
                     market=getattr(config, "market", "crypto"),
                 )
-                _df_1w = await _fetch_fn(
-                    symbol=symbol, timeframe="1w",
-                    start_date=_r3_start - timedelta(days=450), end_date=_r3_end,
-                    market=getattr(config, "market", "crypto"),
-                )
+                _rsi_3d_req_1w = bool(getattr(config, "rsi_3d_require_gt_1w", True))
+                _df_1w = None
+                if _rsi_3d_req_1w:
+                    _df_1w = await _fetch_fn(
+                        symbol=symbol, timeframe="1w",
+                        start_date=_r3_start - timedelta(days=450), end_date=_r3_end,
+                        market=getattr(config, "market", "crypto"),
+                    )
                 def _mk_htf_rsi_tv3d(hdf_1d):
                     b_st, b_cl = tv_multiday_buckets_np(_r3_ts_ms, 3)
                     ch = np.empty(_r3_n, dtype=bool); ch[0] = True; ch[1:] = b_st[1:] != b_st[:-1]
@@ -2708,20 +2875,25 @@ class BacktestEngine:
                             mc = np.concatenate([hcl[pre], mc])
                     return ms, ms + step_ms, mc
                 _s3, _ct3, _bc3 = _mk_htf_rsi_tv3d(_df_1d_for_3d)
-                _s1w, _ct1w, _bc1w = _mk_htf_rsi(_df_1w, 7 * 86_400_000, 3 * 86_400_000)
                 _rv3 = _live_rsi_projection(_r3_ts_ms, _r3_c, 60_000, _s3, _ct3, _bc3, 14, 6, 2.0, True)["value"]
-                _rv1w = _live_rsi_projection(_r3_ts_ms, _r3_c, 60_000, _s1w, _ct1w, _bc1w, 14, 14, 2.0, True)["value"]
                 _rv3_arr_for_vc = _rv3
-                _rsi3_ok = np.isfinite(_rv3) & np.isfinite(_rv1w) & (_rv3 > 50.0) & (_rv3 > _rv1w)
+                if _rsi_3d_req_1w:
+                    _s1w, _ct1w, _bc1w = _mk_htf_rsi(_df_1w, 7 * 86_400_000, 3 * 86_400_000)
+                    _rv1w = _live_rsi_projection(_r3_ts_ms, _r3_c, 60_000, _s1w, _ct1w, _bc1w, 14, 14, 2.0, True)["value"]
+                    _rsi3_ok = np.isfinite(_rv3) & np.isfinite(_rv1w) & (_rv3 > 50.0) & (_rv3 > _rv1w)
+                    _rv1w_list = [round(float(x), 4) if np.isfinite(x) else None for x in _rv1w]
+                else:
+                    _rsi3_ok = np.isfinite(_rv3) & (_rv3 > 50.0)
+                    _rv1w_list = [None] * _r3_n
                 _rsi_3d_1w_blocked_mask = ~_rsi3_ok
-                # ✅ تصدير سلسلتي RSI 3D و RSI 1W الحيتين داخل visual_candles للرسم في شارت الباك-تست
+                # ✅ تصدير سلسلتي RSI 3D (و RSI 1W عند الحاجة) الحيتين داخل visual_candles للرسم في شارت الباك-تست
                 _rv3_list = [round(float(x), 4) if np.isfinite(x) else None for x in _rv3]
-                _rv1w_list = [round(float(x), 4) if np.isfinite(x) else None for x in _rv1w]
                 _r3_ts_ms_cache = _r3_ts_ms
                 _rv3_list_cache = _rv3_list
                 _rv1w_list_cache = _rv1w_list
                 _mm_export_series["ind_lmr_rsi_3d_value"] = _rv3_list
-                _mm_export_series["ind_lmr_rsi_1w_value"] = _rv1w_list
+                if _rsi_3d_req_1w:
+                    _mm_export_series["ind_lmr_rsi_1w_value"] = _rv1w_list
                 try:
                     _rsi_cache_map = getattr(self, "_last_rsi_3d_1w_export_by_symbol", None)
                     if not isinstance(_rsi_cache_map, dict):
@@ -2840,6 +3012,12 @@ class BacktestEngine:
         _omega4_e2_arm_mult: float = 1.0 + float(getattr(config, "omega4_e2_arm_mfe_pct", 18.0) or 18.0) / 100.0
         _omega4_e2_lock_mult: float = 1.0 + float(getattr(config, "omega4_e2_lock_sl_pct", 9.0) or 9.0) / 100.0
         _omega4_e2_lock_pct_lbl: float = float(getattr(config, "omega4_e2_lock_sl_pct", 9.0) or 9.0)
+        _o4_e2_t1_arm_raw = getattr(config, "omega4_e2_tier1_arm_mfe_pct", None)
+        _o4_e2_t1_lock_raw = getattr(config, "omega4_e2_tier1_lock_sl_pct", None)
+        _omega4_e2_t1_on: bool = bool(_omega4_e2_on and _o4_e2_t1_arm_raw is not None and _o4_e2_t1_lock_raw is not None)
+        _omega4_e2_t1_arm_mult: float = (1.0 + float(_o4_e2_t1_arm_raw) / 100.0) if _omega4_e2_t1_on else 1e9
+        _omega4_e2_t1_lock_mult: float = (1.0 + float(_o4_e2_t1_lock_raw) / 100.0) if _omega4_e2_t1_on else 0.0
+        _omega4_e2_t1_lock_pct_lbl: float = float(_o4_e2_t1_lock_raw) if _omega4_e2_t1_on else 0.0
         if _omega4_guards_on and len(data) > 0:
             try:
                 from app.services.indicators.omega4_guards import build_backtest_omega4_bundle
@@ -2869,6 +3047,15 @@ class BacktestEngine:
                         _o4_3d_rows = (_o4_3d_ctx or {}).get("3d")
                     except Exception:
                         _o4_3d_rows = None
+                _o4_1h_rows = None
+                if bool(getattr(config, "omega4_rm1_a1_enabled", False)) or bool(getattr(config, "omega4_rm1_s2_enabled", False)):
+                    _o4_1h_rows = (_mm_htf_ctx or {}).get("1h")
+                    if not _o4_1h_rows:
+                        try:
+                            _o4_1h_ctx = await self._fetch_macd_matrix_htf_candles(symbol, config, ["1h"])
+                            _o4_1h_rows = (_o4_1h_ctx or {}).get("1h")
+                        except Exception:
+                            _o4_1h_rows = None
                 _o4_df_ind = full_calculated_data if full_calculated_data is not None else data
                 _o4_ppdd_on = (
                     pd.to_numeric(_o4_df_ind["ind_ppdd_gate_on"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64) > 0.5
@@ -2908,6 +3095,14 @@ class BacktestEngine:
                     btc_bleed_v2_enabled=bool(getattr(config, "omega4_btc_bleed_v2_enabled", True)),
                     ex4_exempt_enabled=bool(getattr(config, "omega4_ex4_exempt_enabled", True)),
                     bar_b_hysteresis_enabled=bool(getattr(config, "omega4_bar_b_hysteresis_enabled", True)),
+                    l_arr=np.asarray(low_prices, dtype=np.float64),
+                    htf_1h_rows=_o4_1h_rows,
+                    rm1_a1_enabled=bool(getattr(config, "omega4_rm1_a1_enabled", False)),
+                    rm1_a1_adx_max=float(getattr(config, "omega4_rm1_a1_adx_max", 34.0) or 34.0),
+                    rm1_a1_ru6h_min=float(getattr(config, "omega4_rm1_a1_ru6h_min", 12.0) or 12.0),
+                    rm1_s2_enabled=bool(getattr(config, "omega4_rm1_s2_enabled", False)),
+                    rm1_s2_rvol_max=float(getattr(config, "omega4_rm1_s2_rvol_max", 1.30) or 1.30),
+                    rm1_s2_atr1h_min=float(getattr(config, "omega4_rm1_s2_atr1h_min", 2.80) or 2.80),
                 )
                 _mm_export_series["ind_omega4_blocked"] = [1.0 if bool(x) else 0.0 for x in _omega4_bundle["bar_blocked"]]
                 _mm_export_series["ind_omega4_b1_vr"] = [round(float(x), 3) if np.isfinite(x) else None for x in _omega4_bundle["b1_vr"]]
@@ -4829,16 +5024,25 @@ class BacktestEngine:
                     if _main_step_sl is not None and (_eff_sl is None or _main_step_sl > _eff_sl):
                         _eff_sl = _main_step_sl
                         _is_step_sl = True
-                    # ✅ TITAN-OMEGA_4 (E2_18_9): يُفحص بالقمة المسجلة قبل شمعة i حصراً (صفر استشراف داخل نفس الشمعة!)
-                    if _omega4_e2_on and entry_price > 0.0 and trail_peak >= entry_price * _omega4_e2_arm_mult:
-                        _e2_floor_sl = entry_price * _omega4_e2_lock_mult
-                        if _eff_sl is None or _e2_floor_sl > _eff_sl:
-                            _eff_sl = _e2_floor_sl
-                            _is_e2_floor_sl = True
+                    # ✅ TITAN-OMEGA_4 / RM1-OMEGA: قاع حماية الأرباح E2 (طبقة واحدة أو طبقتان 14→+6% و 18→+10%) بالقمة السابقة حصراً!
+                    _e2_hit_lbl = _omega4_e2_lock_pct_lbl
+                    if _omega4_e2_on and entry_price > 0.0:
+                        if trail_peak >= entry_price * _omega4_e2_arm_mult:
+                            _e2_floor_sl = entry_price * _omega4_e2_lock_mult
+                            if _eff_sl is None or _e2_floor_sl > _eff_sl:
+                                _eff_sl = _e2_floor_sl
+                                _is_e2_floor_sl = True
+                                _e2_hit_lbl = _omega4_e2_lock_pct_lbl
+                        elif _omega4_e2_t1_on and trail_peak >= entry_price * _omega4_e2_t1_arm_mult:
+                            _e2_floor_sl = entry_price * _omega4_e2_t1_lock_mult
+                            if _eff_sl is None or _e2_floor_sl > _eff_sl:
+                                _eff_sl = _e2_floor_sl
+                                _is_e2_floor_sl = True
+                                _e2_hit_lbl = _omega4_e2_t1_lock_pct_lbl
                     if _eff_sl is not None and low_price <= _eff_sl:
                         exit_price = _eff_sl
                         exit_reason = (
-                            f"OMEGA4 E2 Profit Floor (+{_omega4_e2_lock_pct_lbl:g}%)"
+                            f"OMEGA E2 Profit Floor (+{_e2_hit_lbl:g}%)"
                             if _is_e2_floor_sl
                             else (
                                 (f"TP Step SL (TP{_main_tp_hits - 1})" if _main_tp_hits >= 2 else "TP Step SL (BE 0%)")

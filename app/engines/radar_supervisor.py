@@ -848,9 +848,9 @@ class RadarSupervisor:
 
     #: حلقات الوضع الجديد: 1m (p200 يحتاج ~1200) · 1h=800 (EMA200+RSI) ·
     #: 4h=220 · 1d=200 (إحماء 180 يوماً) · 3d=80 (إحماء 240 يوماً)
-    # ✅ HOT-SNIPER-TURBO2 + TITAN-1W-RING1 + TITAN-OMEGA4-WINDOWS1:
-    # 1m=3500 (2.43 يوم) · 1h=800 · 4h=220 · 1d=200 · 3d=120 (360 يوم لإحماء RSI(14) 3d بدقة!) · 1w=100
-    RM1_RING_SIZES = {"1m": 3500, "1h": 800, "4h": 220, "1d": 200, "3d": 120, "1w": 100}
+    # ✅ HOT-SNIPER-TURBO2 + TITAN-1W-RING1 + TITAN-OMEGA4-WINDOWS1 + RM1-OMEGA-D1-240:
+    # 1m=3500 (2.43 يوم) · 1h=800 · 4h=220 · 1d=240 (توحيد كامل مع الباك-تست وRSI 3D) · 3d=120 · 1w=100
+    RM1_RING_SIZES = {"1m": 3500, "1h": 800, "4h": 220, "1d": 240, "3d": 120, "1w": 100}
 
     def _ring_size_for_rm1(self, timeframe: str, s) -> int:
         if timeframe == s.gate1_timeframe:
@@ -2054,7 +2054,7 @@ class RadarSupervisor:
                         _c1h_r, _c4h_r, _c1d_r, _c3d_r, _c1w_r = await asyncio.gather(
                             self._ensure_ring_rm1(sym, "1h", min_candles=750, fetcher=self._hot_fetcher, settings=s),
                             self._ensure_ring_rm1(sym, "4h", min_candles=190, fetcher=self._hot_fetcher, settings=s),
-                            self._ensure_ring_rm1(sym, "1d", min_candles=185, fetcher=self._hot_fetcher, settings=s),
+                            self._ensure_ring_rm1(sym, "1d", min_candles=240, fetcher=self._hot_fetcher, settings=s),
                             self._ensure_ring_rm1(sym, "3d", min_candles=110, fetcher=self._hot_fetcher, settings=s),
                             self._ensure_ring_rm1(sym, "1w", min_candles=90, fetcher=self._hot_fetcher, settings=s),
                         )

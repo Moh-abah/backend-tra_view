@@ -890,9 +890,17 @@ class BacktestConfig(BaseModel):
     omega4_e1_min_hours: float = Field(24.0, ge=1.0, le=240.0)
     omega4_e1_max_mfe_pct: float = Field(2.0, ge=0.0, le=20.0)
     omega4_e1_max_pnl_pct: float = Field(-2.5, ge=-20.0, le=0.0)
-    omega4_e2_profit_floor_enabled: bool = Field(False, description="TITAN-OMEGA_4: قاع حماية الأرباح E2_18_9 (بلوغ MFE >= +18% يرفع الستوب الحامي إلى +9%).")
+    omega4_e2_profit_floor_enabled: bool = Field(False, description="TITAN-OMEGA_4 / RM1-OMEGA: قاع حماية الأرباح E2 (بلوغ MFE >= +18% يرفع الستوب الحامي إلى +9% أو +10% مع طبقة أولى اختيارية +14%→+6%).")
     omega4_e2_arm_mfe_pct: float = Field(18.0, ge=5.0, le=200.0)
     omega4_e2_lock_sl_pct: float = Field(9.0, ge=0.5, le=100.0)
+    omega4_e2_tier1_arm_mfe_pct: Optional[float] = Field(None, ge=5.0, le=200.0, description="RM1-OMEGA: الطبقة الأولى الاختيارية لقاع الربح E2 (مثلاً +14% يرفع الستوب إلى +6%).")
+    omega4_e2_tier1_lock_sl_pct: Optional[float] = Field(None, ge=0.5, le=100.0, description="RM1-OMEGA: مستوى قفل الطبقة الأولى لقاع الربح E2 (مثلاً +6%).")
+    omega4_rm1_a1_enabled: bool = Field(False, description="RM1-OMEGA: بند A1 (Wilder ADX 1h مغلق < 34 مع صعود 6س > 12% + تبريد SIG_CD 12س).")
+    omega4_rm1_a1_adx_max: float = Field(34.0, ge=5.0, le=80.0)
+    omega4_rm1_a1_ru6h_min: float = Field(12.0, ge=1.0, le=100.0)
+    omega4_rm1_s2_enabled: bool = Field(False, description="RM1-OMEGA: بند S2 (RVOL 1h < 1.30 مع ATR% 1h مغلق > 2.80% — بلا تبريد 0h CD وبلا BAR_B).")
+    omega4_rm1_s2_rvol_max: float = Field(1.30, ge=0.1, le=10.0)
+    omega4_rm1_s2_atr1h_min: float = Field(2.80, ge=0.2, le=20.0)
     # ✅ MIN-QV24H-GATE1 + ORDERBOOK-DEPTH-2PCT-GATE1 (معطّلان افتراضياً وقابلان للتبديل والتخصيص):
     quote_vol_gate_enabled: Optional[bool] = Field(
         None,
@@ -912,14 +920,22 @@ class BacktestConfig(BaseModel):
         ge=0.0,
         description="ORDERBOOK-DEPTH-2PCT-GATE1: الحد الأدنى لعمق دفتر الأوامر ±2% بالدولار على كل جانب منفرداً (مثلاً 100,000).",
     )
-    # ✅ RSI-3D-1W-GATE1 + TITAN-RSI3D-DUAL (استراتيجية مستنسخة مستقلة — معطّل افتراضياً = بت-بت):
+    # ✅ RSI-3D-1W-GATE1 + TITAN-RSI3D-DUAL + TITAN-OMEGA-DUAL (معطّلات افتراضياً = بت-بت):
     rsi_3d_1w_gate_enabled: bool = Field(
         False,
-        description="RSI-3D-1W-GATE1: اشتراط أن يكون RSI(14) 3D الحي اللحظي > 50 وفوق RSI(14) 1W الحي اللحظي لحظة الدخول.",
+        description="RSI-3D-1W-GATE1: اشتراط أن يكون RSI(14) 3D الحي اللحظي > 50 (وفوق RSI(14) 1W عند تفعيل rsi_3d_require_gt_1w) لحظة الدخول.",
+    )
+    rsi_3d_require_gt_1w: bool = Field(
+        True,
+        description="RSI-3D-GATE: عند True يشترط RSI 3D > RSI 1W (السلوك التاريخي لـ TITAN-RSI3D-DUAL)، وعند False يكتفي بـ RSI(14) 3D > 50 فقط (كما في TITAN-OMEGA-RSI3D و TITAN-OMEGA-DUAL).",
     )
     titan_rsi3d_dual_enabled: bool = Field(
         False,
         description="TITAN-RSI3D-DUAL: تشغيل المركزين المتوازيين داخل استراتيجية واحدة (MACD 3D 6/13/4 > 0 و RSI 3D > 50 & > RSI 1W) ودمجهما في شارت ونتيجة واحدة.",
+    )
+    titan_omega_dual_enabled: bool = Field(
+        False,
+        description="TITAN-OMEGA-DUAL: تشغيل المركزين المتوازيين في شارت ونتيجة واحدة: الذراع 1 TITAN-OMEGA_5A (MACD 3D 6/13/4) + الذراع 2 TITAN-OMEGA-RSI3D (RSI(14) 3D > 50 فقط) بتبريد SIG_CD 12س مستقل لكل ذراع.",
     )
     # غير مقروء من أي محرك — يُحفظ كما أُرسل فقط (null عند الغياب)
     max_daily_loss_percent: Optional[float] = Field(None, ge=0.1, le=50.0)

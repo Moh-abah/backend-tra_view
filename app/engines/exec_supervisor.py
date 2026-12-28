@@ -1421,6 +1421,11 @@ class ExecSupervisor:
             pos_e2_on = bool(rp.get("e2_profit_floor_enabled", False))
             pos_e2_arm_pct = float(rp.get("e2_arm_mfe_pct", 18.0) or 18.0)
             pos_e2_lock_pct = float(rp.get("e2_lock_sl_pct", 9.0) or 9.0)
+            _e2_t1_arm_raw = rp.get("e2_tier1_arm_mfe_pct")
+            _e2_t1_lock_raw = rp.get("e2_tier1_lock_sl_pct")
+            pos_e2_t1_on = bool(pos_e2_on and _e2_t1_arm_raw is not None and _e2_t1_lock_raw is not None)
+            pos_e2_t1_arm_pct = float(_e2_t1_arm_raw) if pos_e2_t1_on else 1e9
+            pos_e2_t1_lock_pct = float(_e2_t1_lock_raw) if pos_e2_t1_on else 0.0
             pos_e1_on = bool(rp.get("e1_zombie_exit_enabled", False))
             pos_e1_min_h = float(rp.get("e1_min_hours", 24.0) or 24.0)
             pos_e1_max_mfe = float(rp.get("e1_max_mfe_pct", 2.0) or 2.0)
@@ -1467,10 +1472,21 @@ class ExecSupervisor:
             pnl_pct = ((float(live_price) / avg_price) - 1.0) * 100.0
             be_locked = bool(rs.get("be_locked") or (pos_be_enabled and len(tp_hits) > 0))
             be_stop_price = round(avg_price * (1.0 + pos_be_offset / 100.0), 10) if be_locked else None
-            # ✅ TITAN-OMEGA_4 (E2_18_9): تسليح قاع الربح (+9%) بالقمة السابقة حصراً (صفر استشراف داخل نفس النبضة!)
-            e2_armed_prior = bool(rs.get("e2_floor_armed") or (pos_e2_on and prev_peak_price >= avg_price * (1.0 + pos_e2_arm_pct / 100.0)))
-            e2_armed_now = bool(e2_armed_prior or (pos_e2_on and peak_price >= avg_price * (1.0 + pos_e2_arm_pct / 100.0)))
-            e2_floor_price = round(avg_price * (1.0 + pos_e2_lock_pct / 100.0), 10) if e2_armed_now else None
+            # ✅ TITAN-OMEGA_4 / RM1-OMEGA: تسليح قاع الربح E2 (طبقة واحدة 18→9 أو طبقتان 14→6 و 18→10) بالقمة السابقة حصراً!
+            _prev_e2_tier = int(rs.get("e2_tier_active") or (2 if rs.get("e2_floor_armed") else 0))
+            _e2_t2_prior = bool(_prev_e2_tier >= 2 or (pos_e2_on and prev_peak_price >= avg_price * (1.0 + pos_e2_arm_pct / 100.0)))
+            _e2_t1_prior = bool(pos_e2_t1_on and (_prev_e2_tier >= 1 or prev_peak_price >= avg_price * (1.0 + pos_e2_t1_arm_pct / 100.0)))
+            e2_armed_prior = bool(_e2_t2_prior or _e2_t1_prior)
+            _e2_t2_now = bool(_e2_t2_prior or (pos_e2_on and peak_price >= avg_price * (1.0 + pos_e2_arm_pct / 100.0)))
+            _e2_t1_now = bool(pos_e2_t1_on and (_e2_t1_prior or peak_price >= avg_price * (1.0 + pos_e2_t1_arm_pct / 100.0)))
+            e2_armed_now = bool(_e2_t2_now or _e2_t1_now)
+            e2_tier_now = 2 if _e2_t2_now else (1 if _e2_t1_now else 0)
+            # سعر الحماية الفعّال للفحص على النبضة الحالية يستخدم الطبقة المُسلَّحة سابقاً حصراً (صفر استشراف!)
+            _e2_eff_lock_pct = pos_e2_lock_pct if _e2_t2_prior else (pos_e2_t1_lock_pct if _e2_t1_prior else None)
+            _e2_eff_arm_pct = pos_e2_arm_pct if _e2_t2_prior else (pos_e2_t1_arm_pct if _e2_t1_prior else None)
+            e2_floor_price_check = round(avg_price * (1.0 + _e2_eff_lock_pct / 100.0), 10) if _e2_eff_lock_pct is not None else None
+            _e2_disp_lock = pos_e2_lock_pct if _e2_t2_now else (pos_e2_t1_lock_pct if _e2_t1_now else None)
+            e2_floor_price = round(avg_price * (1.0 + _e2_disp_lock / 100.0), 10) if _e2_disp_lock is not None else None
             _elapsed_h = 0.0
             if getattr(pos, "opened_at", None) is not None:
                 try:
@@ -1488,6 +1504,7 @@ class ExecSupervisor:
                 "be_locked": be_locked,
                 "be_stop_price": be_stop_price,
                 "e2_floor_armed": e2_armed_now,
+                "e2_tier_active": e2_tier_now,
                 "e2_floor_price": e2_floor_price,
                 "hard_sl_pct": pos_hard_sl_pct,
                 "trailing_stop_pct": pos_trail_pct if pos_trail_on else None,
@@ -1593,14 +1610,14 @@ class ExecSupervisor:
             if (
                 pos_e2_on
                 and e2_armed_prior
-                and e2_floor_price is not None
-                and float(live_price) <= e2_floor_price
+                and e2_floor_price_check is not None
+                and float(live_price) <= e2_floor_price_check
                 and not rs.get("e2_floor_triggered_at")
             ):
                 _protective_exit = (
                     "e2_profit_floor",
-                    f"قاع الربح E2 (+{pos_e2_lock_pct:g}% بعد +{pos_e2_arm_pct:g}%) [{pos_sn}]",
-                    e2_floor_price,
+                    f"قاع الربح E2 (+{_e2_eff_lock_pct:g}% بعد +{_e2_eff_arm_pct:g}%) [{pos_sn}]",
+                    e2_floor_price_check,
                     "e2_floor_triggered_at",
                 )
             elif be_locked and be_stop_price is not None and float(live_price) <= be_stop_price and not rs.get("be_triggered_at"):

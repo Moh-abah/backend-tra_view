@@ -1,4 +1,4 @@
-# 📦 حزمة دمج الواجهة الأمامية (Frontend Handoff) — `🏆 TITAN-OMEGA_5A` (`titan_omega4_v1`)
+# 📦 حزمة دمج الواجهة الأمامية (Frontend Handoff) — `🏆 TITAN-OMEGA_5A` + `🔥 TITAN-OMEGA-RSI3D` + `⚡ TITAN-OMEGA-DUAL`
 
 > **الحالة:** مُحدّثة ومُنفّذة بالكامل في الباك-إند ومثبَتة بالتطابق الحرفي (`0.00%` فارق عن إثبات الـ `65` عملة × `403.6` يوم: **`+2,094.19%` صافي · `PF 2.480` · `WR 52.92%` · `1,147` صفقة · `86/86` صاروخ `R15` · `58/58` صاروخ `R20` · `54/65` عملة رابحة · محفظة `S20c +125.79%` بـ `MDD 5.23%` و`Calmar 20.80`**).
 > **ترقية `OMEGA_5A` (2026-12-28 · صفر تغييرات كاسرة للـ API أو الـ slug!):** الإبقاء على نفس المعرّف `titan_omega4_v1` و`GET /api/v1/exec/omega4-status` بلا أي كسر في الواجهة، مع ترقية داخلية بـ `3` أسطر تربط قفل `H_A3 (BAR_B)` مباشرةً بتبريد `SIG_CD 12h` (بوسم سبب دقيق `H_A3_RSI_BAR_B` يظهر تلقائياً في `active_sig_cd` و`recent_blocks`) لمنع تسلّل الصفقات الخاسرة خلال `1–2` دقيقة بعد فكّ القفل (`+66.37%` صافي إضافي · `0` صاروخ مفقود).
@@ -146,7 +146,11 @@
 
 ### أ) القالب الرسمي الجديد في `GET /api/v1/strategies/presets`:
 - **`id`:** `"titan_omega4_v1"`
-- **`title`:** `"🏆 TITAN-OMEGA_4 (البطل الحي المعتمد · +2,027.82% صافي · PF 2.38 · 86/86 صاروخ) — ZERO FEE"`
+- **`title`:** `"🏆 TITAN-OMEGA_5A (البطل الحي المعتمد · +2,094.19% صافي · PF 2.48 · 86/86 صاروخ) — ZERO FEE"`
+- **`id`:** `"titan_omega_rsi3d_v1"`
+- **`title`:** `"🔥 TITAN-OMEGA-RSI3D (الذراع الثاني الحيّ لـ DUAL · RSI 3D>50 فقط · +1,647.29% صافي) — ZERO FEE"`
+- **`id`:** `"titan_omega_dual_v1"`
+- **`title`:** `"⚡ TITAN-OMEGA-DUAL (المركزان المتوازيان معاً · +3,741.48% صافي · PF 2.39 · 158 صاروخ) — ZERO FEE"`
 
 ### ب) حقول الكونفيق الجديدة في `BacktestConfig` (تُضاف في قسم مستقل «دروع TITAN-OMEGA_4» بشاشة تعديل الكونفيق):
 
@@ -202,3 +206,72 @@
 
 > [!NOTE]
 > لا يلزم أي تعديل على الشارت المركزي الحي حالياً (حسب توجيه المالك: يقتصر الرسم على شارت الباك-تست وبطاقات المتابعة الحية + شاشة الكونفيق).
+
+---
+
+## 6️⃣ الإضافة الجديدة المعتمدة حيّاً: `🔥 TITAN-OMEGA-RSI3D` (`titan_omega_rsi3d_v1`) وقالب الباك-تست الموحّد `⚡ TITAN-OMEGA-DUAL` (`titan_omega_dual_v1`)
+
+> **التصميم المتوازي (`DUAL = +3,741.48%` صافي · `PF 2.392` · `2,114` صفقة · `158` صاروخ `R15` · `106` صاروخ `R20` على `65` عملة):**
+> تبقى `🏆 TITAN-OMEGA_5A` (`titan_omega4_v1`) حيّةً كما هي تماماً كذراع أوّل (`[OMEGA-MACD-3D]`)، وتعمل بجانبها الآن الاستراتيجية المستقلة الجديدة **`🔥 TITAN-OMEGA-RSI3D`** (`titan_omega_rsi3d_v1`) كذراع ثانٍ (`[OMEGA-RSI-3D > 50 فقط]`) لتشكيل المركزين المتوازيين على مستوى المنظومة كلها بتبريد `SIG_CD 12h` مستقل تماماً لكل استراتيجية!
+
+### أ) بطاقة الاستراتيجية الحية الجديدة (`GET /api/v1/exec/strategies`):
+| الحقل | القيمة الرسمية |
+| :--- | :--- |
+| `strategy_key` | `titan_omega_rsi3d_v1` |
+| `radar_label` | `RADAR-TITAN-OMEGA-RSI3D` |
+| `display_name` | `🔥 TITAN-OMEGA-RSI3D (الذراع الثاني لـ DUAL · RSI 3D>50 · +3,741.48% مع OMEGA_5A)` |
+| `short_name` | `🔥 TITAN-OMEGA-RSI3D` |
+| `engine` | `macd_matrix_v3` |
+| `entry_variant` | `titan_omega_rsi3d` |
+| `max_open_positions` / `quote_per_order` | `null` (ترث الإعدادات العامة تلقائياً، وقابلة للتخصيص عبر `PATCH /api/v1/exec/strategies/titan_omega_rsi3d_v1`) |
+| `risk_profile.rsi_3d_gt50_only` | `true` (تستبدل ماكد `3d 6/13/4` فقط بشرط `RSI(14) 3D > 50` المطابق لـ TradingView دون مقارنة `RSI 1W`، وبنفس دروع وخروج `OMEGA_5A` الستة و`E1/E2`) |
+
+### ب) التحديث التوافقي في `GET /api/v1/exec/omega4-status`:
+- **التوافق الخلفي `100%`:** الحقول العليا (`tracked_symbols`, `active_sig_cd`, `active_bar_b`, `recent_blocks`) تبقى لـ `titan_omega4_v1` كما هي بلا أي كسر.
+- **الإضافة الجديدة:** عند استدعاء `GET /api/v1/exec/omega4-status` بدون بارامترات، يُرجع الكائن `data.strategies` محتوياً على الحالتين معاً (`data.strategies.titan_omega4_v1` و`data.strategies.titan_omega_rsi3d_v1`)، كما يمكن الاستعلام عن أي استراتيجية منفردة عبر `GET /api/v1/exec/omega4-status?strategy_key=titan_omega_rsi3d_v1`.
+- داخل `signal_snapshot` لإشارات `RADAR-TITAN-OMEGA-RSI3D` تتوفّر الحقول الإضافية: `rsi_3d_tv` (`number | null`) و`rsi_3d_gt50_ok` (`boolean`) إلى جانب `omega4` (وفيه `strategy_key: "titan_omega_rsi3d_v1"`).
+
+### ج) حقول الكونفيق الإضافية في الباك-تست (`BacktestConfig`):
+| المفتاح | النوع | الافتراضي | `titan_omega_rsi3d_v1` | `titan_omega_dual_v1` | الوصف |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `rsi_3d_1w_gate_enabled` | `boolean` | `false` | `true` | `false` *(يُفعّل تلقائياً في الذراع الثاني)* | تفعيل بوابة `RSI(14) 3D > 50` |
+| `rsi_3d_require_gt_1w` | `boolean` | `true` | `false` | `false` | عند `false` يكتفي بـ `RSI(14) 3D > 50` فقط دون مقارنة `RSI 1W` |
+| `titan_omega_dual_enabled` | `boolean` | `false` | `false` | `true` | تشغيل الذراعَين (`[OMEGA-MACD-3D]` + `[OMEGA-RSI-3D]`) على شارت ونتيجة واحدة مع تصدير `ind_lmr_rsi_3d_value` تلقائياً |
+
+---
+
+## 7️⃣ الإضافة الجديدة المعتمدة حيّاً: `🛡️ RM1-OMEGA` (`rm1_omega_v1`) — مستقلة بجوار `RM1-p25 V2`
+
+> **النتيجة المُثبَتة على `BacktestEngine` المتسلسل الحقيقي (`65` عملة × `403.6` يوم):**
+> **`+1,172.07%` صافي** (`+486.72%` / `+71%` فوق `RM1-p25 V2`!) · **`752` صفقة** (`WR 54.1%` · حذف `-244` صفقة خاسرة!) · **`PF 2.048`** · **`H1 +171.2%`** (كان `-69.9%`!) · **`H2 +1,000.9%`** · `50/64` عملة تحسّنت (`boot_p = 0.0000`) · **محفظة `S20c`: `+58.2%` بـ `MDD 10.04%` و`Calmar 5.12` (`3.12×`!)**.
+> *(ملاحظة: تبقى `RM1-p25 V2` القديمة و`🏆 TITAN-OMEGA_5A` و`🔥 TITAN-OMEGA-RSI3D` و`⚡ TITAN-SCALP 3/4` عاملة ومعزولة بلا أي تعديل أو إيقاف!)*
+
+### أ) بطاقة الاستراتيجية الحية الجديدة (`GET /api/v1/exec/strategies`):
+| الحقل | القيمة الرسمية |
+| :--- | :--- |
+| `strategy_key` | `rm1_omega_v1` |
+| `radar_label` | `RADAR-RM1-OMEGA` |
+| `display_name` | `🛡️ RM1-OMEGA (+1,172.07% · PF 2.05 · Calmar 5.12)` |
+| `short_name` | `🛡️ RM1-OMEGA` |
+| `engine` | `macd_matrix_v3` |
+| `entry_variant` | `rm1_omega` |
+| `max_open_positions` / `quote_per_order` | `null` (ترث الإعدادات العامة تلقائياً، وقابلة للتخصيص عبر `PATCH /api/v1/exec/strategies/rm1_omega_v1`) |
+| `risk_profile.e2_profit_floor_enabled` | `true` · طبقتان: **`e2_tier1_arm_mfe_pct: 14.0 → e2_tier1_lock_sl_pct: 6.0`** ثم **`e2_arm_mfe_pct: 18.0 → e2_lock_sl_pct: 10.0`** |
+| `risk_profile.omega4_btc_bleed_v2_enabled` | `false` *(بلا `BTC_BLEED` — تطابق حرفي مع إثبات الـ `65` عملة)* |
+
+### ب) حالة `RM1-OMEGA` الحية في `GET /api/v1/exec/omega4-status` و`risk_state`:
+- يُرجع `GET /api/v1/exec/omega4-status` الآن **`data.strategies.rm1_omega_v1`** إلى جانب `titan_omega4_v1` و`titan_omega_rsi3d_v1` (كما يدعم `?strategy_key=rm1_omega_v1` مباشرةً)، بتبريد `SIG_CD 12h` مستقل تماماً لكل استراتيجية.
+- داخل `risk_state` للمراكز المفتوحة يتوفّر الحقل الجديد **`e2_tier_active`** (`0` غير مسلّح · `1` قاع `+6%` بعد `+14%` · `2` قاع `+10%` بعد `+18%`) بجانب `e2_floor_armed` و`e2_floor_price`.
+- كودا الحجب الإضافيان الخاصان بـ `RM1-OMEGA`:
+  - **`RM1_A1_ADX_RU6H`** (اللون `#F59E0B`): `ADX(14) 1h` مغلق `< 34` + صعود `6س` `> 12%` (مع تبريد `SIG_CD 12س`).
+  - **`RM1_S2_VOL_ATR`** (اللون `#EC4899`): `RVOL 1h < 1.30` + `ATR%(14) 1h` مغلق `> 2.80%` (حجب لحظي فقط — `0h` تبريد وبلا `BAR_B`).
+
+### ج) قالب الباك-تست وحقول الكونفيق الإضافية (`GET /api/v1/strategies/presets` → `id: "rm1_omega_v1"`):
+| المفتاح في `BacktestConfig` | النوع | الافتراضي | القيمة في `rm1_omega_v1` | الوصف |
+| :--- | :---: | :---: | :---: | :--- |
+| `omega4_rm1_a1_enabled` | `boolean` | `false` | `true` | درع `A1` (`ADX 1h` مغلق `< 34` مع صعود `6س > 12%` + `SIG_CD 12س`) |
+| `omega4_rm1_a1_adx_max` / `omega4_rm1_a1_ru6h_min` | `number` | `34.0` / `12.0` | `34.0` / `12.0` | عتبتا درع `A1` |
+| `omega4_rm1_s2_enabled` | `boolean` | `false` | `true` | درع `S2` (`RVOL 1h < 1.30` مع `ATR% 1h` مغلق `> 2.80%` · بلا تبريد) |
+| `omega4_rm1_s2_rvol_max` / `omega4_rm1_s2_atr1h_min` | `number` | `1.30` / `2.80` | `1.30` / `2.80` | عتبتا درع `S2` |
+| `omega4_e2_tier1_arm_mfe_pct` / `omega4_e2_tier1_lock_sl_pct` | `number \| null` | `null` / `null` | `14.0` / `6.0` | الطبقة الأولى الاختيارية لقاع الربح `E2` (`+14% → +6%`) قبل الطبقة الثانية (`+18% → +10%`) |
+

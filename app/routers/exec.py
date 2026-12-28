@@ -2458,8 +2458,8 @@ async def patch_live_strategy(strategy_key: str, body: Dict[str, Any]):
 
 
 @router.get("/omega4-status")
-async def get_omega4_live_status():
-    """✅ TITAN-OMEGA_4 — ملخّص لحظي لحالة أقفال التباطؤ BAR_B (48س/6س) والتبريد SIG_CD (12س) وآخر الحجوب الحية."""
+async def get_omega4_live_status(strategy_key: Optional[str] = None):
+    """✅ TITAN-OMEGA_5A & TITAN-OMEGA-RSI3D — ملخّص لحظي لحالة أقفال التباطؤ BAR_B (48س/6س) والتبريد المستقل SIG_CD (12س) وآخر الحجوب الحية."""
     from app.services.indicators.omega4_guards import get_omega4_live_status_snapshot
 
-    return ok_data(get_omega4_live_status_snapshot())
+    return ok_data(get_omega4_live_status_snapshot(strategy_key=strategy_key))
