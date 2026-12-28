@@ -2755,6 +2755,9 @@ class BacktestEngine:
                         window_hours=int(getattr(config, "btc_shock_window_hours", 12) or 12),
                         drop_pct=float(getattr(config, "btc_shock_drop_pct", -2.5) or -2.5),
                         cooldown_hours=int(getattr(config, "btc_shock_cooldown_hours", 8) or 8),
+                        recovery_unlock_enabled=bool(getattr(config, "btc_shock_recovery_unlock_enabled", True)),
+                        recovery_4h_min_pct=float(getattr(config, "btc_shock_recovery_4h_min_pct", 0.5)),
+                        recovery_12h_min_pct=float(getattr(config, "btc_shock_recovery_12h_min_pct", -0.5)),
                     )
             except Exception as _btc_exc:
                 logger.warning(f"BTC-SHOCK-GATE1 backtest fetch skipped (fail-open): {_btc_exc}")

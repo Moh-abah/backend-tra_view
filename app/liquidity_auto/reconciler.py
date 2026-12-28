@@ -96,6 +96,11 @@ async def _manage_rm1_position(
     e2_on = bool(rs.get("e2_profit_floor_enabled", rp.get("e2_profit_floor_enabled", False)))
     e2_arm_pct = float(rs.get("e2_arm_mfe_pct", rp.get("e2_arm_mfe_pct", 18.0)) or 18.0)
     e2_lock_pct = float(rs.get("e2_lock_sl_pct", rp.get("e2_lock_sl_pct", 9.0)) or 9.0)
+    _e2_t1_arm_raw = rs.get("e2_tier1_arm_mfe_pct", rp.get("e2_tier1_arm_mfe_pct"))
+    _e2_t1_lock_raw = rs.get("e2_tier1_lock_sl_pct", rp.get("e2_tier1_lock_sl_pct"))
+    e2_t1_on = bool(e2_on and _e2_t1_arm_raw is not None and _e2_t1_lock_raw is not None)
+    e2_t1_arm_pct = float(_e2_t1_arm_raw) if e2_t1_on else 1e9
+    e2_t1_lock_pct = float(_e2_t1_lock_raw) if e2_t1_on else 0.0
     e1_on = bool(rs.get("e1_zombie_exit_enabled", rp.get("e1_zombie_exit_enabled", False)))
     e1_min_h = float(rs.get("e1_min_hours", rp.get("e1_min_hours", 24.0)) or 24.0)
     e1_max_mfe = float(rs.get("e1_max_mfe_pct", rp.get("e1_max_mfe_pct", 2.0)) or 2.0)
@@ -108,10 +113,20 @@ async def _manage_rm1_position(
     hit_pcts = {round(float(h.get("profit_pct", 0.0)), 4) for h in tp_hits if isinstance(h, dict)}
     be_locked = bool(rs.get("be_locked") or (be_enabled and len(tp_hits) > 0))
     be_stop_price = round(entry * (1.0 + be_offset / 100.0), 8) if be_locked else None
-    # ✅ TITAN-OMEGA_4 (E2_18_9): تسليح قاع الربح (+9%) بالقمة السابقة حصراً (صفر استشراف داخل نفس النبضة!)
-    e2_armed_prior = bool(rs.get("e2_floor_armed") or (e2_on and prev_peak_price >= entry * (1.0 + e2_arm_pct / 100.0)))
-    e2_armed_now = bool(e2_armed_prior or (e2_on and peak_price >= entry * (1.0 + e2_arm_pct / 100.0)))
-    e2_floor_price = round(entry * (1.0 + e2_lock_pct / 100.0), 8) if e2_armed_now else None
+    # ✅ TITAN-OMEGA_4 / RM1-OMEGA: تسليح قاع الربح E2 (طبقة واحدة 18→9 أو طبقتان 14→6 و 18→10) بالقمة السابقة حصراً!
+    _prev_e2_tier = int(rs.get("e2_tier_active") or (2 if rs.get("e2_floor_armed") else 0))
+    _e2_t2_prior = bool(_prev_e2_tier >= 2 or (e2_on and prev_peak_price >= entry * (1.0 + e2_arm_pct / 100.0)))
+    _e2_t1_prior = bool(e2_t1_on and (_prev_e2_tier >= 1 or prev_peak_price >= entry * (1.0 + e2_t1_arm_pct / 100.0)))
+    e2_armed_prior = bool(_e2_t2_prior or _e2_t1_prior)
+    _e2_t2_now = bool(_e2_t2_prior or (e2_on and peak_price >= entry * (1.0 + e2_arm_pct / 100.0)))
+    _e2_t1_now = bool(e2_t1_on and (_e2_t1_prior or peak_price >= entry * (1.0 + e2_t1_arm_pct / 100.0)))
+    e2_armed_now = bool(_e2_t2_now or _e2_t1_now)
+    e2_tier_now = 2 if _e2_t2_now else (1 if _e2_t1_now else 0)
+    _e2_eff_lock_pct = e2_lock_pct if _e2_t2_prior else (e2_t1_lock_pct if _e2_t1_prior else None)
+    _e2_eff_arm_pct = e2_arm_pct if _e2_t2_prior else (e2_t1_arm_pct if _e2_t1_prior else None)
+    e2_floor_price_check = round(entry * (1.0 + _e2_eff_lock_pct / 100.0), 8) if _e2_eff_lock_pct is not None else None
+    _e2_disp_lock = e2_lock_pct if _e2_t2_now else (e2_t1_lock_pct if _e2_t1_now else None)
+    e2_floor_price = round(entry * (1.0 + _e2_disp_lock / 100.0), 8) if _e2_disp_lock is not None else None
     _ent_ms = int(getattr(trade, "entry_time_ms", None) or 0)
     if _ent_ms <= 0 and getattr(trade, "created_at", None) is not None:
         try:
@@ -131,6 +146,7 @@ async def _manage_rm1_position(
         "be_locked": be_locked,
         "be_stop_price": be_stop_price,
         "e2_floor_armed": e2_armed_now,
+        "e2_tier_active": e2_tier_now,
         "e2_floor_price": e2_floor_price,
         "hard_sl_pct": hard_sl_pct,
         "trailing_stop_pct": trail_pct,
@@ -222,11 +238,11 @@ async def _manage_rm1_position(
         remaining_qty > 0
         and e2_on
         and e2_armed_prior
-        and e2_floor_price is not None
-        and mark <= e2_floor_price
+        and e2_floor_price_check is not None
+        and mark <= e2_floor_price_check
         and not rs.get("e2_floor_triggered_at")
     ):
-        _prot_exit_label = (f"إغلاق قاع الربح E2 (+{e2_lock_pct:g}% بعد +{e2_arm_pct:g}%) [{sn_lbl}]", "e2_floor_triggered_at")
+        _prot_exit_label = (f"إغلاق قاع الربح E2 (+{_e2_eff_lock_pct:g}% بعد +{_e2_eff_arm_pct:g}%) [{sn_lbl}]", "e2_floor_triggered_at")
     elif remaining_qty > 0 and be_locked and be_stop_price is not None and mark <= be_stop_price and not rs.get("be_triggered_at"):
         _prot_exit_label = (f"إغلاق تأمين التعادل BE ({be_offset:+g}%) [{sn_lbl}]", "be_triggered_at")
     elif (

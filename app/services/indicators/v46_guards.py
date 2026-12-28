@@ -624,8 +624,11 @@ def build_backtest_btc_shock_blocked_mask(
     window_hours: int = 12,
     drop_pct: float = -2.5,
     cooldown_hours: int = 8,
+    recovery_unlock_enabled: bool = True,
+    recovery_4h_min_pct: float = 0.5,
+    recovery_12h_min_pct: float = -0.5,
 ) -> np.ndarray:
-    """بناء قناع بولياني (طول N لشموع 1m) لحجب الدخول عند هبوط BTCUSDT <= -2.5% خلال 12س (تبريد 8س)."""
+    """بناء قناع بولياني (طول N لشموع 1m) لحجب الدخول عند هبوط BTCUSDT <= -2.5% خلال 12س (تبريد 8س) مع فكّ مبكر عند تعافي البيتكوين (4h >= +0.5% و 12h >= -0.5%)."""
     n = len(ts_ms)
     blocked = np.zeros(n, dtype=bool)
     m = len(btc_15m_close)
@@ -644,6 +647,22 @@ def build_backtest_btc_shock_blocked_mask(
 
     shock = np.isfinite(ret) & (ret <= float(drop_pct))
     rolled = _rolling_or(shock, lookback=cd_bars)
+    if recovery_unlock_enabled:
+        ret_4h_bars = 16  # 4 ساعات على شموع 15m مغلقة
+        ret4 = np.full(m, np.nan, dtype=np.float64)
+        if m > ret_4h_bars:
+            prev4 = btc_15m_close[:-ret_4h_bars]
+            valid4 = prev4 > _EPS
+            r4 = np.full(m - ret_4h_bars, np.nan, dtype=np.float64)
+            r4[valid4] = (btc_15m_close[ret_4h_bars:][valid4] / prev4[valid4] - 1.0) * 100.0
+            ret4[ret_4h_bars:] = r4
+        recovered = (
+            np.isfinite(ret4)
+            & np.isfinite(ret)
+            & (ret4 >= float(recovery_4h_min_pct))
+            & (ret >= float(recovery_12h_min_pct))
+        )
+        rolled = rolled & (~recovered)
     btc_close_ms = btc_15m_open_ms + _TF_15M_MS
     lc = np.searchsorted(btc_close_ms, ts_ms + 60_000, side="right") - 1
     ok = lc >= 0
@@ -700,8 +719,11 @@ def check_live_btc_shock_ok(
     window_hours: int = 12,
     drop_pct: float = -2.5,
     cooldown_hours: int = 8,
+    recovery_unlock_enabled: bool = True,
+    recovery_4h_min_pct: float = 0.5,
+    recovery_12h_min_pct: float = -0.5,
 ) -> Tuple[bool, Optional[Dict[str, Any]]]:
-    """فحص فوري في الرام (<0.02ms) لحارس صدمة البيتكوين على شموع BTCUSDT 15m المغلقة."""
+    """فحص فوري في الرام (<0.02ms) لحارس صدمة البيتكوين على شموع BTCUSDT 15m المغلقة (مع الفكّ المبكر عند تعافي البيتكوين)."""
     bars = btc_c15 if btc_c15 is not None else get_cached_btc_15m_candles()
     ret_bars = max(1, int(round(window_hours * 4)))
     cd_bars = max(1, int(round(cooldown_hours * 4)))
@@ -730,6 +752,24 @@ def check_live_btc_shock_ok(
         if prev > _EPS:
             ret_pct = (float(c_arr[idx]) / prev - 1.0) * 100.0
             if ret_pct <= float(drop_pct):
+                # ✅ BTC-SHOCK-EARLY-RECOVERY: فكّ القفل مبكراً إذا تعافى البيتكوين على آخر شمعة 15m مغلقة (4h >= +0.5% و 12h >= -0.5%)
+                if recovery_unlock_enabled and m > max(ret_bars, 16):
+                    _p4 = float(c_arr[m - 1 - 16])
+                    _p12 = float(c_arr[m - 1 - ret_bars])
+                    if _p4 > _EPS and _p12 > _EPS:
+                        _cur_r4 = (float(c_arr[m - 1]) / _p4 - 1.0) * 100.0
+                        _cur_r12 = (float(c_arr[m - 1]) / _p12 - 1.0) * 100.0
+                        if _cur_r4 >= float(recovery_4h_min_pct) and _cur_r12 >= float(recovery_12h_min_pct):
+                            return True, {
+                                "unlocked_by_recovery": True,
+                                "symbol": "BTCUSDT",
+                                "cur_ret_4h_pct": round(_cur_r4, 3),
+                                "cur_ret_12h_pct": round(_cur_r12, 3),
+                                "shock_ret_12h_pct": round(ret_pct, 3),
+                                "bars_ago_15m": off,
+                                "hours_ago": round((off - 1) * 0.25, 2),
+                                "open_time": ots[idx],
+                            }
                 return False, {
                     "symbol": "BTCUSDT",
                     "ret_12h_pct": round(ret_pct, 3),

@@ -871,6 +871,12 @@ class BacktestConfig(BaseModel):
     btc_shock_window_hours: int = Field(12, ge=1, le=72)
     btc_shock_drop_pct: float = Field(-2.5, ge=-20.0, le=-0.5)
     btc_shock_cooldown_hours: int = Field(8, ge=1, le=48)
+    btc_shock_recovery_unlock_enabled: bool = Field(
+        True,
+        description="BTC-SHOCK-EARLY-RECOVERY: فكّ قفل صدمة البيتكوين مبكراً إذا تعافى البيتكوين (4h >= +0.5% و 12h >= -0.5% على شمعة 15m مغلقة).",
+    )
+    btc_shock_recovery_4h_min_pct: float = Field(0.5, ge=-5.0, le=10.0)
+    btc_shock_recovery_12h_min_pct: float = Field(-0.5, ge=-10.0, le=10.0)
     # ✅ TITAN-OMEGA_4 — دروع الترتيب الزمني والسيولة والتباطؤ والتبريد وقص الزومبي وقاع الربح (افتراضياً False = بت-بت):
     omega4_guards_enabled: bool = Field(
         False,
