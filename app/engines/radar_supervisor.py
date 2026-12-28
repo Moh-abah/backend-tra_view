@@ -2223,9 +2223,12 @@ class RadarSupervisor:
                             c1h=c1h, c4h=c4h, live_close=_hot_live_close, rm1_gates_detail=gd,
                         )
                         if _exit_watch_keys or _pre_ok:
-                            _c1m_shared = self.ring_read(sym, "1m", limit=3500)
-                            if not _c1m_shared and _pre_ok:
+                            # ✅ TITAN-FRESH-1M1: تحديث حلقة 1m دائماً عند _pre_ok أو _exit_watch_keys
+                            # لمنع تجمّد شموع الدقيقة للعملات المرقّاة عبر مسار TITAN المستقل!
+                            try:
                                 _c1m_shared = await _f1m(sym)
+                            except Exception:  # noqa: BLE001
+                                _c1m_shared = self.ring_read(sym, "1m", limit=3500)
                             if not _c1m_shared and _exit_watch_keys and r15:
                                 _c1m_shared = [r15[-1]]
                             if _c1m_shared:

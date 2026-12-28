@@ -745,10 +745,11 @@ def evaluate_live_omega4_entry(
                 age_1d12_min = (now_ms - t_st) / 60_000.0
 
     # 6) انحدار سقف ترند p25 خلال آخر ساعة (p25_slope_pct_h)
+    # ✅ FIX-A5-SLOPE1: استيراد المحرك الفعلي trend_fractals + تمرير volume لتطابق tradingview 100%
     p25_slope_pct_h = 0.0
     if c1m and len(c1m) >= 120:
         try:
-            from app.services.indicators.overlays_trend_fractal import auto_trendlines_fractal
+            from app.services.indicators.trend_fractals import auto_trendlines_fractal
             win = [
                 {
                     "time": _candle_open_ms(b),
@@ -756,6 +757,7 @@ def evaluate_live_omega4_entry(
                     "high": float(b.get("high") or 0.0),
                     "low": float(b.get("low") or 0.0),
                     "close": float(b.get("close") or 0.0),
+                    "volume": float(b.get("volume") or 0.0),
                 }
                 for b in c1m[-420:]
             ]
@@ -878,7 +880,13 @@ def evaluate_live_omega4_entry(
             passed = True
             reason_code = "IN_POSITION"
 
-        is_new_or_changed = (sym_u not in _LIVE_STATE) or (st.get("last_reason") != reason_code)
+        is_real_block = bool(base_titan_ok and is_flat and (not passed))
+        is_real_pass = bool(base_titan_ok and is_flat and passed)
+        prev_blk_ms = int(st.get("last_block_ms") or 0)
+        prev_blk_rsn = str(st.get("last_block_reason") or "")
+        should_log_block = is_real_block and ((reason_code != prev_blk_rsn) or ((now_ms - prev_blk_ms) >= 60_000))
+
+        is_new_or_changed = (sym_u not in _LIVE_STATE) or (st.get("last_reason") != reason_code) or is_real_block
         st.update({
             "a3_latched_at_ms": a3_latched_at,
             "vol_latched_at_ms": vol_latched_at,
@@ -890,9 +898,27 @@ def evaluate_live_omega4_entry(
             "last_btc_ret_4h": round(btc_ret_4h, 3),
             "last_btc_ret_12h": round(btc_ret_12h, 3),
         })
+        # ✅ FIX-RECENT-BLOCKS1: حفظ آخر حجب فعلي بعد اكتمال Base TITAN في حقل مستقل لا يمحوه BASE_TITAN_WAIT!
+        if is_real_block:
+            st["last_block_reason"] = reason_code
+            st["last_block_ms"] = now_ms
+            st["last_block_btc_4h"] = round(btc_ret_4h, 3)
+            st["last_block_btc_12h"] = round(btc_ret_12h, 3)
+            st["last_block_ex4"] = ex4_exempt
         _LIVE_STATE[sym_u] = st
         if state_dirty or cd_armed_now or is_new_or_changed:
-            _persist_state_locked(force=(cd_armed_now or _LAST_FLUSH_MONO == 0.0))
+            _persist_state_locked(force=(cd_armed_now or is_real_block or _LAST_FLUSH_MONO == 0.0))
+
+    if should_log_block:
+        logger.info(
+            "🛡️ TITAN-OMEGA_5A BLOCK %s | reason=%s | btc4h=%.2f%% btc12h=%.2f%% | ex4=%s | sig_cd_armed=%s | p25_slope=%.2f",
+            sym_u, reason_code, btc_ret_4h, btc_ret_12h, ex4_exempt, cd_armed_now, p25_slope_pct_h,
+        )
+    elif is_real_pass:
+        logger.info(
+            "🚀 TITAN-OMEGA_5A PASS %s | btc4h=%.2f%% btc12h=%.2f%% | ex4=%s | p25_slope=%.2f",
+            sym_u, btc_ret_4h, btc_ret_12h, ex4_exempt, p25_slope_pct_h,
+        )
 
     cd_rem_min = round(max(0.0, (cd_until_ms - now_ms) / 60_000.0), 1) if cd_until_ms > now_ms else 0.0
     detail = {
@@ -966,15 +992,29 @@ def get_omega4_live_status_snapshot() -> Dict[str, Any]:
                     "bar_b_vol_6h": v_on,
                     "last_reason": st.get("last_reason"),
                 })
-            rsn = str(st.get("last_reason") or "")
-            if rsn and rsn not in ("PASS", "BASE_TITAN_WAIT", "IN_POSITION"):
+            # ✅ FIX-RECENT-BLOCKS1: قراءة آخر حجب فعلي محفوظ (حتى 24 ساعة) دون أن يمحوه BASE_TITAN_WAIT
+            blk_rsn = str(st.get("last_block_reason") or "")
+            blk_ms = int(st.get("last_block_ms") or 0)
+            if blk_rsn and blk_ms > 0 and (now_ms - blk_ms) <= 24 * 3_600_000:
                 recent_blocks.append({
                     "symbol": sym,
-                    "reason": rsn,
-                    "eval_ms": int(st.get("last_eval_ms") or 0),
-                    "btc_ret_4h": st.get("last_btc_ret_4h"),
-                    "btc_ret_12h": st.get("last_btc_ret_12h"),
+                    "reason": blk_rsn,
+                    "eval_ms": blk_ms,
+                    "btc_ret_4h": st.get("last_block_btc_4h", st.get("last_btc_ret_4h")),
+                    "btc_ret_12h": st.get("last_block_btc_12h", st.get("last_btc_ret_12h")),
+                    "ex4_exempt": st.get("last_block_ex4", st.get("last_ex4_exempt")),
                 })
+            else:
+                rsn = str(st.get("last_reason") or "")
+                if rsn and rsn not in ("PASS", "BASE_TITAN_WAIT", "IN_POSITION"):
+                    recent_blocks.append({
+                        "symbol": sym,
+                        "reason": rsn,
+                        "eval_ms": int(st.get("last_eval_ms") or 0),
+                        "btc_ret_4h": st.get("last_btc_ret_4h"),
+                        "btc_ret_12h": st.get("last_btc_ret_12h"),
+                        "ex4_exempt": st.get("last_ex4_exempt"),
+                    })
     active_cds.sort(key=lambda x: -x["remaining_min"])
     recent_blocks.sort(key=lambda x: -x["eval_ms"])
     return {
