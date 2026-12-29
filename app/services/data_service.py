@@ -665,7 +665,9 @@ class DataService:
         market: str,
         indicators_config: List[Dict[str, Any]],
         days: int = 30,
-        use_cache: bool = True
+        use_cache: bool = True,
+        max_bars: Optional[int] = None,
+        output_limit: Optional[int] = None,
     ) -> Dict[str, Any]:
         # الحصول على البيانات
         dataframe = await self.get_historical(
@@ -676,64 +678,99 @@ class DataService:
             use_cache=use_cache
         )
         
-        if dataframe.empty:
+        if dataframe is None or dataframe.empty:
             return {"error": "No data available"}
-        
-        # تنظيف DataFrame من قيم غير صالحة
-        dataframe = clean_dataframe(dataframe)
-        
-        # تطبيق المؤشرات — CPU/pandas heavy: offload off the event loop
-        # (bugfix: was executed directly inside this async path)
-        indicator_results = await asyncio.to_thread(
-            apply_indicators,
-            dataframe=dataframe,
-            indicators_config=indicators_config,
-            use_cache=use_cache
-        )
-        
-        # تحويل النتائج وتنظيفها
-        indicators_dict = {}
-        for name, result in indicator_results.items():
-            if isinstance(result, dict):
-                indicators_dict[name] = clean_dict(result)
-            elif isinstance(result, pd.DataFrame):
-                indicators_dict[name] = clean_dataframe(result).to_dict('records')
-            else:
-                # لو كانت قائمة أو أي نوع آخر
-                indicators_dict[name] = result
-        
-        # تحويل الـ DataFrame النهائي إلى JSON-safe
-        data_records = clean_dataframe(dataframe.reset_index()).to_dict('records')
 
-        # استخراج تواريخ البداية/النهاية بأمان (قد يكون الـ index عددياً والتاريخ عموداً)
-        def _iso(value):
-            if value is None:
-                return None
-            if hasattr(value, "isoformat"):
-                return value.isoformat()
-            return str(value)
+        # ✅ FREEZE-FIX1 (2026-12-29): كل أعمال pandas/clean_dict/to_dict('records') الثقيلة
+        # تُنفّذ بالكامل داخل asyncio.to_thread مع قصّ مبكّر قبل تحويل القواميس لمنع تجمّد
+        # حلقة أحداث Uvicorn (حادثة ALGOUSDT 1m×730d = 1,064,121 شمعة → 4.88GB RAM وانهيار /health).
+        def _build_sync() -> Dict[str, Any]:
+            df_work = dataframe
+            total_fetched = len(df_work)
+            if max_bars and max_bars > 0 and len(df_work) > max_bars:
+                df_work = df_work.tail(int(max_bars))
+            df_work = clean_dataframe(df_work)
 
-        first_ts = last_ts = None
-        if len(dataframe) > 0:
-            if isinstance(dataframe.index, pd.DatetimeIndex):
-                first_ts, last_ts = dataframe.index[0], dataframe.index[-1]
-            elif "time" in dataframe.columns:
-                first_ts, last_ts = dataframe["time"].iloc[0], dataframe["time"].iloc[-1]
-            else:
-                first_ts, last_ts = dataframe.index[0], dataframe.index[-1]
+            indicator_results = apply_indicators(
+                dataframe=df_work,
+                indicators_config=indicators_config,
+                use_cache=use_cache
+            )
 
-        return {
-            "symbol": symbol,
-            "market": market,
-            "timeframe": timeframe,
-            "data": data_records,
-            "indicators": indicators_dict,
-            "metadata": {
-                "rows": len(dataframe),
+            eff_lim = int(output_limit) if (output_limit and int(output_limit) > 0) else 0
+
+            def _trim_ind(obj: Any) -> Any:
+                if eff_lim <= 0 or not isinstance(obj, dict):
+                    return obj
+                out_r = dict(obj)
+                vals = out_r.get("values")
+                if isinstance(vals, dict):
+                    vals = dict(vals)
+                    for _k in ("data", "index"):
+                        _arr = vals.get(_k)
+                        if isinstance(_arr, list) and len(_arr) > eff_lim:
+                            vals[_k] = _arr[-eff_lim:]
+                    out_r["values"] = vals
+                elif isinstance(vals, list) and len(vals) > eff_lim:
+                    out_r["values"] = vals[-eff_lim:]
+                sig = out_r.get("signals")
+                if isinstance(sig, dict):
+                    sig = dict(sig)
+                    for _k in ("data", "index"):
+                        _arr = sig.get(_k)
+                        if isinstance(_arr, list) and len(_arr) > eff_lim:
+                            sig[_k] = _arr[-eff_lim:]
+                    out_r["signals"] = sig
+                return out_r
+
+            indicators_dict = {}
+            for name, result in indicator_results.items():
+                if isinstance(result, dict):
+                    indicators_dict[name] = clean_dict(_trim_ind(result))
+                elif isinstance(result, pd.DataFrame):
+                    df_r = result.tail(eff_lim) if (eff_lim > 0 and len(result) > eff_lim) else result
+                    indicators_dict[name] = clean_dataframe(df_r).to_dict('records')
+                else:
+                    indicators_dict[name] = result
+
+            df_out = df_work.tail(eff_lim) if (eff_lim > 0 and len(df_work) > eff_lim) else df_work
+            data_records = clean_dataframe(df_out.reset_index()).to_dict('records')
+
+            def _iso(value):
+                if value is None:
+                    return None
+                if hasattr(value, "isoformat"):
+                    return value.isoformat()
+                return str(value)
+
+            first_ts = last_ts = None
+            if len(df_out) > 0:
+                if isinstance(df_out.index, pd.DatetimeIndex):
+                    first_ts, last_ts = df_out.index[0], df_out.index[-1]
+                elif "time" in df_out.columns:
+                    first_ts, last_ts = df_out["time"].iloc[0], df_out["time"].iloc[-1]
+                else:
+                    first_ts, last_ts = df_out.index[0], df_out.index[-1]
+
+            meta: Dict[str, Any] = {
+                "rows": len(df_out),
+                "rows_fetched": total_fetched,
                 "start_date": _iso(first_ts),
-                "end_date": _iso(last_ts)
+                "end_date": _iso(last_ts),
             }
-        }
+            if eff_lim > 0:
+                meta["limit_applied"] = eff_lim
+
+            return {
+                "symbol": symbol,
+                "market": market,
+                "timeframe": timeframe,
+                "data": data_records,
+                "indicators": indicators_dict,
+                "metadata": meta,
+            }
+
+        return await asyncio.to_thread(_build_sync)
 
     async def get_data_with_indicators_async(
         self,

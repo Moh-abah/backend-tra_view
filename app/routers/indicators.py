@@ -30,6 +30,40 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["indicators"])
 
+# ✅ FREEZE-FIX1 (2026-12-29): سقف آمن للفريمات اللحظية في نقاط رسم الشارت (/apply و /compute)
+# يمنع تحميل وتحويل 1,064,121 شمعة (1m×730 يوم) إلى JSON وتجميد حلقة أحداث Uvicorn،
+# مع إبقاء هامش إحماء كافٍ جداً لكل EMA/RSI/MACD (1m: 10 أيام = 14,400 شمعة ← مخرج 8,000 شمعة).
+_CHART_DAYS_CAP: Dict[str, int] = {
+    "1s": 1, "5s": 3, "15s": 8, "30s": 15,
+    "1m": 10, "3m": 25, "5m": 45, "15m": 120, "30m": 240,
+}
+_CHART_MAX_COMPUTE_BARS: Dict[str, int] = {
+    "1s": 6000, "5s": 8000, "15s": 10000, "30s": 12000,
+    "1m": 14400, "3m": 14400, "5m": 15000, "15m": 18000, "30m": 20000,
+}
+_CHART_DEFAULT_OUTPUT_BARS: Dict[str, int] = {
+    "1s": 4000, "5s": 4000, "15s": 5000, "30s": 5000,
+    "1m": 8000, "3m": 8000, "5m": 10000, "15m": 12000, "30m": 15000,
+}
+
+
+def _safe_chart_window(timeframe: str, days: int, limit: int) -> tuple:
+    """يرجع (days_effective, max_compute_bars, effective_output_limit, was_capped)."""
+    tf = str(timeframe or "").strip()
+    cap_d = _CHART_DAYS_CAP.get(tf)
+    days_eff = min(int(days), cap_d) if (cap_d is not None and int(days) > cap_d) else int(days)
+    capped = (days_eff != int(days))
+    max_comp = _CHART_MAX_COMPUTE_BARS.get(tf, 30000)
+    if limit and int(limit) > 0:
+        out_lim = int(limit)
+        # إن طلب المستخدم limit صريحاً (مثلاً 2000) نضمن 600 شمعة إحماء كافية لـ EMA500
+        max_comp = max(min(out_lim + 600, max_comp), min(out_lim + 600, 50600))
+    else:
+        out_lim = _CHART_DEFAULT_OUTPUT_BARS.get(tf, 0)
+        if out_lim > 0:
+            capped = True
+    return days_eff, max_comp, out_lim, capped
+
 
 def _slice_indicators_payload(result: Dict[str, Any], limit: int) -> Dict[str, Any]:
     """✅ الجولة 4: قص آخر N قيمة من كل مصفوفات المؤشرات (ومن الشموع) — للجوال."""
@@ -248,17 +282,17 @@ async def _compute_indicators_impl(
         normalize_overlay_name,
     )
 
+    days_eff, max_comp_bars, out_lim, was_capped = _safe_chart_window(timeframe, days, limit)
     try:
         if candles_payload:
             df = pd.DataFrame(candles_payload)
         else:
             data_service = DataService(db)
             df = await data_service.get_historical(
-                symbol=symbol, timeframe=timeframe, market=market, days=days, use_cache=True,
+                symbol=symbol, timeframe=timeframe, market=market, days=days_eff, use_cache=True,
             )
         if df is None or len(df) == 0:
             raise HTTPException(status_code=404, detail="No data available")
-        df = clean_dataframe(df)
     except HTTPException:
         raise
     except ValueError as e:
@@ -267,111 +301,121 @@ async def _compute_indicators_impl(
         logger.exception("Failed to fetch candles for compute (%s/%s)", symbol, timeframe)
         raise HTTPException(status_code=500, detail="Internal server error")
 
-    n = len(df)
+    # ✅ FREEZE-FIX1: تنفيذ كل الحسابات وبناء صفوف JSON بالكامل خارج حلقة الأحداث (.tolist بدل .iloc)
+    def _compute_and_build_rows() -> Dict[str, Any]:
+        df_w = df.tail(max_comp_bars) if (max_comp_bars and len(df) > max_comp_bars) else df
+        df_w = clean_dataframe(df_w)
+        n = len(df_w)
 
-    # --- فصل تكوينات مؤشرات البنية عن الكلاسيكية ---
-    ovl_cfgs: List[Dict[str, Any]] = []
-    classic_cfgs: List[Dict[str, Any]] = []
-    for cfg in configs:
-        if normalize_overlay_name(str(cfg.get("name", ""))) is not None:
-            ovl_cfgs.append(cfg)
-        else:
-            classic_cfgs.append(cfg)
+        ovl_cfgs: List[Dict[str, Any]] = []
+        classic_cfgs: List[Dict[str, Any]] = []
+        for cfg in configs:
+            if normalize_overlay_name(str(cfg.get("name", ""))) is not None:
+                ovl_cfgs.append(cfg)
+            else:
+                classic_cfgs.append(cfg)
 
-    # --- أعمدة مؤشرات البنية (كل الأعمدة التعاقدية دفعة واحدة) ---
-    ovl_cols: Dict[str, List[Any]] = {}
-    if ovl_cfgs:
-        try:
-            ovl_cols = columns_for_configs(df, ovl_cfgs) or {}
-        except Exception:
-            logger.exception("compute: overlay columns failed")
-            ovl_cols = {}
+        ovl_cols: Dict[str, List[Any]] = {}
+        if ovl_cfgs:
+            try:
+                ovl_cols = columns_for_configs(df_w, ovl_cfgs) or {}
+            except Exception:
+                logger.exception("compute: overlay columns failed")
+                ovl_cols = {}
 
-    # --- المؤشرات الكلاسيكية: عمود واحد ind_<name> لكل مؤشر ---
-    classic_cols: Dict[str, List[Any]] = {}
-    if classic_cfgs:
-        try:
-            from app.services.indicators.calculator import IndicatorCalculator
+        classic_cols: Dict[str, List[Any]] = {}
+        if classic_cfgs:
+            try:
+                from app.services.indicators.calculator import IndicatorCalculator
 
-            def _apply() -> Dict[str, Any]:
-                return IndicatorCalculator().apply_indicators(
-                    dataframe=df, indicators_config=classic_cfgs, use_cache=False,
+                results = IndicatorCalculator().apply_indicators(
+                    dataframe=df_w, indicators_config=classic_cfgs, use_cache=False,
                 )
+                for cfg in classic_cfgs:
+                    key = cfg.get("id") or cfg.get("label") or cfg.get("name")
+                    res = results.get(key)
+                    if not isinstance(res, dict):
+                        continue
+                    vals = (res.get("values") or {}).get("data")
+                    if not isinstance(vals, list):
+                        continue
+                    col_name = f"ind_{cfg.get('name')}"
+                    if len(vals) < n:
+                        vals = vals + [None] * (n - len(vals))
+                    classic_cols[col_name] = vals[:n]
+            except Exception:
+                logger.exception("compute: classic indicators failed")
 
-            results = await asyncio.to_thread(_apply)
-            for cfg in classic_cfgs:
-                key = cfg.get("id") or cfg.get("label") or cfg.get("name")
-                res = results.get(key)
-                if not isinstance(res, dict):
-                    continue
-                vals = (res.get("values") or {}).get("data")
-                if not isinstance(vals, list):
-                    continue
-                col_name = f"ind_{cfg.get('name')}"
-                if len(vals) < n:
-                    vals = vals + [None] * (n - len(vals))
-                classic_cols[col_name] = vals[:n]
-        except Exception:
-            logger.exception("compute: classic indicators failed")
+        def _safe(v: Any) -> Any:
+            if v is None:
+                return None
+            if isinstance(v, (bool, str)):
+                return v
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                return None
+            return None if _math.isnan(f) or _math.isinf(f) else f
 
-    # --- بناء الصفوف ---
-    def _safe(v: Any) -> Any:
-        if v is None:
-            return None
-        if isinstance(v, float) and _math.isnan(v):
-            return None
-        if isinstance(v, (bool, str)):
-            return v
-        try:
-            f = float(v)
-        except (TypeError, ValueError):
-            return None
-        return None if _math.isnan(f) or _math.isinf(f) else f
+        if "time" in df_w.columns:
+            times = df_w["time"].tolist()
+        elif isinstance(df_w.index, pd.DatetimeIndex):
+            _idx_utc = df_w.index.tz_convert("UTC").tz_localize(None) if df_w.index.tz is not None else df_w.index
+            times = ((_idx_utc - pd.Timestamp("1970-01-01")) // pd.Timedelta("1ms")).tolist()
+        else:
+            times = list(range(n))
 
-    times: List[Any] = list(range(n))
-    if "time" in df.columns:
-        times = [x for x in df["time"].tolist()]
-    elif isinstance(df.index, pd.DatetimeIndex):
-        times = [int(ts.timestamp() * 1000) for ts in df.index]
+        merged_cols: Dict[str, List[Any]] = {}
+        merged_cols.update(ovl_cols)
+        merged_cols.update(classic_cols)
 
-    merged_cols: Dict[str, List[Any]] = {}
-    merged_cols.update(ovl_cols)
-    merged_cols.update(classic_cols)
-
-    rows: List[Dict[str, Any]] = []
-    for i in range(n):
-        row: Dict[str, Any] = {}
+        start_idx = max(0, n - out_lim) if (out_lim and out_lim > 0 and n > out_lim) else 0
+        ohlcv_lists: Dict[str, List[Any]] = {}
         if include_candles:
-            row["time"] = times[i] if i < len(times) else None
             for col in ("open", "high", "low", "close", "volume"):
-                if col in df.columns:
-                    row[col] = _safe(df[col].iloc[i])
-        for col_name, vals in merged_cols.items():
-            row[col_name] = _safe(vals[i]) if i < len(vals) else None
-        rows.append(row)
+                if col in df_w.columns:
+                    ohlcv_lists[col] = df_w[col].tolist()
 
-    if limit and limit > 0 and len(rows) > limit:
-        rows = rows[-limit:]
+        rows: List[Dict[str, Any]] = []
+        for i in range(start_idx, n):
+            row: Dict[str, Any] = {}
+            if include_candles:
+                row["time"] = times[i] if i < len(times) else None
+                for col, arr in ohlcv_lists.items():
+                    row[col] = _safe(arr[i])
+            for col_name, vals in merged_cols.items():
+                row[col_name] = _safe(vals[i]) if i < len(vals) else None
+            rows.append(row)
 
-    columns = list(rows[0].keys()) if rows else (
-        (["time", "open", "high", "low", "close", "volume"] if include_candles else [])
-        + sorted(merged_cols.keys())
-    )
+        columns = list(rows[0].keys()) if rows else (
+            (["time", "open", "high", "low", "close", "volume"] if include_candles else [])
+            + sorted(merged_cols.keys())
+        )
+        return {
+            "n": n,
+            "rows": rows,
+            "columns": columns,
+            "ovl_keys": sorted(ovl_cols.keys()),
+            "classic_keys": sorted(classic_cols.keys()),
+        }
 
+    built = await asyncio.to_thread(_compute_and_build_rows)
     compute_ms = round((_time.perf_counter() - t0) * 1000.0, 1)
     return {
         "symbol": str(symbol).upper(),
         "timeframe": timeframe,
         "market": market,
-        "bars": n,
-        "count": len(rows),
-        "columns": columns,
-        "data": rows,
+        "bars": built["n"],
+        "count": len(built["rows"]),
+        "columns": built["columns"],
+        "data": built["rows"],
         "metadata": {
-            "rows": n,
+            "rows": built["n"],
+            "days_effective": days_eff,
+            "window_capped": was_capped,
             "indicators_requested": [str(c.get("name")) for c in configs],
-            "overlay_columns": sorted(ovl_cols.keys()),
-            "classic_columns": sorted(classic_cols.keys()),
+            "overlay_columns": built["ovl_keys"],
+            "classic_columns": built["classic_keys"],
             "compute_ms": compute_ms,
             "note": "أعمدة مؤشرات البنية التعاقدية ind_zz_* / ind_fib_* / ind_atl_* / ind_zzf_* مدرجة داخل كل صف",
         },
@@ -401,6 +445,7 @@ async def apply_indicators_to_data(
     - **limit**: ✅ الجولة 4 — يعيد آخر N قيمة فقط (متوافق مع نافذة الشموع المعروضة؛ 0 = الكل)
     """
     indicators_config = [spec.model_dump(exclude_none=True) for spec in indicators]
+    days_eff, max_comp_bars, out_lim, _ = _safe_chart_window(timeframe, days, limit)
     try:
         data_service = DataService(db)
         result = await data_service.get_data_with_indicators(
@@ -408,9 +453,11 @@ async def apply_indicators_to_data(
             timeframe=timeframe,
             market=market,
             indicators_config=indicators_config,
-            days=days,
+            days=days_eff,
+            max_bars=max_comp_bars,
+            output_limit=out_lim if out_lim > 0 else None,
         )
-        return _slice_indicators_payload(result, limit)
+        return _slice_indicators_payload(result, out_lim) if out_lim > 0 else result
     except HTTPException:
         raise
     except ValueError:

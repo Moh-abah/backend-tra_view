@@ -113,7 +113,47 @@ def _volume_series_from_dataframe(dataframe) -> List[Any]:
 # (binance_provider.get_historicalcandl). سقف أيام لكل فريم ثواني يحمي
 # الخادم من نوافذ مستحيلة (1s×365 يوماً = 31.5 مليون شمعة) — القصّ يُعلن
 # في summary.days_effective/summary.days_capped بلا صمت.
-_SECONDS_DAYS_CAP: Dict[str, int] = {"1s": 1, "5s": 3, "15s": 8, "30s": 15}
+# ✅ R76 (B-1) + FREEZE-FIX1 (2026-12-29): سقف أيام وشموع للفريمات اللحظية في شارت الـ overlays
+# يمنع جلب وتحويل 1,064,121 شمعة (1m×730 يوم) عبر iterrows على حلقة أحداث Uvicorn.
+_SECONDS_DAYS_CAP: Dict[str, int] = {
+    "1s": 1, "5s": 3, "15s": 8, "30s": 15,
+    "1m": 10, "3m": 25, "5m": 45, "15m": 120, "30m": 240,
+}
+_OVERLAY_DEFAULT_MAX_BARS: Dict[str, int] = {
+    "1s": 6000, "5s": 8000, "15s": 10000, "30s": 10000,
+    "1m": 10000, "3m": 12000, "5m": 14000, "15m": 18000, "30m": 20000,
+}
+
+
+def _df_to_overlay_candles_sync(dataframe, max_bars: int) -> Tuple[List[Dict[str, Any]], bool]:
+    """✅ FREEZE-FIX1: تحويل متّجه فائق السرعة (.tolist بدل iterrows — أسرع ~80×) داخل خيط منفصل."""
+    df_w = ensure_datetime_index(dataframe)
+    if max_bars > 0 and len(df_w) > max_bars:
+        df_w = df_w.tail(int(max_bars))
+    vols = _volume_series_from_dataframe(df_w)
+    import pandas as _pd
+    if isinstance(df_w.index, _pd.DatetimeIndex):
+        _idx_utc = df_w.index.tz_convert("UTC").tz_localize(None) if df_w.index.tz is not None else df_w.index
+        ts_list = ((_idx_utc - _pd.Timestamp("1970-01-01")) // _pd.Timedelta("1ms")).tolist()
+    else:
+        ts_list = [int(t.timestamp() * 1000) if hasattr(t, "timestamp") else int(t) for t in df_w.index]
+    opens = df_w["open"].astype(float).tolist()
+    highs = df_w["high"].astype(float).tolist()
+    lows = df_w["low"].astype(float).tolist()
+    closes = df_w["close"].astype(float).tolist()
+    nv = len(vols)
+    candles = [
+        {
+            "time": ts_list[i],
+            "open": opens[i],
+            "high": highs[i],
+            "low": lows[i],
+            "close": closes[i],
+            "volume": vols[i] if i < nv else None,
+        }
+        for i in range(len(ts_list))
+    ]
+    return candles, any(v is not None for v in vols)
 
 
 def _cap_days_for_timeframe(timeframe: str, days: int) -> Tuple[int, bool]:
@@ -837,27 +877,9 @@ async def compute_market_overlays(
     if dataframe is None or dataframe.empty:
         raise HTTPException(status_code=404, detail=f"لا توجد شموع للرمز {symbol} على فريم {timeframe}")
 
-    dataframe = ensure_datetime_index(dataframe)
-    if limit:
-        dataframe = dataframe.tail(int(limit))
-
-    # ✅ ROUND28 — الحجم يجب أن يمر مع الشموع: بدونها لا يُبنى المرجع R ولا
-    # تُصنّف حالات S1/S2/S3 في zzfib / zzfib_e2e (الجذر المُثبت لعدم ظهور
-    # إشارات E2E الحية على الشارت الحي). NaN/غياب العمود → None بأمان.
-    _vols = _volume_series_from_dataframe(dataframe)
-
-    candles = [
-        {
-            "time": int(ts.timestamp() * 1000) if hasattr(ts, "timestamp") else int(ts),
-            "open": float(row["open"]),
-            "high": float(row["high"]),
-            "low": float(row["low"]),
-            "close": float(row["close"]),
-            # ✅ ROUND28 — تمرير الحجم (None بأمان إن غاب)
-            "volume": _vols[_i] if _i < len(_vols) else None,
-        }
-        for _i, (ts, row) in enumerate(dataframe.iterrows())
-    ]
+    import asyncio as _aio_ovl
+    eff_max_bars = int(limit) if limit else _OVERLAY_DEFAULT_MAX_BARS.get(str(timeframe).strip(), 30000)
+    candles, _vol_avail = await _aio_ovl.to_thread(_df_to_overlay_candles_sync, dataframe, eff_max_bars)
     if not candles:
         raise HTTPException(status_code=404, detail="لا توجد شموع صالحة بعد التطبيع")
 
@@ -884,7 +906,7 @@ async def compute_market_overlays(
             "days_effective": days_effective,
             "days_capped": days_capped,
             # ✅ ROUND28 — علم تشخيصي: هل وصل الحجم لمحركات السيولة فعلاً؟
-            "volume_available": any(v is not None for v in _vols),
+            "volume_available": _vol_avail,
             **_summary_extra,
         },
         "time_from": result["time_from"],
@@ -954,27 +976,15 @@ async def compute_given_overlays(
                 raise HTTPException(status_code=502, detail=f"فشل جلب الشموع من المزود: {exc}")
             if dataframe is None or dataframe.empty:
                 raise HTTPException(status_code=404, detail=f"لا توجد شموع للرمز {symbol} على فريم {timeframe}")
-            dataframe = ensure_datetime_index(dataframe)
+            import asyncio as _aio_ovl2
+            _lim_int = 0
             if limit:
                 try:
-                    dataframe = dataframe.tail(int(limit))
+                    _lim_int = int(limit)
                 except Exception:  # noqa: BLE001
-                    pass
-            # ✅ ROUND28 — تمرير الحجم هنا أيضاً (نفس منطق GET /compute):
-            # صيغة الواجهة تجلب من المزود فيجب أن يصل الحجم لمحركات السيولة.
-            _vols_alt = _volume_series_from_dataframe(dataframe)
-            candles = [
-                {
-                    "time": int(ts.timestamp() * 1000) if hasattr(ts, "timestamp") else int(ts),
-                    "open": float(row["open"]),
-                    "high": float(row["high"]),
-                    "low": float(row["low"]),
-                    "close": float(row["close"]),
-                    # ✅ ROUND28 — تمرير الحجم (None بأمان إن غاب)
-                    "volume": _vols_alt[_i] if _i < len(_vols_alt) else None,
-                }
-                for _i, (ts, row) in enumerate(dataframe.iterrows())
-            ]
+                    _lim_int = 0
+            eff_max_bars_alt = _lim_int if _lim_int > 0 else _OVERLAY_DEFAULT_MAX_BARS.get(str(timeframe).strip(), 30000)
+            candles, _vol_avail_alt = await _aio_ovl2.to_thread(_df_to_overlay_candles_sync, dataframe, eff_max_bars_alt)
             if not candles:
                 raise HTTPException(status_code=404, detail="لا توجد شموع صالحة بعد التطبيع")
             result = await _compute_overlays_with_lmr_warmup(
@@ -992,7 +1002,7 @@ async def compute_given_overlays(
                             "compute_ms": elapsed_alt, "cache": "built-provider",
                             "days_effective": days_eff_alt, "days_capped": days_capped_alt,
                             # ✅ ROUND28 — علم تشخيصي للحجم في صيغة الواجهة
-                            "volume_available": any(v is not None for v in _vols_alt),
+                            "volume_available": _vol_avail_alt,
                             **_summary_extra_alt},
                 "time_from": result["time_from"],
                 "time_to": result["time_to"],
