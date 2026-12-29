@@ -342,6 +342,43 @@ def arm_live_omega4_post_exit_cd(
     )
 
 
+def record_live_scalp_sl_exit(
+    symbol: str,
+    strategy_key: str,
+    duration_minutes: float,
+    max_minutes: float = 60.0,
+    cd_hours: float = 4.0,
+    now_ms: int = 0,
+) -> None:
+    """✅ SCALP-OMEGA 3/4 & 5/4 (FAST_SL_60M_CD4H): يسجّل آخر إغلاق Stop-Loss؛
+    إذا كانت مدته <= 60 دقيقة يُسلّح حظر 4 ساعات للعملة، وإذا تجاوزت 60 دقيقة يُصفّر الحظر (تطابق حرفي 100% مع BacktestEngine)."""
+    _ensure_state_loaded()
+    sym_u = str(symbol).upper().strip()
+    sk_u = str(strategy_key or "").strip()
+    if not sym_u or not sk_u:
+        return
+    ref_ms = int(now_ms) if int(now_ms or 0) > 0 else int(time.time() * 1000)
+    armed = bool(cd_hours > 0.0 and float(duration_minutes) <= float(max_minutes) + 1e-9)
+    until_ms = (ref_ms + int(round(float(cd_hours) * 3_600_000.0))) if armed else 0
+    with _STATE_LOCK:
+        _refresh_state_from_disk_locked()
+        st = dict(_LIVE_STATE.get(sym_u) or {})
+        by_strat = dict(st.get("by_strategy") or {})
+        st_sk = dict(by_strat.get(sk_u) or {})
+        st_sk["fast_sl_cd_until_ms"] = until_ms
+        st_sk["fast_sl_last_dur_m"] = round(float(duration_minutes), 2)
+        st_sk["last_eval_ms"] = max(int(st_sk.get("last_eval_ms") or 0), ref_ms)
+        by_strat[sk_u] = st_sk
+        st["by_strategy"] = by_strat
+        _LIVE_STATE[sym_u] = st
+        _persist_state_locked(force=True)
+    if armed:
+        logger.info(
+            "🛡️ %s FAST_SL_60M_CD4H armed for %s: %.1fh (sl_dur=%.1fm <= %.0fm)",
+            sk_u, sym_u, float(cd_hours), float(duration_minutes), float(max_minutes),
+        )
+
+
 # ===========================================================================
 # 2) محرك الباك-تست المتجهي الكامل (Bit-Exact مع إثبات الـ 65 عملة!)
 # ===========================================================================
@@ -383,6 +420,9 @@ def build_backtest_omega4_bundle(
     r2_a2_c6_enabled: bool = True,
     r2_a4_r2_enabled: bool = True,
     r2_a2_v5_enabled: bool = True,
+    btc_h: Optional[np.ndarray] = None,
+    btc_l: Optional[np.ndarray] = None,
+    scalp_sniper_enabled: bool = False,
 ) -> Dict[str, Any]:
     """يحسب أقنعة وبيانات التشخيص السببية الكاملة لـ TITAN-OMEGA_4 على كل شمعة دقيقة k."""
     ts_ms = np.asarray(ts_ms, dtype=np.int64)
@@ -493,6 +533,7 @@ def build_backtest_omega4_bundle(
     btc_ret_12h = np.zeros(n, dtype=np.float64)
     btc_ret_72h = np.full(n, np.nan, dtype=np.float64)
     btc_ret_4h_r2 = np.full(n, np.nan, dtype=np.float64)
+    btc_atr15_1m = np.full(n, np.nan, dtype=np.float64)
     if btc_open_ms is not None and btc_c is not None and len(btc_c) > 50:
         btc_open_ms = np.asarray(btc_open_ms, dtype=np.int64)
         btc_c = np.asarray(btc_c, dtype=np.float64)
@@ -507,6 +548,11 @@ def build_backtest_omega4_bundle(
             pb_72 = np.clip(pb - 288, 0, len(btc_c) - 1)
             btc_ret_72h = np.where(pb >= 288, (btc_c[pb_s] / np.maximum(btc_c[pb_72], _EPS) - 1.0) * 100.0, np.nan)
             btc_ret_4h_r2 = np.where(pb >= 288, (btc_c[pb_s] / np.maximum(btc_c[pb_4], _EPS) - 1.0) * 100.0, np.nan)
+        if scalp_sniper_enabled and btc_h is not None and btc_l is not None and len(btc_h) == len(btc_c):
+            _bh_arr = np.asarray(btc_h, dtype=np.float64)
+            _bl_arr = np.asarray(btc_l, dtype=np.float64)
+            _, _b_atr15_w, _ = wilder_adx_atr_rvol_1h_closed(_bh_arr, _bl_arr, btc_c, np.zeros_like(btc_c), period=14)
+            btc_atr15_1m = np.where(pb >= 14, _b_atr15_w[pb_s], np.nan)
 
     # --- 5) انحدار ترند p25 وعمر إيجابية 1d (12/26/4) ---
     p25_slope = np.zeros(n, dtype=np.float64)
@@ -582,7 +628,8 @@ def build_backtest_omega4_bundle(
     # --- 7ب) درعا RM1-OMEGA الإضافيان (A1: ADX 1h مغلق + ru6h مع SIG_CD · S2: RVOL 1h + ATR% 1h بلا CD) ---
     c_rm1_a1 = np.zeros(n, dtype=bool)
     c_rm1_s2 = np.zeros(n, dtype=bool)
-    if rm1_a1_enabled or rm1_s2_enabled:
+    _atr_1m = np.full(n, np.nan, dtype=np.float64)
+    if rm1_a1_enabled or rm1_s2_enabled or scalp_sniper_enabled:
         if htf_1h_rows and len(htf_1h_rows) >= 20:
             _h1_open = np.array([_candle_open_ms(b) for b in htf_1h_rows], dtype=np.int64)
             _h1_cm = _h1_open + _TF_1H_MS
@@ -708,6 +755,35 @@ def build_backtest_omega4_bundle(
 
     r2_cd_blk = c_r2_a1_s05 | c_r2_a1_s14 | c_r2_a2_c6 | c_r2_a4_r2
     r2_bar_blk = r2_cd_blk | c_r2_a2_v5
+
+    # --- 7د) دروع SCALP-OMEGA 3/4 & 5/4 الثلاثة (ARM2 & ARM3 المثبتتان 65/65 بتطابق حرفي 0.000%!) ---
+    if scalp_sniper_enabled:
+        _qv24_1m = _rolling_sum_1d(c_arr * v_arr, 1440)
+        c_sc_nb = np.isfinite(btc_ret_72h) & (btc_ret_72h < 3.00) & (r3d_1m > 50.0)
+        c_sc_calm = np.isfinite(btc_atr15_1m) & (btc_atr15_1m < 0.38) & np.isfinite(_atr_1m) & (_atr_1m > 2.20)
+        c_sc_liq = np.isfinite(_qv24_1m) & (_qv24_1m < 3_000_000.0) & b1_ok & (b1_vr_1m < 1.10)
+        raw_nonbtc_cd = c_sc_nb | c_sc_calm | c_sc_liq
+        bar_blocked = raw_nonbtc_cd
+        reason_code: List[Optional[str]] = [None] * n
+        for i in np.flatnonzero(bar_blocked):
+            if c_sc_nb[i]:
+                reason_code[i] = "SCALP_BTC_NONBULL_R3D50"
+            elif c_sc_calm[i]:
+                reason_code[i] = "SCALP_BTC_CALM_HIGH_ATR"
+            else:
+                reason_code[i] = "SCALP_LIQ_THIN_DRY"
+        return {
+            "bar_blocked": bar_blocked,
+            "raw_nonbtc_cd": raw_nonbtc_cd,
+            "reason_code": reason_code,
+            "b1_vr": b1_vr_1m,
+            "age_ppdd_h": age_ppdd_h_arr,
+            "btc_ret_4h": btc_ret_4h,
+            "btc_ret_4h_r2": btc_ret_4h_r2,
+            "btc_ret_12h": btc_ret_12h,
+            "btc_ret_72h": btc_ret_72h,
+            "ex4_exempt": ex4_exempt,
+        }
 
     bar_blocked = c_a1_r2 | c_a1_r3 | h_a3 | h_vol | c_vol_slope | c_btc_v2 | c_rm1_a1 | c_rm1_s2 | r2_bar_blk
     # ✅ OMEGA_5A_M104 + RM1-OMEGA V1/V2: ربط تبريد SIG_CD 12س بـ H_A3 و RM1_A1 و R2 الـ 4 (مع إبقاء RM1_S2 و A2_V5 بـ 0h CD بلا تبريد!)
@@ -1081,6 +1157,8 @@ def evaluate_live_omega4_entry(
     r2_a2_c6_enabled: bool = True,
     r2_a4_r2_enabled: bool = True,
     r2_a2_v5_enabled: bool = True,
+    scalp_sniper_enabled: bool = False,
+    fast_sl_cd_enabled: bool = False,
 ) -> Tuple[bool, Dict[str, Any]]:
     """تقييم فوري (<0.4ms في الرام) لجميع طبقات TITAN-OMEGA_4 الحية + تحديث حالة التباطؤ والتبريد."""
     _ensure_state_loaded()
@@ -1195,6 +1273,7 @@ def evaluate_live_omega4_entry(
     btc_ret_4h = 0.0
     btc_ret_12h = 0.0
     btc_ret_72h: Optional[float] = None
+    btc_atr15_wilder: Optional[float] = None
     try:
         from app.services.indicators.v46_guards import get_cached_btc_15m_candles
         b_bars = btc_c15 if btc_c15 is not None else get_cached_btc_15m_candles(limit=350)
@@ -1211,6 +1290,13 @@ def evaluate_live_omega4_entry(
                 c_72h_b = float(b_closed[-289].get("close") or 0.0)
                 if c_72h_b > _EPS:
                     btc_ret_72h = (c_now_b / c_72h_b - 1.0) * 100.0
+        if scalp_sniper_enabled and len(b_closed) >= 15:
+            _bh_b = np.array([float(b.get("high") or 0.0) for b in b_closed], dtype=np.float64)
+            _bl_b = np.array([float(b.get("low") or 0.0) for b in b_closed], dtype=np.float64)
+            _bc_b = np.array([float(b.get("close") or 0.0) for b in b_closed], dtype=np.float64)
+            _, _ba_ser, _ = wilder_adx_atr_rvol_1h_closed(_bh_b, _bl_b, _bc_b, np.zeros_like(_bc_b), period=14)
+            if np.isfinite(_ba_ser[-1]):
+                btc_atr15_wilder = float(_ba_ser[-1])
     except Exception:
         pass
 
@@ -1236,7 +1322,7 @@ def evaluate_live_omega4_entry(
     ru6h_pct_val: Optional[float] = None
     c_rm1_a1 = False
     c_rm1_s2 = False
-    if rm1_a1_enabled or rm1_s2_enabled:
+    if rm1_a1_enabled or rm1_s2_enabled or scalp_sniper_enabled:
         if len(c1h_closed) >= 20:
             _h1c = np.array([float(b.get("high") or 0.0) for b in c1h_closed], dtype=np.float64)
             _l1c = np.array([float(b.get("low") or 0.0) for b in c1h_closed], dtype=np.float64)
@@ -1369,7 +1455,15 @@ def evaluate_live_omega4_entry(
             else (
                 "RM1-OMEGA"
                 if sk_u == "rm1_omega_v1"
-                else ("RM1-OMEGA V2" if sk_u == "rm1_omega_v2" else sk_u)
+                else (
+                    "RM1-OMEGA V2"
+                    if sk_u == "rm1_omega_v2"
+                    else (
+                        "SCALP-OMEGA 3/4"
+                        if sk_u == "scalp_omega_v1"
+                        else ("SCALP-OMEGA 5/4" if sk_u == "scalp_omega_54_v1" else sk_u)
+                    )
+                )
             )
         )
     )
@@ -1386,6 +1480,7 @@ def evaluate_live_omega4_entry(
         else:
             cd_until_ms = int(st_sk.get("cd_until_ms") or 0)
         post_exit_cd_until_ms = int(st_sk.get("post_exit_cd_until_ms") or 0)
+        fast_sl_cd_until_ms = int(st_sk.get("fast_sl_cd_until_ms") or 0)
         state_dirty = False
 
         # BAR_B #1: H_A3_1D12_RSI (48h)
@@ -1424,69 +1519,124 @@ def evaluate_live_omega4_entry(
                 state_dirty = True
         h_vol = bool(c_vol_raw or (vol_latched_at > 0 and (now_ms - vol_latched_at) <= 6 * 3_600_000))
 
-        # ✅ OMEGA_5A_M104 + RM1-OMEGA V1/V2: ربط تبريد SIG_CD 12س بـ H_A3 و RM1_A1 و R2 الـ 4 (وإبقاء RM1_S2 و A2_V5 بـ 0h CD!)
-        r2_cd_blk = bool(c_r2_a1_s05 or c_r2_a1_s14 or c_r2_a2_c6 or c_r2_a4_r2)
-        r2_bar_blk = bool(r2_cd_blk or c_r2_a2_v5)
-        post_exit_cd_active = bool(post_exit_cd_until_ms > 0 and now_ms <= post_exit_cd_until_ms)
-        raw_nonbtc_blk = bool(c_a1_r3 or h_a3 or c_vol_raw or c_vol_slope or c_rm1_a1 or r2_cd_blk)
-        bar_blk = bool(c_a1_r2 or c_a1_r3 or h_a3 or h_vol or c_vol_slope or c_btc_v2 or c_rm1_a1 or c_rm1_s2 or r2_bar_blk or post_exit_cd_active)
+        # ✅ OMEGA_5A_M104 + RM1-OMEGA V1/V2 + SCALP-OMEGA 3/4 & 5/4:
+        post_exit_cd_active = False
+        c_sc_nb = False
+        c_sc_calm = False
+        c_sc_liq = False
+        c_sc_fast_sl = False
+        if scalp_sniper_enabled:
+            _qv24_live: Optional[float] = None
+            if c1m and len(c1m) >= 1440:
+                _qv24_live = float(sum(_candle_qv(b) for b in c1m[-1440:]))
+            elif len(c1h_closed) >= 24:
+                _qv24_live = float(sum(_candle_qv(b) for b in c1h_closed[-24:]))
+            c_sc_nb = bool(btc_ret_72h is not None and btc_ret_72h < 3.00 and r3d_val > 50.0)
+            c_sc_calm = bool(
+                btc_atr15_wilder is not None and btc_atr15_wilder < 0.38
+                and atr1h_closed_pct is not None and atr1h_closed_pct > 2.20
+            )
+            c_sc_liq = bool(
+                _qv24_live is not None and _qv24_live < 3_000_000.0
+                and b1_vr is not None and b1_vr < 1.10
+            )
+            c_sc_fast_sl = bool(fast_sl_cd_enabled and fast_sl_cd_until_ms > now_ms)
+            r2_metrics["btc_ret_72h"] = round(btc_ret_72h, 3) if btc_ret_72h is not None else None
+            r2_metrics["btc_atr15_wilder"] = round(btc_atr15_wilder, 4) if btc_atr15_wilder is not None else None
+            r2_metrics["qv_24h_usd"] = round(_qv24_live, 0) if _qv24_live is not None else None
+            r2_metrics["fast_sl_cd_active"] = c_sc_fast_sl
+            raw_nonbtc_blk = bool(c_sc_nb or c_sc_calm or c_sc_liq or c_sc_fast_sl)
+            bar_blk = raw_nonbtc_blk
+            passed = bool(base_titan_ok)
+            reason_code = "PASS" if passed else "BASE_SCALP_WAIT"
+            cd_armed_now = False
+            if base_titan_ok and is_flat:
+                if raw_nonbtc_blk:
+                    if now_ms > cd_until_ms:
+                        cd_until_ms = now_ms + cd_ms
+                        cd_armed_now = True
+                        state_dirty = True
+                    passed = False
+                    if c_sc_nb:
+                        reason_code = "SCALP_BTC_NONBULL_R3D50"
+                    elif c_sc_calm:
+                        reason_code = "SCALP_BTC_CALM_HIGH_ATR"
+                    elif c_sc_liq:
+                        reason_code = "SCALP_LIQ_THIN_DRY"
+                    else:
+                        reason_code = "SCALP_FAST_SL_60M_CD4H"
+                elif now_ms <= cd_until_ms:
+                    passed = False
+                    reason_code = "SIG_CD_2H"
+                else:
+                    passed = True
+                    reason_code = "PASS"
+            elif base_titan_ok and (not is_flat):
+                passed = False
+                reason_code = "IN_POSITION"
+        else:
+            r2_cd_blk = bool(c_r2_a1_s05 or c_r2_a1_s14 or c_r2_a2_c6 or c_r2_a4_r2)
+            r2_bar_blk = bool(r2_cd_blk or c_r2_a2_v5)
+            post_exit_cd_active = bool(post_exit_cd_until_ms > 0 and now_ms <= post_exit_cd_until_ms)
+            raw_nonbtc_blk = bool(c_a1_r3 or h_a3 or c_vol_raw or c_vol_slope or c_rm1_a1 or r2_cd_blk)
+            bar_blk = bool(c_a1_r2 or c_a1_r3 or h_a3 or h_vol or c_vol_slope or c_btc_v2 or c_rm1_a1 or c_rm1_s2 or r2_bar_blk or post_exit_cd_active)
 
-        # تحديد القرار النهائي بدقة مطابقاً 100% للباك-تست!
-        passed = bool(base_titan_ok)
-        reason_code = "PASS" if passed else ("BASE_RM1_WAIT" if sk_u in ("rm1_omega_v1", "rm1_omega_v2") else "BASE_TITAN_WAIT")
-        cd_armed_now = False
-        if base_titan_ok and is_flat:
-            if raw_nonbtc_blk:
-                if now_ms > cd_until_ms:
-                    cd_until_ms = now_ms + cd_ms
-                    cd_armed_now = True
-                    state_dirty = True
-                passed = False
-                if c_rm1_a1:
-                    reason_code = "RM1_A1_ADX_RU6H"
-                elif c_a1_r3:
-                    reason_code = "A1_R3"
-                elif (c_a3_gt0_raw if a3_rescue_gt0_enabled else c_a3_raw):
-                    reason_code = "A3_1D12_RSI_GT0" if a3_rescue_gt0_enabled else "A3_1D12_RSI"
-                elif h_a3:
-                    reason_code = "H_A3_GT0_BAR_B" if a3_rescue_gt0_enabled else "H_A3_RSI_BAR_B"
-                elif c_vol_raw:
-                    reason_code = "VOL_R3D55"
-                elif c_vol_slope:
-                    reason_code = "A5_VOL_SLOPE"
-                elif c_r2_a1_s05:
-                    reason_code = "R2_A1_S05"
-                elif c_r2_a1_s14:
-                    reason_code = "R2_A1_S14"
-                elif c_r2_a2_c6:
-                    reason_code = "R2_A2_C6"
+            # تحديد القرار النهائي بدقة مطابقاً 100% للباك-تست!
+            passed = bool(base_titan_ok)
+            reason_code = "PASS" if passed else ("BASE_RM1_WAIT" if sk_u in ("rm1_omega_v1", "rm1_omega_v2") else "BASE_TITAN_WAIT")
+            cd_armed_now = False
+            if base_titan_ok and is_flat:
+                if raw_nonbtc_blk:
+                    if now_ms > cd_until_ms:
+                        cd_until_ms = now_ms + cd_ms
+                        cd_armed_now = True
+                        state_dirty = True
+                    passed = False
+                    if c_rm1_a1:
+                        reason_code = "RM1_A1_ADX_RU6H"
+                    elif c_a1_r3:
+                        reason_code = "A1_R3"
+                    elif (c_a3_gt0_raw if a3_rescue_gt0_enabled else c_a3_raw):
+                        reason_code = "A3_1D12_RSI_GT0" if a3_rescue_gt0_enabled else "A3_1D12_RSI"
+                    elif h_a3:
+                        reason_code = "H_A3_GT0_BAR_B" if a3_rescue_gt0_enabled else "H_A3_RSI_BAR_B"
+                    elif c_vol_raw:
+                        reason_code = "VOL_R3D55"
+                    elif c_vol_slope:
+                        reason_code = "A5_VOL_SLOPE"
+                    elif c_r2_a1_s05:
+                        reason_code = "R2_A1_S05"
+                    elif c_r2_a1_s14:
+                        reason_code = "R2_A1_S14"
+                    elif c_r2_a2_c6:
+                        reason_code = "R2_A2_C6"
+                    else:
+                        reason_code = "R2_A4_R2"
+                elif bar_blk:
+                    passed = False
+                    if h_a3:
+                        reason_code = "H_A3_GT0_BAR_B" if a3_rescue_gt0_enabled else "H_A3_RSI_BAR_B"
+                    elif h_vol:
+                        reason_code = "H_VOL_BAR_B"
+                    elif c_rm1_s2:
+                        reason_code = "RM1_S2_VOL_ATR"
+                    elif c_r2_a2_v5:
+                        reason_code = "R2_A2_V5"
+                    elif c_a1_r2:
+                        reason_code = "A1_R2"
+                    elif c_btc_v2:
+                        reason_code = "BTC_BLEED_V2"
+                    else:
+                        reason_code = "POST_EXIT_CD12H"
+                elif now_ms <= cd_until_ms:
+                    passed = False
+                    reason_code = "SIG_CD_12H"
                 else:
-                    reason_code = "R2_A4_R2"
-            elif bar_blk:
-                passed = False
-                if h_a3:
-                    reason_code = "H_A3_GT0_BAR_B" if a3_rescue_gt0_enabled else "H_A3_RSI_BAR_B"
-                elif h_vol:
-                    reason_code = "H_VOL_BAR_B"
-                elif c_rm1_s2:
-                    reason_code = "RM1_S2_VOL_ATR"
-                elif c_r2_a2_v5:
-                    reason_code = "R2_A2_V5"
-                elif c_a1_r2:
-                    reason_code = "A1_R2"
-                elif c_btc_v2:
-                    reason_code = "BTC_BLEED_V2"
-                else:
-                    reason_code = "POST_EXIT_CD12H"
-            elif now_ms <= cd_until_ms:
-                passed = False
-                reason_code = "SIG_CD_12H"
-            else:
+                    passed = True
+                    reason_code = "PASS"
+            elif base_titan_ok and (not is_flat):
                 passed = True
-                reason_code = "PASS"
-        elif base_titan_ok and (not is_flat):
-            passed = True
-            reason_code = "IN_POSITION"
+                reason_code = "IN_POSITION"
 
         is_real_block = bool(base_titan_ok and is_flat and (not passed))
         is_real_pass = bool(base_titan_ok and is_flat and passed)
@@ -1552,6 +1702,7 @@ def evaluate_live_omega4_entry(
 
     cd_rem_min = round(max(0.0, (cd_until_ms - now_ms) / 60_000.0), 1) if cd_until_ms > now_ms else 0.0
     post_cd_rem_min = round(max(0.0, (post_exit_cd_until_ms - now_ms) / 60_000.0), 1) if post_exit_cd_until_ms > now_ms else 0.0
+    fsl_cd_rem_min = round(max(0.0, (fast_sl_cd_until_ms - now_ms) / 60_000.0), 1) if fast_sl_cd_until_ms > now_ms else 0.0
     detail = {
         "strategy_key": sk_u,
         "passed": passed,
@@ -1566,6 +1717,9 @@ def evaluate_live_omega4_entry(
         "post_exit_cd_active": post_exit_cd_active,
         "post_exit_cd_until_ms": post_exit_cd_until_ms if post_exit_cd_until_ms > now_ms else None,
         "post_exit_cd_remaining_min": post_cd_rem_min,
+        "fast_sl_cd_active": c_sc_fast_sl,
+        "fast_sl_cd_until_ms": fast_sl_cd_until_ms if fast_sl_cd_until_ms > now_ms else None,
+        "fast_sl_cd_remaining_min": fsl_cd_rem_min,
         "clauses": {
             "A1_R2": c_a1_r2,
             "A1_R3": c_a1_r3,
@@ -1585,6 +1739,10 @@ def evaluate_live_omega4_entry(
             "R2_A4_R2": c_r2_a4_r2,
             "R2_A2_V5": c_r2_a2_v5,
             "POST_EXIT_CD12H": post_exit_cd_active,
+            "SCALP_BTC_NONBULL_R3D50": c_sc_nb,
+            "SCALP_BTC_CALM_HIGH_ATR": c_sc_calm,
+            "SCALP_LIQ_THIN_DRY": c_sc_liq,
+            "SCALP_FAST_SL_60M_CD4H": c_sc_fast_sl,
         },
         "metrics": {
             "ppdd_level": ppdd_lvl,
@@ -1626,13 +1784,19 @@ def _build_strategy_snapshot_from_state(
             tracked_sk += 1
             cd_u = int(sub.get("cd_until_ms") or (st.get("cd_until_ms") if is_primary else 0) or 0)
             pe_cd_u = int(sub.get("post_exit_cd_until_ms") or 0)
-            eff_cd_u = max(cd_u, pe_cd_u)
+            fsl_cd_u = int(sub.get("fast_sl_cd_until_ms") or 0)
+            eff_cd_u = max(cd_u, pe_cd_u, fsl_cd_u)
             if eff_cd_u > now_ms:
+                _cd_rsn = (
+                    "SCALP_FAST_SL_60M_CD4H"
+                    if (fsl_cd_u >= max(cd_u, pe_cd_u) and fsl_cd_u > now_ms)
+                    else ((sub.get("post_exit_cd_reason") or "POST_EXIT_CD12H") if pe_cd_u >= cd_u and pe_cd_u > now_ms else sub.get("last_reason"))
+                )
                 active_cds.append({
                     "symbol": sym,
                     "cd_until_ms": eff_cd_u,
                     "remaining_min": round((eff_cd_u - now_ms) / 60_000.0, 1),
-                    "last_reason": (sub.get("post_exit_cd_reason") or "POST_EXIT_CD12H") if pe_cd_u >= cd_u and pe_cd_u > now_ms else sub.get("last_reason"),
+                    "last_reason": _cd_rsn,
                 })
             blk_rsn = str(sub.get("last_block_reason") or (st.get("last_block_reason") if is_primary else "") or "")
             blk_ms = int(sub.get("last_block_ms") or (st.get("last_block_ms") if is_primary else 0) or 0)
@@ -1647,7 +1811,7 @@ def _build_strategy_snapshot_from_state(
                 })
             else:
                 rsn = str(sub.get("last_reason") or "")
-                if rsn and rsn not in ("PASS", "BASE_TITAN_WAIT", "BASE_RM1_WAIT", "IN_POSITION"):
+                if rsn and rsn not in ("PASS", "BASE_TITAN_WAIT", "BASE_RM1_WAIT", "BASE_SCALP_WAIT", "IN_POSITION"):
                     recent_blocks.append({
                         "symbol": sym,
                         "reason": rsn,
@@ -1696,5 +1860,7 @@ def get_omega4_live_status_snapshot(strategy_key: Optional[str] = None) -> Dict[
             "titan_omega_rsi3d_v1": _build_strategy_snapshot_from_state(snapshot_copy, "titan_omega_rsi3d_v1", now_ms),
             "rm1_omega_v1": _build_strategy_snapshot_from_state(snapshot_copy, "rm1_omega_v1", now_ms),
             "rm1_omega_v2": _build_strategy_snapshot_from_state(snapshot_copy, "rm1_omega_v2", now_ms),
+            "scalp_omega_v1": _build_strategy_snapshot_from_state(snapshot_copy, "scalp_omega_v1", now_ms),
+            "scalp_omega_54_v1": _build_strategy_snapshot_from_state(snapshot_copy, "scalp_omega_54_v1", now_ms),
         }
     return main

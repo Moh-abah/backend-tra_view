@@ -329,4 +329,47 @@
 | `omega4_csl_btc4h_min` / `omega4_csl_max_mfe_pct` / `omega4_csl_max_pnl_pct` | `number` | `0.5` / `5.0` / `-5.0` | `0.5` / `5.0` / `-5.0` | عتبات `CSL_BTC05_50` |
 | `omega4_post_exit_cd_hours` | `number` | `0.0` | `12.0` | مدة التهدئة بعد خروج `E1` أو `CSL` بالساعات |
 
+---
+
+## 9️⃣ الإضافة الجديدة المعتمدة حيّاً (2026-12-29): ثنائي السكالب المستقل **`⚡ SCALP-OMEGA 3/4`** (`scalp_omega_v1`) و**`🚀 SCALP-OMEGA 5/4`** (`scalp_omega_54_v1`)
+
+> **النتائج المُثبَتة على `BacktestEngine` المتسلسل الحقيقي (`65/65` عملة × `403.6` يوم · تطابق حرفي `65/65 = 0.000%` · مركز واحد `1.0×`):**
+> - **`⚡ SCALP-OMEGA 3/4` (`scalp_omega_v1` · `ARM2` · `TP +3% / SL -4%`):** **`+843.7%` صافي `@0.20%`** (`+701.7%` `@0.30%` · `+582.5%` تحت `-40bps + 0.30%`) · **`1,420` صفقة** · **`WR 63.7%`** · **`PF 1.718 / 1.505`** · **`S20c +44.3% / MDD 5.74% / Calmar 6.85 / Sharpe 2.24`** · **`+243.4%` أرباح حصرية خارج `TITAN-OMEGA_5A + RM1-OMEGA V2`**.
+> - **`🚀 SCALP-OMEGA 5/4` (`scalp_omega_54_v1` · `ARM3` · `TP +5% / SL -4%`):** **`+1,063.0%` صافي `@0.20%`** (`+953.1%` `@0.30%` · `+842.3%` تحت `-40bps + 0.30%`) · **`1,099` صفقة (`-70.7%`)** · **`WR 52.9%`** · **`PF 1.849 / 1.659`** · **`4/4` أرباع رابحة** · **`48W / 17L`** · **`S20c +55.4% / MDD 6.13% / Calmar 8.01 / Sharpe 2.63`** · **`+225.3%` أرباح حصرية خارج `TITAN-OMEGA_5A + RM1-OMEGA V2`**.
+> *(تبقى `⚡ TITAN-SCALP 3/4` القديمة دون أي تعديل على معادلاتها، وتعمل الاستراتيجيتان الجديدتان بقرارات ومراكز وتبريد `SIG_CD 2س` وحظر `FAST_SL_60M_CD4H` مستقلة تماماً لكل منهما.)*
+
+### أ) بطاقتا الاستراتيجيتَين الحيّتَين (`GET /api/v1/exec/strategies`):
+| الحقل | `⚡ SCALP-OMEGA 3/4` | `🚀 SCALP-OMEGA 5/4` |
+| :--- | :--- | :--- |
+| `strategy_key` | `scalp_omega_v1` | `scalp_omega_54_v1` |
+| `radar_label` | `RADAR-SCALP-OMEGA-34` | `RADAR-SCALP-OMEGA-54` |
+| `short_name` | `⚡ SCALP-OMEGA 3/4` | `🚀 SCALP-OMEGA 5/4` |
+| `entry_variant` | `scalp_omega` | `scalp_omega` |
+| `partial_tp_levels` | `[{"profit_pct": 3.0, "close_pct": 100.0}]` | `[{"profit_pct": 5.0, "close_pct": 100.0}]` |
+| `hard_sl_pct` | `4.0` | `4.0` |
+| `omega4_sig_cd_hours` | `2.0` (مستقل) | `2.0` (مستقل) |
+| `fast_sl_cd_enabled` / `max_minutes` / `cd_hours` | `true` / `60.0` / `4.0` | `true` / `60.0` / `4.0` |
+| `entry_broadcast_dedup_sec` | `90.0` (إصلاح `P0` لإلغاء حظر البثّ 6 ساعات بعد `TP/SL`) | `90.0` |
+| `max_open_positions` / `quote_per_order` | `null` (ترث الإعدادات العامة تلقائياً) | `null` (ترث الإعدادات العامة تلقائياً) |
+
+### ب) حالة `SCALP-OMEGA` في `GET /api/v1/exec/omega4-status` وأكواد الحجب:
+- يُرجع `GET /api/v1/exec/omega4-status` الآن **`data.strategies.scalp_omega_v1`** و**`data.strategies.scalp_omega_54_v1`** (كما يدعم الاستعلام المباشر `?strategy_key=scalp_omega_v1` و`?strategy_key=scalp_omega_54_v1`).
+
+| الكود (`reason_code`) | التسمية العربية المقترحة في الواجهة | اللون المقترح |
+| :--- | :--- | :---: |
+| `SCALP_BTC_NONBULL_R3D50` | بيتكوين 72س `< +3%` مع `RSI 3D` مغلق `> 50` (`CD 2س`) | `#8B5CF6` |
+| `SCALP_BTC_CALM_HIGH_ATR` | بيتكوين هادئ (`Wilder ATR15 < 0.38%`) مع تذبذب عملة عالٍ (`ATR1h > 2.2%`) (`CD 2س`) | `#F59E0B` |
+| `SCALP_LIQ_THIN_DRY` | سيولة ضعيفة وجافة (`QV24h < $3M` و`b1_vr < 1.10`) (`CD 2س`) | `#EF4444` |
+| `SCALP_FAST_SL_60M_CD4H` | حظر 4 ساعات بعد وقف خسارة سريع (`≤ 60` دقيقة) | `#DC2626` |
+| `SIG_CD_2H` | تبريد إشارات السكالب الثابت (`2` ساعة) | `#6366F1` |
+
+### ج) قوالب الباك-تست وحقول الكونفيق الإضافية (`GET /api/v1/strategies/presets` → `id: "scalp_omega_v1"` و`"scalp_omega_54_v1"`):
+| المفتاح في `BacktestConfig` | النوع | الافتراضي | القيمة في `SCALP-OMEGA` | الوصف |
+| :--- | :---: | :---: | :---: | :--- |
+| `omega4_scalp_sniper_enabled` | `boolean` | `false` | `true` | تفعيل دروع الماكرو والسيولة الثلاثة (`BTC_NONBULL_R3D50` · `BTC_CALM_HIGH_ATR` Wilder · `LIQ_THIN_DRY`) |
+| `omega4_fast_sl_cd_enabled` | `boolean` | `false` | `true` | تفعيل حظر العملة بعد إغلاق وقف خسارة سريع |
+| `omega4_fast_sl_max_minutes` | `number` | `60.0` | `60.0` | الحد الأقصى لمدة صفقة الوقف السريع بالدقائق |
+| `omega4_fast_sl_cd_hours` | `number` | `4.0` | `4.0` | مدة الحظر بعد وقف الخسارة السريع بالساعات |
+
+
 

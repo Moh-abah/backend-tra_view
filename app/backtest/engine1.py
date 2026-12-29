@@ -3036,6 +3036,10 @@ class BacktestEngine:
         _omega4_post_exit_cd_until_ms: int = -10**18
         _omega4_entry_btc_r4: float = float("nan")
         _o4_r2_on: bool = bool(getattr(config, "omega4_rm1_v2_r2_enabled", False))
+        _o4_scalp_sniper_on: bool = bool(getattr(config, "omega4_scalp_sniper_enabled", False))
+        _o4_fast_sl_cd_on: bool = bool(getattr(config, "omega4_fast_sl_cd_enabled", False))
+        _o4_fast_sl_max_m: float = float(getattr(config, "omega4_fast_sl_max_minutes", 60.0) or 60.0)
+        _o4_fast_sl_cd_ms: int = int(round(float(getattr(config, "omega4_fast_sl_cd_hours", 4.0) or 4.0) * 3_600_000.0))
         if _omega4_guards_on and len(data) > 0:
             try:
                 from app.services.indicators.omega4_guards import build_backtest_omega4_bundle
@@ -3043,8 +3047,10 @@ class BacktestEngine:
                 _omega4_ts_ms = ((_idx_utc - pd.Timestamp("1970-01-01")) // pd.Timedelta("1ms")).to_numpy(dtype=np.int64)
                 _o4_btc_open_ms = None
                 _o4_btc_c = None
+                _o4_btc_h = None
+                _o4_btc_l = None
                 try:
-                    _btc_warm_days = 5 if (_o4_r2_on or _omega4_csl_on) else 3
+                    _btc_warm_days = 5 if (_o4_r2_on or _omega4_csl_on or _o4_scalp_sniper_on) else 3
                     _o4_btc_df = await self.data_service.get_historical_data(
                         symbol="BTCUSDT",
                         timeframe="15m",
@@ -3056,6 +3062,9 @@ class BacktestEngine:
                         _b_idx = _o4_btc_df.index.tz_convert("UTC").tz_localize(None) if getattr(_o4_btc_df.index, "tz", None) is not None else _o4_btc_df.index
                         _o4_btc_open_ms = ((_b_idx - pd.Timestamp("1970-01-01")) // pd.Timedelta("1ms")).to_numpy(dtype=np.int64)
                         _o4_btc_c = np.asarray(_o4_btc_df["close"].values, dtype=np.float64)
+                        if "high" in _o4_btc_df.columns and "low" in _o4_btc_df.columns:
+                            _o4_btc_h = np.asarray(_o4_btc_df["high"].values, dtype=np.float64)
+                            _o4_btc_l = np.asarray(_o4_btc_df["low"].values, dtype=np.float64)
                 except Exception:
                     _o4_btc_open_ms = _btc_open_ms
                     _o4_btc_c = _btc_c
@@ -3070,7 +3079,7 @@ class BacktestEngine:
                 _o4_4h_rows = None
                 _o4_1d_rows = None
                 _need_o4_tfs: List[str] = []
-                if bool(getattr(config, "omega4_rm1_a1_enabled", False)) or bool(getattr(config, "omega4_rm1_s2_enabled", False)) or _o4_r2_on:
+                if bool(getattr(config, "omega4_rm1_a1_enabled", False)) or bool(getattr(config, "omega4_rm1_s2_enabled", False)) or _o4_r2_on or _o4_scalp_sniper_on:
                     _o4_1h_rows = (_mm_htf_ctx or {}).get("1h")
                     if not _o4_1h_rows:
                         _need_o4_tfs.append("1h")
@@ -3148,6 +3157,9 @@ class BacktestEngine:
                     r2_a2_c6_enabled=bool(getattr(config, "omega4_r2_a2_c6_enabled", True)),
                     r2_a4_r2_enabled=bool(getattr(config, "omega4_r2_a4_r2_enabled", True)),
                     r2_a2_v5_enabled=bool(getattr(config, "omega4_r2_a2_v5_enabled", True)),
+                    btc_h=_o4_btc_h,
+                    btc_l=_o4_btc_l,
+                    scalp_sniper_enabled=_o4_scalp_sniper_on,
                 )
                 _mm_export_series["ind_omega4_blocked"] = [1.0 if bool(x) else 0.0 for x in _omega4_bundle["bar_blocked"]]
                 _mm_export_series["ind_omega4_b1_vr"] = [round(float(x), 3) if np.isfinite(x) else None for x in _omega4_bundle["b1_vr"]]
@@ -4790,10 +4802,29 @@ class BacktestEngine:
                 if _o4_sig_idx < len(_omega4_ts_ms):
                     _o4_now_ms = int(_omega4_ts_ms[_o4_sig_idx])
                     _o4_block_code = None
-                    if bool(_omega4_bundle["raw_nonbtc_cd"][_o4_sig_idx]):
+                    _o4_fast_sl_hit = False
+                    if _o4_fast_sl_cd_on and _o4_fast_sl_cd_ms > 0 and trades:
+                        _o4_entry_ms = int(_omega4_ts_ms[min(len(_omega4_ts_ms) - 1, _o4_sig_idx + 1)])
+                        for _ftr in reversed(trades):
+                            if _ftr.exit_time is None:
+                                continue
+                            _frsn = str(getattr(_ftr, "exit_reason", "") or "")
+                            _fgp = float(_ftr.pnl_percentage if _ftr.pnl_percentage is not None else 0.0)
+                            if ("Stop Loss" in _frsn) or ("TP Step SL" in _frsn and _fgp < -0.5) or (_fgp <= -3.95):
+                                _fxt_ms = int(pd.Timestamp(_ftr.exit_time).value // 10**6)
+                                _fet_ms = int(pd.Timestamp(_ftr.entry_time).value // 10**6)
+                                _fdur_m = (_fxt_ms - _fet_ms) / 60_000.0
+                                if _fdur_m <= _o4_fast_sl_max_m + 1e-9 and (_o4_entry_ms - _fxt_ms) < _o4_fast_sl_cd_ms:
+                                    _o4_fast_sl_hit = True
+                                break
+                    if bool(_omega4_bundle["raw_nonbtc_cd"][_o4_sig_idx]) or _o4_fast_sl_hit:
                         if _omega4_sig_cd_on and _o4_now_ms > _omega4_cd_until_ms:
                             _omega4_cd_until_ms = _o4_now_ms + _omega4_cd_ms
-                        _o4_block_code = _omega4_bundle["reason_code"][_o4_sig_idx] or "RAW_NONBTC"
+                        _o4_block_code = (
+                            (_omega4_bundle["reason_code"][_o4_sig_idx] or "RAW_NONBTC")
+                            if bool(_omega4_bundle["raw_nonbtc_cd"][_o4_sig_idx])
+                            else "SCALP_FAST_SL_60M_CD4H"
+                        )
                     elif bool(_omega4_bundle["bar_blocked"][_o4_sig_idx]):
                         _o4_block_code = _omega4_bundle["reason_code"][_o4_sig_idx] or "BAR_BLOCKED"
                     elif _omega4_post_exit_cd_ms > 0 and _o4_now_ms <= _omega4_post_exit_cd_until_ms:

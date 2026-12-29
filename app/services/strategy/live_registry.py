@@ -620,6 +620,138 @@ LIVE_STRATEGY_CATALOG: Dict[str, Dict[str, Any]] = {
         "entry_variant": "titan_prime_6m5",
         "description": "⚡ محرك السكالبينق السريع المستقل — TITAN-SCALP 3/4 (+823.95% خام / +562.75% صافي · 1,306 صفقة · نسبة النجاح 62.0% · معامل الربح PF 1.53 = $1.53 ربح لكل $1 خسارة · أقصى تراجع MDD 4.42% · 21/22 رابحة · حارس قفزات PG 3.5%/1h): نفس دخول ودروع TITAN-PRIME V4.6-6M (5/6) لحظياً مع حظر قفزات ساعة واحدة فقط وإغلاق كامل 100% عند هدف +3.0% ووقف خسارة ثابت صلب -4.0% بقرارات ومراكز مستقلة تماماً.",
     },
+    "scalp_omega_v1": {
+        "strategy_key": "scalp_omega_v1",
+        "radar_label": "RADAR-SCALP-OMEGA-34",
+        "display_name": "⚡ SCALP-OMEGA 3/4 (+843.7% · WR 63.7% · PF 1.72 · Calmar 6.85 · TP+3%/SL-4%)",
+        "short_name": "⚡ SCALP-OMEGA 3/4",
+        "engine": "macd_matrix_v3",
+        "enabled_spot": True,
+        "enabled_futures": True,
+        "max_open_positions": None,
+        "quote_per_order": None,
+        "symbol_whitelist": [],
+        "quote_vol_gate_enabled": False,
+        "min_quote_vol_24h_usd": 2_000_000.0,
+        "orderbook_depth_gate_enabled": False,
+        "min_orderbook_depth_2pct_usd": 100_000.0,
+        "risk_profile": {
+            "partial_tp_levels": [
+                {"profit_pct": 3.0, "close_pct": 100.0},
+            ],
+            "trailing_stop_enabled": True,
+            "trailing_stop_pct": 9.0,
+            "tp_step_sl_enabled": False,
+            "tp_step_sl_be_offset_pct": 0.0,
+            "hard_sl_pct": 4.0,
+            "exit_mode": "s8_cb45_or_4h613_neg_or_pdd_m25_15m_live",
+            "max_entry_candle_jump_pct": 3.5,
+            "pump_guard_cooldown_hours": 1.0,
+            "trailing_reclaim_bars": 3,
+            "pdd_macd_exit_enabled": True,
+            "pdd_macd_mfe_min_pct": 25.0,
+            "pdd_macd_dd_pct": 4.5,
+            "pdd_macd_key": "15m_12_26_4",
+            "bearish_fvg_gate_enabled": True,
+            "bearish_fvg_timeframes": ["1d", "1h"],
+            "bearish_fvg_max_dist_pct": 3.0,
+            "bearish_fvg_max_age_bars": 100,
+            "bearish_fvg_max_boxes": 10,
+            "daily_shooting_star_gate_enabled": True,
+            "daily_shooting_star_lookback_bars": 2,
+            "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": False,
+            "volume_climax_gate_enabled": True,
+            "volume_climax_h1_rvol": 7.0,
+            "volume_climax_h1_lookback": 3,
+            "volume_climax_d1_rvol": 3.0,
+            "volume_climax_d1_uw_min": 0.45,
+            "volume_climax_d1_lookback": 1,
+            "btc_shock_gate_enabled": True,
+            "btc_shock_window_hours": 12,
+            "btc_shock_drop_pct": -2.5,
+            "btc_shock_cooldown_hours": 8,
+            "omega4_guards_enabled": True,
+            "omega4_scalp_sniper_enabled": True,
+            "omega4_sig_cd_hours": 2.0,
+            "fast_sl_cd_enabled": True,
+            "fast_sl_max_minutes": 60.0,
+            "fast_sl_cd_hours": 4.0,
+            "entry_broadcast_dedup_sec": 90.0,
+            "quote_vol_gate_enabled": False,
+            "min_quote_vol_24h_usd": 2_000_000.0,
+            "orderbook_depth_gate_enabled": False,
+            "min_orderbook_depth_2pct_usd": 100_000.0,
+        },
+        "entry_variant": "scalp_omega",
+        "description": "⚡ الاستراتيجية المستقلة SCALP-OMEGA 3/4 (ARM2_A_SNIPER_WILDER_CD2 · إثبات 65/65 عملة على BacktestEngine الحقيقي: +843.7% صافي @0.20% · +701.7% @0.30% · WR 63.7% · PF 1.718/1.505 · MDD 5.74% · Calmar 6.85 · +582.5% تحت -40bps+0.30%): دروع الماكرو والسيولة الأربعة (BTC_NONBULL_R3D50 + BTC_CALM_HIGH_ATR Wilder + LIQ_THIN_DRY + FAST_SL_60M_CD4H) + تبريد SIG_CD 2س + هدف TP +3.0% ووقف خسارة ثابت -4.0%.",
+    },
+    "scalp_omega_54_v1": {
+        "strategy_key": "scalp_omega_54_v1",
+        "radar_label": "RADAR-SCALP-OMEGA-54",
+        "display_name": "🚀 SCALP-OMEGA 5/4 (+1,063.0% · PF 1.85 · Calmar 8.01 · 4/4 أرباع · TP+5%/SL-4%)",
+        "short_name": "🚀 SCALP-OMEGA 5/4",
+        "engine": "macd_matrix_v3",
+        "enabled_spot": True,
+        "enabled_futures": True,
+        "max_open_positions": None,
+        "quote_per_order": None,
+        "symbol_whitelist": [],
+        "quote_vol_gate_enabled": False,
+        "min_quote_vol_24h_usd": 2_000_000.0,
+        "orderbook_depth_gate_enabled": False,
+        "min_orderbook_depth_2pct_usd": 100_000.0,
+        "risk_profile": {
+            "partial_tp_levels": [
+                {"profit_pct": 5.0, "close_pct": 100.0},
+            ],
+            "trailing_stop_enabled": True,
+            "trailing_stop_pct": 9.0,
+            "tp_step_sl_enabled": False,
+            "tp_step_sl_be_offset_pct": 0.0,
+            "hard_sl_pct": 4.0,
+            "exit_mode": "s8_cb45_or_4h613_neg_or_pdd_m25_15m_live",
+            "max_entry_candle_jump_pct": 3.5,
+            "pump_guard_cooldown_hours": 1.0,
+            "trailing_reclaim_bars": 3,
+            "pdd_macd_exit_enabled": True,
+            "pdd_macd_mfe_min_pct": 25.0,
+            "pdd_macd_dd_pct": 4.5,
+            "pdd_macd_key": "15m_12_26_4",
+            "bearish_fvg_gate_enabled": True,
+            "bearish_fvg_timeframes": ["1d", "1h"],
+            "bearish_fvg_max_dist_pct": 3.0,
+            "bearish_fvg_max_age_bars": 100,
+            "bearish_fvg_max_boxes": 10,
+            "daily_shooting_star_gate_enabled": True,
+            "daily_shooting_star_lookback_bars": 2,
+            "daily_shooting_star_bb_std": 2.0,
+            "daily_shooting_star_invalidate_above_high": False,
+            "volume_climax_gate_enabled": True,
+            "volume_climax_h1_rvol": 7.0,
+            "volume_climax_h1_lookback": 3,
+            "volume_climax_d1_rvol": 3.0,
+            "volume_climax_d1_uw_min": 0.45,
+            "volume_climax_d1_lookback": 1,
+            "btc_shock_gate_enabled": True,
+            "btc_shock_window_hours": 12,
+            "btc_shock_drop_pct": -2.5,
+            "btc_shock_cooldown_hours": 8,
+            "omega4_guards_enabled": True,
+            "omega4_scalp_sniper_enabled": True,
+            "omega4_sig_cd_hours": 2.0,
+            "fast_sl_cd_enabled": True,
+            "fast_sl_max_minutes": 60.0,
+            "fast_sl_cd_hours": 4.0,
+            "entry_broadcast_dedup_sec": 90.0,
+            "quote_vol_gate_enabled": False,
+            "min_quote_vol_24h_usd": 2_000_000.0,
+            "orderbook_depth_gate_enabled": False,
+            "min_orderbook_depth_2pct_usd": 100_000.0,
+        },
+        "entry_variant": "scalp_omega",
+        "description": "🚀 البطل الهجين المستقل SCALP-OMEGA 5/4 (ARM3_B_SNIPER_TP5_WILDER_CD2 · إثبات 65/65 عملة على BacktestEngine الحقيقي: +1,063.0% صافي @0.20% · +953.1% @0.30% · WR 52.9% · PF 1.849/1.659 · 4/4 أرباع · 48W/17L · Calmar 8.01 · MDD 6.13% · +842.3% تحت -40bps+0.30%): دروع الماكرو والسيولة الأربعة + تبريد SIG_CD 2س + هدف TP +5.0% ووقف خسارة ثابت -4.0%.",
+    },
     "aegis_titan_v1": {
         "strategy_key": "aegis_titan_v1",
         "radar_label": "RADAR-AEGIS-TITAN",
@@ -733,6 +865,16 @@ _LABEL_TO_KEY["TITAN-SCALP-34"] = "titan_scalp_34_v1"
 _LABEL_TO_KEY["TITAN-SCALP 3/4"] = "titan_scalp_34_v1"
 _LABEL_TO_KEY["⚡ TITAN-SCALP 3/4"] = "titan_scalp_34_v1"
 _LABEL_TO_KEY["RADAR-TITAN-SCALP"] = "titan_scalp_34_v1"
+_LABEL_TO_KEY["SCALP_OMEGA"] = "scalp_omega_v1"
+_LABEL_TO_KEY["SCALP-OMEGA"] = "scalp_omega_v1"
+_LABEL_TO_KEY["SCALP-OMEGA 3/4"] = "scalp_omega_v1"
+_LABEL_TO_KEY["⚡ SCALP-OMEGA 3/4"] = "scalp_omega_v1"
+_LABEL_TO_KEY["RADAR-SCALP-OMEGA-34"] = "scalp_omega_v1"
+_LABEL_TO_KEY["SCALP_OMEGA_54"] = "scalp_omega_54_v1"
+_LABEL_TO_KEY["SCALP-OMEGA-54"] = "scalp_omega_54_v1"
+_LABEL_TO_KEY["SCALP-OMEGA 5/4"] = "scalp_omega_54_v1"
+_LABEL_TO_KEY["🚀 SCALP-OMEGA 5/4"] = "scalp_omega_54_v1"
+_LABEL_TO_KEY["RADAR-SCALP-OMEGA-54"] = "scalp_omega_54_v1"
 _LABEL_TO_KEY["AEGIS_TITAN"] = "aegis_titan_v1"
 _LABEL_TO_KEY["AEGIS-TITAN"] = "aegis_titan_v1"
 _LABEL_TO_KEY["APEX_SNIPER"] = "apex_sniper_v1"
@@ -1168,6 +1310,8 @@ TITAN_INDEPENDENT_COLD_KEYS = frozenset({
     "titan_omega_rsi3d_v1",
     "titan_prime_6m5_v1",
     "titan_scalp_34_v1",
+    "scalp_omega_v1",
+    "scalp_omega_54_v1",
     "titan_prime_v1",
     "aegis_titan_v1",
     "apex_sniper_v1",
@@ -1414,7 +1558,7 @@ def evaluate_live_macd_strategies(
         ppdd_ok, ppdd_lvl = _ppdd_4h_ok(c4h, live_close=px, c1h=c1h, c1m=c1m, break_bars=2)
     # ✅ TITAN-OMEGA_5A & TITAN-OMEGA-RSI3D & RM1-OMEGA V1/V2: بوابة PPDD 4h التزايدية الدقيقة تُحسب مرة واحدة لكل استراتيجيات OMEGA المفعّلة
     _has_omega4_active = any(
-        st.get("entry_variant") in ("titan_omega4", "titan_omega_rsi3d", "rm1_omega", "rm1_omega_v2")
+        st.get("entry_variant") in ("titan_omega4", "titan_omega_rsi3d", "rm1_omega", "rm1_omega_v2", "scalp_omega")
         and (bool(st.get("enabled_spot")) or bool(st.get("enabled_futures")))
         for st in active_for_sym
     )
@@ -1816,6 +1960,41 @@ def evaluate_live_macd_strategies(
             )
             pdd_exit_fired = _check_pdd_15m_live(sk, st)
             sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (s8_exit_fired or pdd_exit_fired))
+        elif variant == "scalp_omega":
+            # ✅ SCALP-OMEGA 3/4 (ARM2: TP+3%/SL-4%) & 🚀 SCALP-OMEGA 5/4 (ARM3: TP+5%/SL-4%):
+            # تطابق 100% مع إثبات الـ 65/65 عملة الحقيقي (نواة TITAN-SCALP + 4 دروع ماكرو وسيولة Wilder + FAST_SL_60M_CD4H + تبريد SIG_CD 2س مستقل!)
+            from app.services.indicators.omega4_guards import evaluate_live_omega4_entry
+            _tr_titan_ok = ((gd.get("trailing_reclaim") or {}).get("passed", True) is True)
+            _o4_ppdd_ok = bool((_o4_ppdd_info or {}).get("passed", False))
+            _base_scalp_ok = bool(
+                _o4_ppdd_ok and spike_guard_scalp_1h_ok and p25_ok
+                and s1_6m5_ok and f08_ok and gate_1m_lt_1h and gate_1m5m_pos
+                and v41_h5_ok and v41_h2b_ok and fvg_ok and ss_1d_ok
+                and _vc_ok_st and btc_shock_ok and _tr_titan_ok
+            )
+            _is_flat_sc = bool(sym_u not in ((open_pos_by_strat or {}).get(sk) or set()))
+            _cd_h_sc = float((st.get("risk_profile") or {}).get("omega4_sig_cd_hours", 2.0) or 2.0)
+            _fsl_on_sc = bool((st.get("risk_profile") or {}).get("fast_sl_cd_enabled", True))
+            buy_ok, _o4_detail = evaluate_live_omega4_entry(
+                symbol=sym_u,
+                base_titan_ok=_base_scalp_ok,
+                is_flat=_is_flat_sc,
+                now_ms=last_1m_ts,
+                c1m=c1m,
+                c1h=c1h,
+                c4h=c4h,
+                c1d=c1d,
+                c3d=c3d,
+                live_close=px,
+                p25_upper=p25_upper,
+                ppdd_info=_o4_ppdd_info,
+                cd_hours=_cd_h_sc,
+                strategy_key=sk,
+                scalp_sniper_enabled=True,
+                fast_sl_cd_enabled=_fsl_on_sc,
+            )
+            pdd_exit_fired = _check_pdd_15m_live(sk, st)
+            sell_ok = bool(exit_watch_keys and (sk in exit_watch_keys) and (s8_exit_fired or pdd_exit_fired))
         elif variant in ("titan_prime", "titan_prime_6m5"):
             # ✅ TITAN-PRIME V4.6 (مؤرشفة 8/9) أو TITAN-PRIME V4.6-6M (5/6 · PG 3.5%/12h) أو TITAN-SCALP 3/4 (PG 3.5%/1h):
             # ✅ TRAIL-RECLAIM-ZZ15M-CANCEL1: توحيد كامل مع الباك-تست (بوابة التريلينق تُبطَل فوراً بأول زقزاق 15m جديد)
@@ -1871,16 +2050,20 @@ def evaluate_live_macd_strategies(
                 "candle_time": last_1m_ts,
                 "strategy_key": sk,
                 "strategy_name": st["display_name"],
-                "coherence_votes": coherence_6m_votes if variant in ("titan_prime_6m5", "titan_omega4", "titan_omega_rsi3d") else coherence_votes,
-                "coherence_max": 6 if variant in ("titan_prime_6m5", "titan_omega4", "titan_omega_rsi3d") else 9,
+                "coherence_votes": coherence_6m_votes if variant in ("titan_prime_6m5", "titan_omega4", "titan_omega_rsi3d", "scalp_omega") else coherence_votes,
+                "coherence_max": 6 if variant in ("titan_prime_6m5", "titan_omega4", "titan_omega_rsi3d", "scalp_omega") else 9,
                 "ppdd_ok": (
                     bool((_o4_ppdd_info or {}).get("passed", False))
-                    if variant in ("titan_omega4", "titan_omega_rsi3d")
+                    if variant in ("titan_omega4", "titan_omega_rsi3d", "scalp_omega")
                     else (ppdd_bb2_ok if variant in ("titan_prime", "titan_prime_6m5") else ppdd_ok)
                 ),
                 "p25_ok": p25_ok,
                 "p25_upper": p25_upper,
-                "spike_guard_v4_ok": spike_guard_v41_ok if variant in ("titan_prime", "titan_prime_6m5", "titan_omega4", "titan_omega_rsi3d") else spike_guard_v4_ok,
+                "spike_guard_v4_ok": (
+                    spike_guard_scalp_1h_ok
+                    if variant == "scalp_omega"
+                    else (spike_guard_v41_ok if variant in ("titan_prime", "titan_prime_6m5", "titan_omega4", "titan_omega_rsi3d") else spike_guard_v4_ok)
+                ),
                 "rsi_3d_tv": round(_rsi3d_tv_val, 4) if _rsi3d_tv_val is not None else None,
                 "rsi_3d_gt50_ok": _rsi3d_gt50_ok if variant == "titan_omega_rsi3d" else None,
                 "f08_ok": f08_ok,

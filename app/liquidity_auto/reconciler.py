@@ -328,6 +328,18 @@ async def _manage_rm1_position(
                         )
                     except Exception:
                         logger.debug("liquidity_auto post-exit CD arm skipped", exc_info=True)
+                if _flag_k == "hard_sl_triggered_at" and bool(rs.get("fast_sl_cd_enabled", rp.get("fast_sl_cd_enabled", False))):
+                    try:
+                        from app.services.indicators.omega4_guards import record_live_scalp_sl_exit
+                        _spot_sym_cd = str(rs.get("spot_symbol") or trade.symbol).upper().strip()
+                        record_live_scalp_sl_exit(
+                            _spot_sym_cd, tsk,
+                            duration_minutes=_elapsed_h * 60.0,
+                            max_minutes=float(rs.get("fast_sl_max_minutes", rp.get("fast_sl_max_minutes", 60.0)) or 60.0),
+                            cd_hours=float(rs.get("fast_sl_cd_hours", rp.get("fast_sl_cd_hours", 4.0)) or 4.0),
+                        )
+                    except Exception:
+                        logger.debug("liquidity_auto fast-SL CD record skipped", exc_info=True)
                 return True
             except Exception as exc:  # noqa: BLE001
                 logger.warning("liquidity_auto فشل %s على %s: %s", _reason_txt, trade.symbol, exc)

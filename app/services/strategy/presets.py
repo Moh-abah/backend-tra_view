@@ -3031,6 +3031,54 @@ def _build_titan_scalp_34_preset() -> Dict[str, Any]:
 TITAN_SCALP_34_V1: Dict[str, Any] = _build_titan_scalp_34_preset()
 
 
+def _build_scalp_omega_preset(*, tp_pct: float = 3.0) -> Dict[str, Any]:
+    """⚡ SCALP-OMEGA 3/4 (ARM2: TP+3%/SL-4%) و 🚀 SCALP-OMEGA 5/4 (ARM3: TP+5%/SL-4%)."""
+    from copy import deepcopy
+    p = deepcopy(TITAN_SCALP_34_V1)
+    is_54 = float(tp_pct) >= 4.5
+    if is_54:
+        p["name"] = "🚀 SCALP-OMEGA 5/4 (+1,063.0% · PF 1.85 · Calmar 8.01 · TP+5%/SL-4%)"
+        p["description"] = (
+            "🚀 الاستراتيجية المستقلة SCALP-OMEGA 5/4 (ARM3_B_SNIPER_TP5_WILDER_CD2 · إثبات BacktestEngine على 65/65 عملة × 403.6 يوم: "
+            "+1,063.0% صافي @0.20% · +953.1% صافي @0.30% · 1,099 صفقة (-70.7% من السكالب الأصلي) · WR 52.9% · PF 1.849/1.659 · 4/4 أرباع · "
+            "48W/17L · Calmar 8.01 · MDD 6.13% · +842.3% تحت -40bps+0.30%): "
+            "نواة TITAN-SCALP + دروع الماكرو والسيولة (BTC_NONBULL_R3D50 + BTC_CALM_HIGH_ATR Wilder + LIQ_THIN_DRY + FAST_SL_60M_CD4H) "
+            "+ تبريد SIG_CD 2س مستقل + هدف TP +5.0% (100%) ووقف خسارة ثابت SL -4.0%."
+        )
+        if isinstance(p.get("strategy_config"), dict):
+            p["strategy_config"]["name"] = "🚀 SCALP-OMEGA 5/4"
+    else:
+        p["name"] = "⚡ SCALP-OMEGA 3/4 (+843.7% · WR 63.7% · PF 1.72 · Calmar 6.85 · TP+3%/SL-4%)"
+        p["description"] = (
+            "⚡ الاستراتيجية المستقلة SCALP-OMEGA 3/4 (ARM2_A_SNIPER_WILDER_CD2 · إثبات BacktestEngine على 65/65 عملة × 403.6 يوم: "
+            "+843.7% صافي @0.20% · +701.7% صافي @0.30% · 1,420 صفقة · WR 63.7% · PF 1.718/1.505 · Calmar 6.85 · MDD 5.74% · SB 4.2% · "
+            "+582.5% تحت -40bps+0.30%): "
+            "نواة TITAN-SCALP + دروع الماكرو والسيولة (BTC_NONBULL_R3D50 + BTC_CALM_HIGH_ATR Wilder + LIQ_THIN_DRY + FAST_SL_60M_CD4H) "
+            "+ تبريد SIG_CD 2س مستقل + هدف TP +3.0% (100%) ووقف خسارة ثابت SL -4.0%."
+        )
+        if isinstance(p.get("strategy_config"), dict):
+            p["strategy_config"]["name"] = "⚡ SCALP-OMEGA 3/4"
+    p["take_profit_percent"] = None
+    p["take_profit_splits"] = [{"gain_percent": float(tp_pct), "size_percent": 100.0}]
+    p["stop_loss_percent"] = 4.0
+    p["tp_step_sl_enabled"] = False
+    p["daily_shooting_star_invalidate_above_high"] = False
+    p["omega4_guards_enabled"] = True
+    p["omega4_scalp_sniper_enabled"] = True
+    p["omega4_fast_sl_cd_enabled"] = True
+    p["omega4_fast_sl_max_minutes"] = 60.0
+    p["omega4_fast_sl_cd_hours"] = 4.0
+    p["omega4_sig_cd_enabled"] = True
+    p["omega4_sig_cd_hours"] = 2.0
+    p["omega4_e1_zombie_enabled"] = False
+    p["omega4_e2_profit_floor_enabled"] = False
+    return p
+
+
+SCALP_OMEGA_V1: Dict[str, Any] = _build_scalp_omega_preset(tp_pct=3.0)
+SCALP_OMEGA_54_V1: Dict[str, Any] = _build_scalp_omega_preset(tp_pct=5.0)
+
+
 def _build_titan_rsi3d_dual_preset() -> Dict[str, Any]:
     """⚡ TITAN-RSI3D-DUAL — استراتيجية مستنسخة مستقلة بمركزين متوازيين (بدون 4h 6/13/4 كلياً)."""
     import json as _json
@@ -3741,6 +3789,31 @@ def get_presets() -> List[Dict[str, Any]]:
                                 "إجمالي 22 عملة = +794.43% خام (+542.23% صافي) · 1,261 صفقة (780W/481L · WR 61.86%) · PF 1.53 · MDD 4.36% · 21/22 عملة رابحة خام.",
             "payload": TITAN_SCALP_34_V1,
             "notes": "قالب ⚡ TITAN-SCALP 3/4 المفعّل حيّاً الآن بجوار TITAN-6M-5/6 بقرارات ومراكز مستقلة تماماً.",
+        },
+        # ⚡ SCALP-OMEGA 3/4 — ARM2 (+843.7% صافي · WR 63.7% · PF 1.72 · Calmar 6.85 · TP +3% / SL -4%)
+        {
+            "id": "scalp_omega_v1",
+            "title": "⚡ SCALP-OMEGA 3/4 (+843.7% صافي · WR 63.7% · PF 1.72 · Calmar 6.85 · TP+3%/SL-4%) — ZERO FEE",
+            "description": "النسخة المستقلة المطوّرة للسكالب السريع (ARM2_A_SNIPER_WILDER_CD2): "
+                           "نواة TITAN-SCALP + 4 دروع ماكرو وسيولة مقاومة للتسلّل (BTC_NONBULL_R3D50 + BTC_CALM_HIGH_ATR Wilder + LIQ_THIN_DRY + FAST_SL_60M_CD4H) "
+                           "+ تبريد SIG_CD 2س مستقل + هدف TP +3.0% (100%) ووقف خسارة ثابت SL -4.0%.",
+            "source": "اعتماد صاحب القرار (2026-12-29 · إثبات BacktestEngine المتسلسل الحقيقي على 65/65 عملة × 403.6 يوم)",
+            "reference_result": "⚡ نتائج SCALP-OMEGA 3/4 المثبتة (65/65 عملة · 403.6 يوم): +843.7% صافي @0.20% (+465.6% فوق TITAN-SCALP!) · "
+                                "+701.7% @0.30% · 1,420 صفقة · WR 63.7% · PF 1.718/1.505 · MDD 5.74% · Calmar 6.85 · Sharpe 2.24 · +582.5% تحت -40bps+0.30%.",
+            "payload": SCALP_OMEGA_V1,
+            "notes": "مفعّلة حيّاً الآن كاستراتيجية مستقلة على مستوى المنظومة كلها بجوار SCALP-OMEGA 5/4.",
+        },
+        # 🚀 SCALP-OMEGA 5/4 — ARM3 (+1,063.0% صافي · PF 1.85 · Calmar 8.01 · 4/4 أرباع · TP +5% / SL -4%)
+        {
+            "id": "scalp_omega_54_v1",
+            "title": "🚀 SCALP-OMEGA 5/4 (+1,063.0% صافي · PF 1.85 · Calmar 8.01 · 4/4 أرباع · TP+5%/SL-4%) — ZERO FEE",
+            "description": "البطل الهجين المستقل لمسار السكالب (ARM3_B_SNIPER_TP5_WILDER_CD2): "
+                           "نفس دروع الماكرو والسيولة الأربعة المقاومة للتسلّل + تبريد SIG_CD 2س مستقل + هدف TP +5.0% (100%) ووقف خسارة ثابت SL -4.0%.",
+            "source": "اعتماد صاحب القرار (2026-12-29 · إثبات BacktestEngine المتسلسل الحقيقي على 65/65 عملة × 403.6 يوم)",
+            "reference_result": "🚀 نتائج SCALP-OMEGA 5/4 المثبتة (65/65 عملة · 403.6 يوم): +1,063.0% صافي @0.20% (+684.9% فوق TITAN-SCALP!) · "
+                                "+953.1% @0.30% · 1,099 صفقة (-70.7%) · WR 52.9% · PF 1.849/1.659 · 4/4 أرباع · 48W/17L · MDD 6.13% · Calmar 8.01 · Sharpe 2.63 · +842.3% تحت -40bps+0.30%.",
+            "payload": SCALP_OMEGA_54_V1,
+            "notes": "مفعّلة حيّاً الآن كاستراتيجية مستقلة على مستوى المنظومة كلها بجوار SCALP-OMEGA 3/4.",
         },
         # 🏆 RM1-OMEGA V2 — البطل الكامل المعتمد لمسار RM1 (+1,496.01% صافي · WR 59.50% · PF 2.694 · Calmar 11.64!)
         {

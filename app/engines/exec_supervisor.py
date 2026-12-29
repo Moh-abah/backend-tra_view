@@ -1729,6 +1729,17 @@ class ExecSupervisor:
                                 )
                             except Exception:
                                 logger.debug("post-exit CD arm skipped", exc_info=True)
+                        if _src_kind == "hard_stop_loss" and bool(rp.get("fast_sl_cd_enabled", False)):
+                            try:
+                                from app.services.indicators.omega4_guards import record_live_scalp_sl_exit
+                                record_live_scalp_sl_exit(
+                                    pos.symbol, pos_sk,
+                                    duration_minutes=_elapsed_h * 60.0,
+                                    max_minutes=float(rp.get("fast_sl_max_minutes", 60.0) or 60.0),
+                                    cd_hours=float(rp.get("fast_sl_cd_hours", 4.0) or 4.0),
+                                )
+                            except Exception:
+                                logger.debug("fast-SL CD record skipped", exc_info=True)
                         await notify(
                             "exec", _src_kind, "warn",
                             f"🛡️ إغلاق {_lbl_ar}: {pos.symbol}",

@@ -2549,11 +2549,12 @@ class RadarSupervisor:
                         RadarSignal.timeframe == RM1_TIMEFRAME,
                     ).order_by(RadarSignal.id.desc()).limit(1)
                 )).scalar_one_or_none()
+                _entry_dedup_sec = float((rp or {}).get("entry_broadcast_dedup_sec", 6 * 3600) or (6 * 3600))
                 if (
                     last_sig is not None
                     and str(last_sig.type or "").lower() == "entry"
                     and last_sig.first_seen_at is not None
-                    and (now - last_sig.first_seen_at).total_seconds() < 6 * 3600
+                    and (now - last_sig.first_seen_at).total_seconds() < _entry_dedup_sec
                 ):
                     last_sig.last_evaluated_at = now
                     await session.commit()

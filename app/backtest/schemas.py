@@ -921,6 +921,10 @@ class BacktestConfig(BaseModel):
     omega4_csl_max_mfe_pct: float = Field(5.0, ge=0.5, le=30.0)
     omega4_csl_max_pnl_pct: float = Field(-5.0, ge=-30.0, le=-0.5)
     omega4_post_exit_cd_hours: float = Field(0.0, ge=0.0, le=72.0, description="RM1-OMEGA V2: تهدئة ما بعد الخروج (12س) بعد الإغلاق بـ E1 أو CSL_BTC05_50.")
+    omega4_scalp_sniper_enabled: bool = Field(False, description="SCALP-OMEGA 3/4 & 5/4 (ARM2 & ARM3): تفعيل دروع الماكرو والسيولة الثلاثة (BTC_NONBULL_R3D50 + BTC_CALM_HIGH_ATR Wilder + LIQ_THIN_DRY) مع تبريد SIG_CD 2س.")
+    omega4_fast_sl_cd_enabled: bool = Field(False, description="SCALP-OMEGA 3/4 & 5/4: تفعيل حظر العملة (4س) بعد إغلاق وقف خسارة سريع (<= 60 دقيقة).")
+    omega4_fast_sl_max_minutes: float = Field(60.0, ge=1.0, le=1440.0)
+    omega4_fast_sl_cd_hours: float = Field(4.0, ge=0.0, le=72.0)
     # ✅ MIN-QV24H-GATE1 + ORDERBOOK-DEPTH-2PCT-GATE1 (معطّلان افتراضياً وقابلان للتبديل والتخصيص):
     quote_vol_gate_enabled: Optional[bool] = Field(
         None,
