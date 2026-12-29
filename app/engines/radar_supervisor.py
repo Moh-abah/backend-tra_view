@@ -1965,10 +1965,19 @@ class RadarSupervisor:
         _all_live_strats = await get_all_live_strategies()
         _rm1_v2_cfg = _all_live_strats.get("rm1_v2") or {}
         _rm1_v2_enabled = bool(_rm1_v2_cfg.get("enabled_spot")) or bool(_rm1_v2_cfg.get("enabled_futures"))
+        _enabled_extra_keys = {
+            st["strategy_key"] for st in _all_live_strats.values()
+            if st.get("engine") == "macd_matrix_v3"
+            and (bool(st.get("enabled_spot")) or bool(st.get("enabled_futures")))
+        }
+        # ✅ نُبقي الاستراتيجيات الموقوفة التي ما زالت تملك مراكز مفتوحة تحت مراقبة الخروج (SELL فقط · BUY ممنوع تماماً!)
         _extra_live_strats = [
             st for st in _all_live_strats.values()
             if st.get("engine") == "macd_matrix_v3"
-            and (bool(st.get("enabled_spot")) or bool(st.get("enabled_futures")))
+            and (
+                st["strategy_key"] in _enabled_extra_keys
+                or bool(open_pos_by_strat.get(st["strategy_key"]))
+            )
         ]
         _excl_stocks_hot = bool(getattr(s, "exclude_tokenized_stocks_enabled", False))
         _bypass_liq_depth = bool(getattr(s, "bypass_liquidity_depth_gates", False))
@@ -2252,7 +2261,7 @@ class RadarSupervisor:
                                 )
                                 for _sk, _er in _extra_res.items():
                                     _lbl = _er["radar_label"]
-                                    if _er.get("buy_signal") and (sym not in open_pos_by_strat.get(_sk, set())) and not (_excl_stocks_hot and _is_tok_stock(sym)):
+                                    if (_sk in _enabled_extra_keys) and _er.get("buy_signal") and (sym not in open_pos_by_strat.get(_sk, set())) and not (_excl_stocks_hot and _is_tok_stock(sym)):
                                         _cur_min_ms = (int(time.time() * 1000) // 60_000) * 60_000
                                         _er["buy_candle_time"] = max(int(_er.get("buy_candle_time") or 0), _cur_min_ms)
                                         counters["buys"] += await self._multi_strategy_broadcast(sym, "entry", _lbl, _er)

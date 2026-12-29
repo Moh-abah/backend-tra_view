@@ -101,10 +101,24 @@ async def _manage_rm1_position(
     e2_t1_on = bool(e2_on and _e2_t1_arm_raw is not None and _e2_t1_lock_raw is not None)
     e2_t1_arm_pct = float(_e2_t1_arm_raw) if e2_t1_on else 1e9
     e2_t1_lock_pct = float(_e2_t1_lock_raw) if e2_t1_on else 0.0
+    _e2_t3_arm_raw = rs.get("e2_tier3_arm_mfe_pct", rp.get("e2_tier3_arm_mfe_pct"))
+    _e2_t3_lock_raw = rs.get("e2_tier3_lock_sl_pct", rp.get("e2_tier3_lock_sl_pct"))
+    e2_t3_on = bool(e2_on and _e2_t3_arm_raw is not None and _e2_t3_lock_raw is not None)
+    e2_t3_arm_pct = float(_e2_t3_arm_raw) if e2_t3_on else 1e9
+    e2_t3_lock_pct = float(_e2_t3_lock_raw) if e2_t3_on else 0.0
     e1_on = bool(rs.get("e1_zombie_exit_enabled", rp.get("e1_zombie_exit_enabled", False)))
     e1_min_h = float(rs.get("e1_min_hours", rp.get("e1_min_hours", 24.0)) or 24.0)
     e1_max_mfe = float(rs.get("e1_max_mfe_pct", rp.get("e1_max_mfe_pct", 2.0)) or 2.0)
     e1_max_pnl = float(rs.get("e1_max_pnl_pct", rp.get("e1_max_pnl_pct", -2.5)) or -2.5)
+    csl_on = bool(rs.get("csl_btc_enabled", rp.get("csl_btc_enabled", False)))
+    _csl_b4_raw = rs.get("csl_btc4h_min", rp.get("csl_btc4h_min", 0.5))
+    csl_btc4h_min = float(_csl_b4_raw) if _csl_b4_raw is not None else 0.5
+    csl_max_mfe = float(rs.get("csl_max_mfe_pct", rp.get("csl_max_mfe_pct", 5.0)) or 5.0)
+    _csl_pnl_raw = rs.get("csl_max_pnl_pct", rp.get("csl_max_pnl_pct", -5.0))
+    csl_max_pnl = float(_csl_pnl_raw) if _csl_pnl_raw is not None else -5.0
+    post_exit_cd_h = float(rs.get("post_exit_cd_hours", rp.get("post_exit_cd_hours", 0.0)) or 0.0)
+    _entry_btc_r4_raw = rs.get("entry_btc_ret_4h")
+    _entry_btc_r4 = float(_entry_btc_r4_raw) if _entry_btc_r4_raw is not None else None
 
     trail_price = round(peak_price * (1.0 - trail_pct / 100.0), 8)
     pnl_pct = round((mark - entry) / entry * 100.0, 4)
@@ -113,19 +127,27 @@ async def _manage_rm1_position(
     hit_pcts = {round(float(h.get("profit_pct", 0.0)), 4) for h in tp_hits if isinstance(h, dict)}
     be_locked = bool(rs.get("be_locked") or (be_enabled and len(tp_hits) > 0))
     be_stop_price = round(entry * (1.0 + be_offset / 100.0), 8) if be_locked else None
-    # ✅ TITAN-OMEGA_4 / RM1-OMEGA: تسليح قاع الربح E2 (طبقة واحدة 18→9 أو طبقتان 14→6 و 18→10) بالقمة السابقة حصراً!
+    # ✅ TITAN-OMEGA_4 / RM1-OMEGA V1/V2: تسليح قاع الربح E2 (طبقة أو طبقتان أو 3 طبقات +20→+12%) بالقمة السابقة حصراً!
     _prev_e2_tier = int(rs.get("e2_tier_active") or (2 if rs.get("e2_floor_armed") else 0))
+    _e2_t3_prior = bool(e2_t3_on and (_prev_e2_tier >= 3 or prev_peak_price >= entry * (1.0 + e2_t3_arm_pct / 100.0)))
     _e2_t2_prior = bool(_prev_e2_tier >= 2 or (e2_on and prev_peak_price >= entry * (1.0 + e2_arm_pct / 100.0)))
     _e2_t1_prior = bool(e2_t1_on and (_prev_e2_tier >= 1 or prev_peak_price >= entry * (1.0 + e2_t1_arm_pct / 100.0)))
-    e2_armed_prior = bool(_e2_t2_prior or _e2_t1_prior)
+    e2_armed_prior = bool(_e2_t3_prior or _e2_t2_prior or _e2_t1_prior)
+    _e2_t3_now = bool(e2_t3_on and (_e2_t3_prior or peak_price >= entry * (1.0 + e2_t3_arm_pct / 100.0)))
     _e2_t2_now = bool(_e2_t2_prior or (e2_on and peak_price >= entry * (1.0 + e2_arm_pct / 100.0)))
     _e2_t1_now = bool(e2_t1_on and (_e2_t1_prior or peak_price >= entry * (1.0 + e2_t1_arm_pct / 100.0)))
-    e2_armed_now = bool(_e2_t2_now or _e2_t1_now)
-    e2_tier_now = 2 if _e2_t2_now else (1 if _e2_t1_now else 0)
-    _e2_eff_lock_pct = e2_lock_pct if _e2_t2_prior else (e2_t1_lock_pct if _e2_t1_prior else None)
-    _e2_eff_arm_pct = e2_arm_pct if _e2_t2_prior else (e2_t1_arm_pct if _e2_t1_prior else None)
+    e2_armed_now = bool(_e2_t3_now or _e2_t2_now or _e2_t1_now)
+    e2_tier_now = 3 if _e2_t3_now else (2 if _e2_t2_now else (1 if _e2_t1_now else 0))
+    _e2_eff_lock_pct = (
+        e2_t3_lock_pct if _e2_t3_prior else (e2_lock_pct if _e2_t2_prior else (e2_t1_lock_pct if _e2_t1_prior else None))
+    )
+    _e2_eff_arm_pct = (
+        e2_t3_arm_pct if _e2_t3_prior else (e2_arm_pct if _e2_t2_prior else (e2_t1_arm_pct if _e2_t1_prior else None))
+    )
     e2_floor_price_check = round(entry * (1.0 + _e2_eff_lock_pct / 100.0), 8) if _e2_eff_lock_pct is not None else None
-    _e2_disp_lock = e2_lock_pct if _e2_t2_now else (e2_t1_lock_pct if _e2_t1_now else None)
+    _e2_disp_lock = (
+        e2_t3_lock_pct if _e2_t3_now else (e2_lock_pct if _e2_t2_now else (e2_t1_lock_pct if _e2_t1_now else None))
+    )
     e2_floor_price = round(entry * (1.0 + _e2_disp_lock / 100.0), 8) if _e2_disp_lock is not None else None
     _ent_ms = int(getattr(trade, "entry_time_ms", None) or 0)
     if _ent_ms <= 0 and getattr(trade, "created_at", None) is not None:
@@ -263,6 +285,20 @@ async def _manage_rm1_position(
         and not rs.get("e1_zombie_triggered_at")
     ):
         _prot_exit_label = (f"إغلاق صفقة خاملة E1 ({e1_min_h:g}س · MFE<{e1_max_mfe:g}%) [{sn_lbl}]", "e1_zombie_triggered_at")
+    elif (
+        remaining_qty > 0
+        and csl_on
+        and not be_locked
+        and _entry_btc_r4 is not None
+        and _entry_btc_r4 > csl_btc4h_min
+        and _peak_mfe_pct < (csl_max_mfe - 1e-6)
+        and pnl_pct <= csl_max_pnl
+        and not rs.get("csl_btc_triggered_at")
+    ):
+        _prot_exit_label = (
+            f"وقف خسارة مشروط CSL_BTC05_50 (BTC4h={_entry_btc_r4:+.2f}% · PnL<={csl_max_pnl:g}%) [{sn_lbl}]",
+            "csl_btc_triggered_at",
+        )
 
     if _prot_exit_label is not None:
         _reason_txt, _flag_k = _prot_exit_label
@@ -282,6 +318,16 @@ async def _manage_rm1_position(
                 trade.status = "hit_tp" if net_ok else "hit_sl"
                 trade.reason_ar = f"{_reason_txt} " + ("✅" if net_ok else "🛑")
                 logger.info("liquidity_auto %s: إغلاق %s @ %.6g", _reason_txt, trade.symbol, avg_px)
+                if _flag_k in ("e1_zombie_triggered_at", "csl_btc_triggered_at") and post_exit_cd_h > 0.0:
+                    try:
+                        from app.services.indicators.omega4_guards import arm_live_omega4_post_exit_cd
+                        _spot_sym_cd = str(rs.get("spot_symbol") or trade.symbol).upper().strip()
+                        arm_live_omega4_post_exit_cd(
+                            _spot_sym_cd, tsk, hours=post_exit_cd_h,
+                            reason="POST_EXIT_E1_ZOMBIE" if _flag_k == "e1_zombie_triggered_at" else "POST_EXIT_CSL_BTC05_50",
+                        )
+                    except Exception:
+                        logger.debug("liquidity_auto post-exit CD arm skipped", exc_info=True)
                 return True
             except Exception as exc:  # noqa: BLE001
                 logger.warning("liquidity_auto فشل %s على %s: %s", _reason_txt, trade.symbol, exc)

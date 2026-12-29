@@ -32,7 +32,7 @@ __all__ = ["CHAMPION_ZIGZAG_HL_V2", "ZLF_TRIPLE_SIGNAL", "ZLF_E2E_TRIPLE_SIGNAL"
            "TRENDY_MACDIZED_RSI_LIGHT", "BLAZING_MACDIZED_RSI_LIGHT",
            "RSI_LIGHT_INSTANCES", "ZLF_ALMIGHTY_QUANTUM_EMA_TRIPLE_SIGNAL",
            "QMOM1_TRIPLE_SIGNAL", "APEX_SNIPER_V1", "AEGIS_TITAN_V1", "TITAN_PRIME_V1", "RM1_V2_LIVE_CHAMPION",
-           "RM1_OMEGA_V1", "get_presets", "PRESET_NOTES"]
+           "RM1_OMEGA_V1", "RM1_OMEGA_V2", "get_presets", "PRESET_NOTES"]
 
 
 CHAMPION_ZIGZAG_HL_V2: Dict[str, Any] = {
@@ -3245,6 +3245,73 @@ def _build_rm1_omega_preset() -> Dict[str, Any]:
 RM1_OMEGA_V1: Dict[str, Any] = _build_rm1_omega_preset()
 
 
+def _build_rm1_omega_v2_preset() -> Dict[str, Any]:
+    """🏆 RM1-OMEGA V2 — البطل الكامل المعتمد (إثبات BacktestEngine على 65 عملة × 403.6 يوم: +1,496.01% صافي · WR 59.50% · PF 2.694 · Calmar 11.64)."""
+    from copy import deepcopy
+    p = deepcopy(RM1_P25_A5_V2)
+    p["name"] = "🏆 RM1-OMEGA V2 (+1,496.01% · WR 59.5% · PF 2.69 · Calmar 11.64)"
+    p["description"] = (
+        "🏆 البطل المستقل المعتمد RM1-OMEGA V2 (إثبات BacktestEngine المتسلسل الحقيقي على 65 عملة × 403.6 يوم · مركز واحد 1.0×: "
+        "+1,496.01% صافي · +323.95% فوق RM1-OMEGA V1 و +810.66% فوق RM1-p25 V2! · 637 صفقة · WR 59.50% · PF 2.694/2.481 · "
+        "57/38 صاروخ (+2/+3 مُنقَذة!) · 54/65 عملة رابحة (47W/17L) · 147.5 يوم بالسوق · محفظة S20c +83.01% / 1h-MTM MDD 7.13% / Calmar 11.64 (2.42×!) / Sharpe 3.00): "
+        "نواة RM1-p25 V2 + وضع إنقاذ الصواريخ RESCUE (إلغاء A1_R2 و A1_R3 وتقييد H_A3 بـ age_ppdd>0 + الإبقاء على RM1_A1 و S1 و S2 و A5) "
+        "+ 5 دروع جولة ثانية سببية (A1_S05 · A1_S14 · A2_C6 · A4_R2 بتبريد SIG_CD 12س + A2_V5 خام بلا تبريد) "
+        "+ 3 ترقيات خروج وحماية: قاع أرباح E2 ثلاثي (+14%→+6% / +18%→+10% / +20%→+12%) + قص الزومبي E1 (18س / MFE<3.5% / <=-2%) "
+        "+ وقف مشروط قبل TP1 (CSL_BTC05_50) + تهدئة 12س بعد خروج E1/CSL."
+    )
+    sc = p.get("strategy_config") or {}
+    sc["name"] = "🏆 RM1-OMEGA V2"
+    for ind in sc.get("indicators") or []:
+        if ind.get("name") == "trend_fractal":
+            ind["params"]["periods"] = [25]
+    p["macd_matrix_export_enabled"] = False
+    p["macd_matrix_export_keys"] = ["1d_12_26_4"]
+    p["omega4_guards_enabled"] = True
+    p["omega4_a1_r2_enabled"] = False
+    p["omega4_a1_r3_enabled"] = False
+    p["omega4_h_a3_rsi_enabled"] = True
+    p["omega4_rm1_v2_rescue_a3_gt0"] = True
+    p["omega4_h_vol_r3d55_enabled"] = True
+    p["omega4_vol_slope_enabled"] = True
+    p["omega4_btc_bleed_v2_enabled"] = False
+    p["omega4_ex4_exempt_enabled"] = False
+    p["omega4_bar_b_hysteresis_enabled"] = True
+    p["omega4_sig_cd_enabled"] = True
+    p["omega4_sig_cd_hours"] = 12.0
+    p["omega4_rm1_a1_enabled"] = True
+    p["omega4_rm1_a1_adx_max"] = 34.0
+    p["omega4_rm1_a1_ru6h_min"] = 12.0
+    p["omega4_rm1_s2_enabled"] = True
+    p["omega4_rm1_s2_rvol_max"] = 1.30
+    p["omega4_rm1_s2_atr1h_min"] = 2.80
+    p["omega4_rm1_v2_r2_enabled"] = True
+    p["omega4_r2_a1_s05_enabled"] = True
+    p["omega4_r2_a1_s14_enabled"] = True
+    p["omega4_r2_a2_c6_enabled"] = True
+    p["omega4_r2_a4_r2_enabled"] = True
+    p["omega4_r2_a2_v5_enabled"] = True
+    p["omega4_e1_zombie_enabled"] = True
+    p["omega4_e1_min_hours"] = 18.0
+    p["omega4_e1_max_mfe_pct"] = 3.5
+    p["omega4_e1_max_pnl_pct"] = -2.0
+    p["omega4_e2_profit_floor_enabled"] = True
+    p["omega4_e2_tier1_arm_mfe_pct"] = 14.0
+    p["omega4_e2_tier1_lock_sl_pct"] = 6.0
+    p["omega4_e2_arm_mfe_pct"] = 18.0
+    p["omega4_e2_lock_sl_pct"] = 10.0
+    p["omega4_e2_tier3_arm_mfe_pct"] = 20.0
+    p["omega4_e2_tier3_lock_sl_pct"] = 12.0
+    p["omega4_csl_btc_enabled"] = True
+    p["omega4_csl_btc4h_min"] = 0.5
+    p["omega4_csl_max_mfe_pct"] = 5.0
+    p["omega4_csl_max_pnl_pct"] = -5.0
+    p["omega4_post_exit_cd_hours"] = 12.0
+    return p
+
+
+RM1_OMEGA_V2: Dict[str, Any] = _build_rm1_omega_v2_preset()
+
+
 def get_presets() -> List[Dict[str, Any]]:
     """قائمة القوالب الرسمية — كل قالب حمولة كاملة جاهزة لـ POST /backtest/run."""
     return [
@@ -3674,6 +3741,21 @@ def get_presets() -> List[Dict[str, Any]]:
                                 "إجمالي 22 عملة = +794.43% خام (+542.23% صافي) · 1,261 صفقة (780W/481L · WR 61.86%) · PF 1.53 · MDD 4.36% · 21/22 عملة رابحة خام.",
             "payload": TITAN_SCALP_34_V1,
             "notes": "قالب ⚡ TITAN-SCALP 3/4 المفعّل حيّاً الآن بجوار TITAN-6M-5/6 بقرارات ومراكز مستقلة تماماً.",
+        },
+        # 🏆 RM1-OMEGA V2 — البطل الكامل المعتمد لمسار RM1 (+1,496.01% صافي · WR 59.50% · PF 2.694 · Calmar 11.64!)
+        {
+            "id": "rm1_omega_v2",
+            "title": "🏆 RM1-OMEGA V2 (+1,496.01% صافي · WR 59.5% · PF 2.69 · Calmar 11.64) — ZERO FEE",
+            "description": "النسخة المستقلة المعتمدة حيّاً لمسار RM1 (بجوار RM1-OMEGA V1 المؤرشفة دون أي تعديل عليها): "
+                           "وضع إنقاذ الصواريخ RESCUE + 5 دروع جولة ثانية سببية (A1_S05 · A1_S14 · A2_C6 · A4_R2 بتبريد 12س + A2_V5 خام بلا تبريد) "
+                           "+ قاع أرباح E2 ثلاثي (+14%→+6% / +18%→+10% / +20%→+12%) + قص الزومبي E1 (18س / MFE<3.5% / <=-2%) "
+                           "+ وقف مشروط قبل TP1 (CSL_BTC05_50) + تهدئة 12س بعد خروج E1/CSL.",
+            "source": "اعتماد صاحب القرار (2026-12-29 · إثبات BacktestEngine المتسلسل الحقيقي على 65/65 عملة × 403.6 يوم)",
+            "reference_result": "🏆 نتائج RM1-OMEGA V2 المثبتة (65/65 عملة · 403.6 يوم): +1,496.01% صافي (+323.95% فوق V1 و +810.66% فوق RM1-p25 V2!) · "
+                                "637 صفقة · WR 59.50% · PF 2.694/2.481 · 57/38 صاروخ (+2/+3 مُنقَذة!) · 54/65 عملة رابحة (47W/17L) · "
+                                "147.5 يوم بالسوق · محفظة S20c +83.01% / 1h-MTM MDD 7.13% / Calmar 11.64 (2.42×!) / Sharpe 3.00.",
+            "payload": RM1_OMEGA_V2,
+            "notes": "مفعّلة حيّاً الآن كاستراتيجية مستقلة على مستوى المنظومة كلها بجوار TITAN-OMEGA_5A و TITAN-OMEGA-RSI3D و RM1-p25 V2.",
         },
         # 🛡️ RM1-OMEGA — البطل المطوّر المستقل لمسار RM1 (+1,172.07% صافي · PF 2.05 · Calmar 5.12!)
         {

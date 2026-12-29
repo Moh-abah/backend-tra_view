@@ -677,18 +677,19 @@ _BTC_CACHE_BARS: List[Dict[str, Any]] = []
 _BTC_CACHE_TTL_SEC: float = 60.0
 
 
-def get_cached_btc_15m_candles(limit: int = 120) -> List[Dict[str, Any]]:
+def get_cached_btc_15m_candles(limit: int = 350) -> List[Dict[str, Any]]:
     """كاش مشترك فائق الخفة لشموع BTCUSDT 15m (طلب شبكة واحد فقط كل 60 ثانية لكل العملات · Fail-Open آمن)."""
     global _BTC_CACHE_TS, _BTC_CACHE_BARS
+    req_lim = max(120, int(limit or 350))
     now_m = time.monotonic()
-    if _BTC_CACHE_BARS and (now_m - _BTC_CACHE_TS) < _BTC_CACHE_TTL_SEC:
+    if _BTC_CACHE_BARS and len(_BTC_CACHE_BARS) >= req_lim and (now_m - _BTC_CACHE_TS) < _BTC_CACHE_TTL_SEC:
         return _BTC_CACHE_BARS
     with _BTC_CACHE_LOCK:
         now_m = time.monotonic()
-        if _BTC_CACHE_BARS and (now_m - _BTC_CACHE_TS) < _BTC_CACHE_TTL_SEC:
+        if _BTC_CACHE_BARS and len(_BTC_CACHE_BARS) >= req_lim and (now_m - _BTC_CACHE_TS) < _BTC_CACHE_TTL_SEC:
             return _BTC_CACHE_BARS
         try:
-            url = f"https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=15m&limit={int(limit)}"
+            url = f"https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=15m&limit={req_lim}"
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=8) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))

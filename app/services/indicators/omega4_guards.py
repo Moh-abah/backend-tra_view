@@ -245,6 +245,103 @@ def wilder_adx_atr_rvol_1h_closed(
     return adx, atr_pct, rvol
 
 
+def _ema_sma_seed(arr: np.ndarray, span: int) -> np.ndarray:
+    """EMA ببذرة SMA عند الفهرس span-1 (مطابق 100% لـ RM1-OMEGA V2 Round-2 Proof)."""
+    arr = np.asarray(arr, dtype=np.float64)
+    n = len(arr)
+    out = np.full(n, np.nan, dtype=np.float64)
+    if n < span or span <= 0:
+        return out
+    alpha = 2.0 / (span + 1.0)
+    out[span - 1] = float(np.mean(arr[:span]))
+    for i in range(span, n):
+        out[i] = alpha * arr[i] + (1.0 - alpha) * out[i - 1]
+    return out
+
+
+def _bb_bw_series(c: np.ndarray, period: int = 20) -> np.ndarray:
+    """عرض نطاق بولينجر (4*std_ddof0 / mean * 100) على إغلاقات 1h المغلقة."""
+    c = np.asarray(c, dtype=np.float64)
+    n = len(c)
+    bw = np.full(n, np.nan, dtype=np.float64)
+    if n < period or period <= 0:
+        return bw
+    for i in range(period - 1, n):
+        seg = c[i - period + 1 : i + 1]
+        m = float(np.mean(seg))
+        if m > _EPS:
+            sd = float(np.std(seg, ddof=0))
+            bw[i] = (4.0 * sd / m) * 100.0
+    return bw
+
+
+def _rvol_series_20(v: np.ndarray, win: int = 20) -> np.ndarray:
+    v = np.asarray(v, dtype=np.float64)
+    n = len(v)
+    out = np.full(n, np.nan, dtype=np.float64)
+    if n <= win or win <= 0:
+        return out
+    cs = np.concatenate([[0.0], np.cumsum(v)])
+    for k in range(win, n):
+        m = (cs[k] - cs[k - win]) / float(win)
+        if m > _EPS:
+            out[k] = v[k] / m
+    return out
+
+
+def get_live_btc_ret_4h_pct(btc_c15: Optional[List[Dict[str, Any]]] = None, now_ms: int = 0) -> Optional[float]:
+    """عائد BTCUSDT لآخر 4 ساعات (16 شمعة 15m مغلقة) من الكاش المشترك (0 طلبات شبكة إضافية · لـ CSL_BTC05_50)."""
+    try:
+        from app.services.indicators.v46_guards import get_cached_btc_15m_candles
+        ref_ms = int(now_ms) if int(now_ms or 0) > 0 else int(time.time() * 1000)
+        b_bars = btc_c15 if btc_c15 is not None else get_cached_btc_15m_candles(limit=350)
+        b_closed = [b for b in (b_bars or []) if _candle_open_ms(b) + _TF_15M_MS <= ref_ms + _TF_1M_MS]
+        if len(b_closed) > 16:
+            c_now_b = float(b_closed[-1].get("close") or 0.0)
+            c_4h_b = float(b_closed[-17].get("close") or 0.0)
+            if c_4h_b > _EPS:
+                return (c_now_b / c_4h_b - 1.0) * 100.0
+    except Exception:
+        pass
+    return None
+
+
+def arm_live_omega4_post_exit_cd(
+    symbol: str,
+    strategy_key: str,
+    hours: float = 12.0,
+    reason: str = "POST_EXIT_CD12H",
+    now_ms: int = 0,
+) -> None:
+    """✅ RM1-OMEGA V2: تسليح تبريد ما بعد الخروج (12س) عند الإغلاق بـ E1 أو CSL_BTC05_50 بشكل مستقل لكل استراتيجية."""
+    if hours <= 0.0:
+        return
+    _ensure_state_loaded()
+    sym_u = str(symbol).upper().strip()
+    sk_u = str(strategy_key or "").strip()
+    if not sym_u or not sk_u:
+        return
+    ref_ms = int(now_ms) if int(now_ms or 0) > 0 else int(time.time() * 1000)
+    until_ms = ref_ms + int(round(float(hours) * 3_600_000.0))
+    with _STATE_LOCK:
+        _refresh_state_from_disk_locked()
+        st = dict(_LIVE_STATE.get(sym_u) or {})
+        by_strat = dict(st.get("by_strategy") or {})
+        st_sk = dict(by_strat.get(sk_u) or {})
+        prev_u = int(st_sk.get("post_exit_cd_until_ms") or 0)
+        st_sk["post_exit_cd_until_ms"] = max(prev_u, until_ms)
+        st_sk["post_exit_cd_reason"] = str(reason)
+        st_sk["last_eval_ms"] = max(int(st_sk.get("last_eval_ms") or 0), ref_ms)
+        by_strat[sk_u] = st_sk
+        st["by_strategy"] = by_strat
+        _LIVE_STATE[sym_u] = st
+        _persist_state_locked(force=True)
+    logger.info(
+        "🛡️ %s POST-EXIT CD armed for %s: %.1fh (reason=%s)",
+        sk_u, sym_u, float(hours), reason,
+    )
+
+
 # ===========================================================================
 # 2) محرك الباك-تست المتجهي الكامل (Bit-Exact مع إثبات الـ 65 عملة!)
 # ===========================================================================
@@ -271,12 +368,21 @@ def build_backtest_omega4_bundle(
     bar_b_hysteresis_enabled: bool = True,
     l_arr: Optional[np.ndarray] = None,
     htf_1h_rows: Optional[List[Dict[str, Any]]] = None,
+    htf_4h_rows: Optional[List[Dict[str, Any]]] = None,
+    htf_1d_rows: Optional[List[Dict[str, Any]]] = None,
     rm1_a1_enabled: bool = False,
     rm1_a1_adx_max: float = 34.0,
     rm1_a1_ru6h_min: float = 12.0,
     rm1_s2_enabled: bool = False,
     rm1_s2_rvol_max: float = 1.30,
     rm1_s2_atr1h_min: float = 2.80,
+    a3_rescue_gt0_enabled: bool = False,
+    r2_enabled: bool = False,
+    r2_a1_s05_enabled: bool = True,
+    r2_a1_s14_enabled: bool = True,
+    r2_a2_c6_enabled: bool = True,
+    r2_a4_r2_enabled: bool = True,
+    r2_a2_v5_enabled: bool = True,
 ) -> Dict[str, Any]:
     """يحسب أقنعة وبيانات التشخيص السببية الكاملة لـ TITAN-OMEGA_4 على كل شمعة دقيقة k."""
     ts_ms = np.asarray(ts_ms, dtype=np.int64)
@@ -382,9 +488,11 @@ def build_backtest_omega4_bundle(
         v3 = r3d_vals[p3d_s]
         r3d_1m = np.where(ok3 & np.isfinite(v3), v3, -1.0)
 
-    # --- 4) عوائد BTCUSDT 15m المغلقة (4h و 12h) ---
+    # --- 4) عوائد BTCUSDT 15m المغلقة (4h و 12h و 72h لـ RM1-OMEGA V2) ---
     btc_ret_4h = np.zeros(n, dtype=np.float64)
     btc_ret_12h = np.zeros(n, dtype=np.float64)
+    btc_ret_72h = np.full(n, np.nan, dtype=np.float64)
+    btc_ret_4h_r2 = np.full(n, np.nan, dtype=np.float64)
     if btc_open_ms is not None and btc_c is not None and len(btc_c) > 50:
         btc_open_ms = np.asarray(btc_open_ms, dtype=np.int64)
         btc_c = np.asarray(btc_c, dtype=np.float64)
@@ -395,6 +503,10 @@ def build_backtest_omega4_bundle(
         pb_12 = np.clip(pb - 48, 0, len(btc_c) - 1)
         btc_ret_4h = np.where(pb >= 16, (btc_c[pb_s] - btc_c[pb_4]) / np.maximum(btc_c[pb_4], _EPS) * 100.0, 0.0)
         btc_ret_12h = np.where(pb >= 48, (btc_c[pb_s] - btc_c[pb_12]) / np.maximum(btc_c[pb_12], _EPS) * 100.0, 0.0)
+        if len(btc_c) > 288:
+            pb_72 = np.clip(pb - 288, 0, len(btc_c) - 1)
+            btc_ret_72h = np.where(pb >= 288, (btc_c[pb_s] / np.maximum(btc_c[pb_72], _EPS) - 1.0) * 100.0, np.nan)
+            btc_ret_4h_r2 = np.where(pb >= 288, (btc_c[pb_s] / np.maximum(btc_c[pb_4], _EPS) - 1.0) * 100.0, np.nan)
 
     # --- 5) انحدار ترند p25 وعمر إيجابية 1d (12/26/4) ---
     p25_slope = np.zeros(n, dtype=np.float64)
@@ -444,19 +556,27 @@ def build_backtest_omega4_bundle(
     ) if ex4_exempt_enabled else np.zeros(n, dtype=bool)
     c_btc_v2 = c_btc_v1 & (~ex4_exempt)
 
+    age_ppdd_h_arr = np.where(age_ppdd >= 0, age_ppdd / 60.0, 0.0)
     if bar_b_hysteresis_enabled:
-        h_a3 = hyst_latch_causal(
+        h_a3_std = hyst_latch_causal(
             c_a3_raw,
             (post_ppdd_rsi1h_chg >= 8.0) | (~ppdd_on) | (~ppdd_has_lvl),
             max_bars=48 * 60,
         ) if h_a3_rsi_enabled else np.zeros(n, dtype=bool)
+        if a3_rescue_gt0_enabled and h_a3_rsi_enabled:
+            c_a3_eff_raw = c_a3_raw & (age_ppdd_h_arr > 0.01)
+            h_a3 = hyst_latch_causal(c_a3_eff_raw, (~h_a3_std), max_bars=48 * 60)
+        else:
+            c_a3_eff_raw = c_a3_raw
+            h_a3 = h_a3_std
         h_vol = hyst_latch_causal(
             c_vol_raw,
             (b1_ok & (b1_vr_1m >= 1.30)) | (r3d_1m <= 55.0),
             max_bars=6 * 60,
         ) if h_vol_r3d55_enabled else np.zeros(n, dtype=bool)
     else:
-        h_a3 = c_a3_raw
+        c_a3_eff_raw = (c_a3_raw & (age_ppdd_h_arr > 0.01)) if a3_rescue_gt0_enabled else c_a3_raw
+        h_a3 = c_a3_eff_raw
         h_vol = c_vol_raw
 
     # --- 7ب) درعا RM1-OMEGA الإضافيان (A1: ADX 1h مغلق + ru6h مع SIG_CD · S2: RVOL 1h + ATR% 1h بلا CD) ---
@@ -493,9 +613,105 @@ def build_backtest_omega4_bundle(
         if rm1_s2_enabled:
             c_rm1_s2 = np.isfinite(_rvol_1m) & np.isfinite(_atr_1m) & (_rvol_1m < float(rm1_s2_rvol_max)) & (_atr_1m > float(rm1_s2_atr1h_min))
 
-    bar_blocked = c_a1_r2 | c_a1_r3 | h_a3 | h_vol | c_vol_slope | c_btc_v2 | c_rm1_a1 | c_rm1_s2
-    # ✅ OMEGA_5A_M104 + RM1-OMEGA: ربط تبريد SIG_CD 12س بـ H_A3 و RM1_A1 (مع إبقاء RM1_S2 بـ 0h CD بلا تبريد!)
-    raw_nonbtc_cd = c_a1_r3 | h_a3 | c_vol_raw | c_vol_slope | c_rm1_a1
+    # --- 7ج) دروع RM1-OMEGA V2 الخمسة (الجولة الثانية المثبتة على 65 عملة: +1,496.01% · PF 2.694 · WR 59.5%) ---
+    c_r2_a1_s05 = np.zeros(n, dtype=bool)
+    c_r2_a1_s14 = np.zeros(n, dtype=bool)
+    c_r2_a2_c6 = np.zeros(n, dtype=bool)
+    c_r2_a4_r2 = np.zeros(n, dtype=bool)
+    c_r2_a2_v5 = np.zeros(n, dtype=bool)
+    if r2_enabled:
+        import pandas as _pd
+        _l_use_r2 = np.asarray(l_arr, dtype=np.float64) if l_arr is not None else c_arr
+        _s_h1m = _pd.Series(h_arr)
+        _s_l1m = _pd.Series(_l_use_r2)
+
+        if htf_1h_rows and len(htf_1h_rows) >= 20:
+            _r2_cm1h = np.array([_candle_open_ms(b) for b in htf_1h_rows], dtype=np.int64) + _TF_1H_MS
+            _r2_h1h = np.array([float(b.get("high") or 0.0) for b in htf_1h_rows], dtype=np.float64)
+            _r2_c1h = np.array([float(b.get("close") or 0.0) for b in htf_1h_rows], dtype=np.float64)
+        else:
+            _r2_cm1h = h1_close_ms
+            _r2_h1h = np.maximum.reduceat(h_arr, st1)
+            _r2_c1h = h1_c
+        _j1h_r2 = np.searchsorted(_r2_cm1h, close_ts_ms, side="right") - 1
+        _j1h_r2s = np.clip(_j1h_r2, 0, max(0, len(_r2_c1h) - 1))
+
+        if htf_4h_rows and len(htf_4h_rows) >= 20:
+            _r2_cm4h = np.array([_candle_open_ms(b) for b in htf_4h_rows], dtype=np.int64) + _TF_4H_MS
+            _r2_c4h = np.array([float(b.get("close") or 0.0) for b in htf_4h_rows], dtype=np.float64)
+        else:
+            _r2_cm4h = h4_close_ms
+            _r2_c4h = h4_c
+        _j4h_r2 = np.searchsorted(_r2_cm4h, close_ts_ms, side="right") - 1
+        _j4h_r2s = np.clip(_j4h_r2, 0, max(0, len(_r2_c4h) - 1))
+
+        if htf_1d_rows and len(htf_1d_rows) >= 5:
+            _r2_cm1d = np.array([_candle_open_ms(b) for b in htf_1d_rows], dtype=np.int64) + _TF_1D_MS
+            _r2_o1d = np.array([float(b.get("open") or 0.0) for b in htf_1d_rows], dtype=np.float64)
+            _r2_h1d = np.array([float(b.get("high") or 0.0) for b in htf_1d_rows], dtype=np.float64)
+            _r2_l1d = np.array([float(b.get("low") or 0.0) for b in htf_1d_rows], dtype=np.float64)
+            _r2_c1d = np.array([float(b.get("close") or 0.0) for b in htf_1d_rows], dtype=np.float64)
+        else:
+            _end1d = np.empty_like(std); _end1d[:-1] = std[1:] - 1; _end1d[-1] = n - 1
+            _r2_cm1d = d1_close_ms
+            _r2_o1d = c_arr[std]
+            _r2_h1d = np.maximum.reduceat(h_arr, std)
+            _r2_l1d = np.minimum.reduceat(_l_use_r2, std)
+            _r2_c1d = c_arr[_end1d]
+        _j1d_r2 = np.searchsorted(_r2_cm1d, close_ts_ms, side="right") - 1
+        _j1d_r2s = np.clip(_j1d_r2, 0, max(0, len(_r2_c1d) - 1))
+
+        if r2_a1_s05_enabled:
+            _hi7d_bar = _pd.Series(_r2_h1h).rolling(168, min_periods=1).max().to_numpy(dtype=np.float64)
+            _hi7d_q = np.where(_j1h_r2 >= 12, _hi7d_bar[_j1h_r2s], np.nan)
+            _dd7d_cl = np.where(np.isfinite(_hi7d_q) & (_hi7d_q > _EPS), (c_arr / np.where(_hi7d_q > _EPS, _hi7d_q, 1.0) - 1.0) * 100.0, np.nan)
+            _e20_4h = _ema_sma_seed(_r2_c4h, 20)
+            _e20_4h_slp3 = np.full(len(_r2_c4h), np.nan, dtype=np.float64)
+            if len(_r2_c4h) > 3:
+                _ok4 = np.isfinite(_e20_4h[3:]) & np.isfinite(_e20_4h[:-3]) & (_e20_4h[:-3] > 0.0)
+                _e20_4h_slp3[3:] = np.where(_ok4, (_e20_4h[3:] / np.where(_ok4, _e20_4h[:-3], 1.0) - 1.0) * 100.0, np.nan)
+            _e20_4h_slp3_q = np.where(_j4h_r2 >= 6, _e20_4h_slp3[_j4h_r2s], np.nan)
+            c_r2_a1_s05 = np.isfinite(_dd7d_cl) & (_dd7d_cl < -8.0) & np.isfinite(_e20_4h_slp3_q) & (_e20_4h_slp3_q < 2.5)
+
+        if r2_a1_s14_enabled:
+            _adx1d_bar, _, _ = wilder_adx_atr_rvol_1h_closed(_r2_h1d, _r2_l1d, _r2_c1d, np.zeros_like(_r2_c1d), period=14)
+            _adx1d_slp3 = np.full(len(_r2_c1d), np.nan, dtype=np.float64)
+            if len(_r2_c1d) > 3:
+                _adx1d_slp3[3:] = _adx1d_bar[3:] - _adx1d_bar[:-3]
+            _adx1d_slp3_q = np.where(_j1d_r2 >= 6, _adx1d_slp3[_j1d_r2s], np.nan)
+            _e20_1h = _ema_sma_seed(_r2_c1h, 20)
+            _e20_1h_q = np.where(_j1h_r2 >= 6, _e20_1h[_j1h_r2s], np.nan)
+            _dist_e20_1h = np.where(np.isfinite(_e20_1h_q) & (_e20_1h_q > 0.0), (c_arr / np.where(_e20_1h_q > 0.0, _e20_1h_q, 1.0) - 1.0) * 100.0, np.nan)
+            c_r2_a1_s14 = np.isfinite(_adx1d_slp3_q) & (_adx1d_slp3_q < -2.5) & np.isfinite(_dist_e20_1h) & (_dist_e20_1h < 4.0)
+
+        if r2_a2_c6_enabled:
+            _bb_bw_bar = _bb_bw_series(_r2_c1h, 20)
+            _bb_bw_q = np.where(_j1h_r2 >= 0, _bb_bw_bar[_j1h_r2s], np.nan)
+            _hi360 = _s_h1m.rolling(360, min_periods=1).max().to_numpy(dtype=np.float64)
+            _dd6h = np.where(_hi360 > _EPS, (c_arr / np.maximum(_hi360, _EPS) - 1.0) * 100.0, 0.0)
+            c_r2_a2_c6 = np.isfinite(_bb_bw_q) & (_bb_bw_q <= 7.20) & np.isfinite(_dd6h) & (_dd6h <= -0.75)
+
+        if r2_a4_r2_enabled:
+            _rng1d = _r2_h1d - _r2_l1d
+            _wick1d_bar = np.where(_rng1d > _EPS, (_r2_h1d - np.maximum(_r2_o1d, _r2_c1d)) / np.where(_rng1d > _EPS, _rng1d, 1.0), np.nan)
+            _wick1d_q = np.where(_j1d_r2 >= 1, _wick1d_bar[_j1d_r2s], np.nan)
+            _lo720 = _s_l1m.rolling(720, min_periods=1).min().to_numpy(dtype=np.float64)
+            _ru12h = np.where(_lo720 > _EPS, (c_arr / np.maximum(_lo720, _EPS) - 1.0) * 100.0, 0.0)
+            c_r2_a4_r2 = np.isfinite(btc_ret_72h) & (btc_ret_72h < 1.0) & np.isfinite(_wick1d_q) & (_wick1d_q > 0.20) & np.isfinite(_ru12h) & (_ru12h < 7.0)
+
+        if r2_a2_v5_enabled:
+            _qv_rvol_bar = _rvol_series_20(h1_qv, 20)
+            _qv_rvol_q = np.where(p1h >= 0, _qv_rvol_bar[p1h_s], np.nan)
+            _lo60 = _s_l1m.rolling(60, min_periods=1).min().to_numpy(dtype=np.float64)
+            _ru1h = np.where(_lo60 > _EPS, (c_arr / np.maximum(_lo60, _EPS) - 1.0) * 100.0, 0.0)
+            c_r2_a2_v5 = np.isfinite(_qv_rvol_q) & (_qv_rvol_q <= 0.90) & np.isfinite(_ru1h) & (_ru1h <= 1.00)
+
+    r2_cd_blk = c_r2_a1_s05 | c_r2_a1_s14 | c_r2_a2_c6 | c_r2_a4_r2
+    r2_bar_blk = r2_cd_blk | c_r2_a2_v5
+
+    bar_blocked = c_a1_r2 | c_a1_r3 | h_a3 | h_vol | c_vol_slope | c_btc_v2 | c_rm1_a1 | c_rm1_s2 | r2_bar_blk
+    # ✅ OMEGA_5A_M104 + RM1-OMEGA V1/V2: ربط تبريد SIG_CD 12س بـ H_A3 و RM1_A1 و R2 الـ 4 (مع إبقاء RM1_S2 و A2_V5 بـ 0h CD بلا تبريد!)
+    raw_nonbtc_cd = c_a1_r3 | h_a3 | c_vol_raw | c_vol_slope | c_rm1_a1 | r2_cd_blk
 
     # وسم السبب الأساسي على كل شمعة للتشخيص والتصدير
     reason_code: List[Optional[str]] = [None] * n
@@ -504,10 +720,10 @@ def build_backtest_omega4_bundle(
             reason_code[i] = "RM1_A1_ADX_RU6H"
         elif c_a1_r3[i]:
             reason_code[i] = "A1_R3"
-        elif c_a3_raw[i]:
-            reason_code[i] = "A3_1D12_RSI"
+        elif c_a3_eff_raw[i]:
+            reason_code[i] = "A3_1D12_RSI_GT0" if a3_rescue_gt0_enabled else "A3_1D12_RSI"
         elif h_a3[i]:
-            reason_code[i] = "H_A3_RSI_BAR_B"
+            reason_code[i] = "H_A3_GT0_BAR_B" if a3_rescue_gt0_enabled else "H_A3_RSI_BAR_B"
         elif c_vol_raw[i]:
             reason_code[i] = "VOL_R3D55"
         elif h_vol[i]:
@@ -516,6 +732,16 @@ def build_backtest_omega4_bundle(
             reason_code[i] = "A5_VOL_SLOPE"
         elif c_rm1_s2[i]:
             reason_code[i] = "RM1_S2_VOL_ATR"
+        elif c_r2_a1_s05[i]:
+            reason_code[i] = "R2_A1_S05"
+        elif c_r2_a1_s14[i]:
+            reason_code[i] = "R2_A1_S14"
+        elif c_r2_a2_c6[i]:
+            reason_code[i] = "R2_A2_C6"
+        elif c_r2_a4_r2[i]:
+            reason_code[i] = "R2_A4_R2"
+        elif c_r2_a2_v5[i]:
+            reason_code[i] = "R2_A2_V5"
         elif c_a1_r2[i]:
             reason_code[i] = "A1_R2"
         elif c_btc_v2[i]:
@@ -526,9 +752,11 @@ def build_backtest_omega4_bundle(
         "raw_nonbtc_cd": raw_nonbtc_cd,
         "reason_code": reason_code,
         "b1_vr": b1_vr_1m,
-        "age_ppdd_h": np.where(age_ppdd >= 0, age_ppdd / 60.0, 0.0),
+        "age_ppdd_h": age_ppdd_h_arr,
         "btc_ret_4h": btc_ret_4h,
+        "btc_ret_4h_r2": btc_ret_4h_r2,
         "btc_ret_12h": btc_ret_12h,
+        "btc_ret_72h": btc_ret_72h,
         "ex4_exempt": ex4_exempt,
     }
 
@@ -838,12 +1066,21 @@ def evaluate_live_omega4_entry(
     cd_hours: float = 12.0,
     strategy_key: str = "titan_omega4_v1",
     btc_bleed_enabled: bool = True,
+    a1_r2_enabled: bool = True,
+    a1_r3_enabled: bool = True,
+    a3_rescue_gt0_enabled: bool = False,
     rm1_a1_enabled: bool = False,
     rm1_a1_adx_max: float = 34.0,
     rm1_a1_ru6h_min: float = 12.0,
     rm1_s2_enabled: bool = False,
     rm1_s2_rvol_max: float = 1.30,
     rm1_s2_atr1h_min: float = 2.80,
+    r2_enabled: bool = False,
+    r2_a1_s05_enabled: bool = True,
+    r2_a1_s14_enabled: bool = True,
+    r2_a2_c6_enabled: bool = True,
+    r2_a4_r2_enabled: bool = True,
+    r2_a2_v5_enabled: bool = True,
 ) -> Tuple[bool, Dict[str, Any]]:
     """تقييم فوري (<0.4ms في الرام) لجميع طبقات TITAN-OMEGA_4 الحية + تحديث حالة التباطؤ والتبريد."""
     _ensure_state_loaded()
@@ -954,12 +1191,13 @@ def evaluate_live_omega4_entry(
         except Exception:
             p25_slope_pct_h = 0.0
 
-    # 7) عوائد BTCUSDT 15m المغلقة (4h و 12h) من الكاش المشترك (0 طلبات شبكة إضافية!)
+    # 7) عوائد BTCUSDT 15m المغلقة (4h و 12h و 72h) من الكاش المشترك (0 طلبات شبكة إضافية!)
     btc_ret_4h = 0.0
     btc_ret_12h = 0.0
+    btc_ret_72h: Optional[float] = None
     try:
         from app.services.indicators.v46_guards import get_cached_btc_15m_candles
-        b_bars = btc_c15 if btc_c15 is not None else get_cached_btc_15m_candles(limit=120)
+        b_bars = btc_c15 if btc_c15 is not None else get_cached_btc_15m_candles(limit=350)
         b_closed = [b for b in (b_bars or []) if _candle_open_ms(b) + _TF_15M_MS <= now_ms + _TF_1M_MS]
         if len(b_closed) > 48:
             c_now_b = float(b_closed[-1].get("close") or 0.0)
@@ -969,13 +1207,18 @@ def evaluate_live_omega4_entry(
                 btc_ret_4h = (c_now_b - c_4h_b) / c_4h_b * 100.0
             if c_12h_b > _EPS:
                 btc_ret_12h = (c_now_b - c_12h_b) / c_12h_b * 100.0
+            if len(b_closed) > 288:
+                c_72h_b = float(b_closed[-289].get("close") or 0.0)
+                if c_72h_b > _EPS:
+                    btc_ret_72h = (c_now_b / c_72h_b - 1.0) * 100.0
     except Exception:
         pass
 
     # 8) تقييم البنود الستة الخام + قفل التباطؤ BAR_B (48h/6h) + إعفاء EX4 + قفل SIG_CD 12h FIXED
-    c_a1_r2 = bool(ppdd_has_lvl and (age_ppdd_min > 5760.0) and (r4h_val is not None) and (r4h_val > 70.0))
-    c_a1_r3 = bool((age_r4h50_h <= 8) and (post_dd_pk < -6.0))
+    c_a1_r2 = bool(ppdd_has_lvl and (age_ppdd_min > 5760.0) and (r4h_val is not None) and (r4h_val > 70.0)) if a1_r2_enabled else False
+    c_a1_r3 = bool((age_r4h50_h <= 8) and (post_dd_pk < -6.0)) if a1_r3_enabled else False
     c_a3_raw = bool(ppdd_has_lvl and (age_1d12_min > 10800.0) and (post_rsi1h_chg < 5.0))
+    c_a3_gt0_raw = bool(c_a3_raw and ((age_ppdd_min / 60.0) > 0.01))
     c_vol_raw = bool((b1_vr is not None) and (b1_vr < 1.05) and (r3d_val > 55.0))
     c_vol_slope = bool((b1_vr is not None) and (b1_vr < 1.05) and (p25_slope_pct_h < -1.5))
 
@@ -1027,6 +1270,93 @@ def evaluate_live_omega4_entry(
                 and atr1h_closed_pct > float(rm1_s2_atr1h_min)
             )
 
+    # ✅ RM1-OMEGA V2: دروع الجولة الثانية الخمسة (سببية 100% على الشموع المغلقة)
+    r2_metrics: Dict[str, Optional[float]] = {}
+    c_r2_a1_s05 = False
+    c_r2_a1_s14 = False
+    c_r2_a2_c6 = False
+    c_r2_a4_r2 = False
+    c_r2_a2_v5 = False
+    if r2_enabled and px > _EPS:
+        _c4_closed_r2 = [b for b in (c4h or []) if _candle_open_ms(b) + _TF_4H_MS <= now_ms + _TF_1M_MS]
+        _h1_cl_arr = np.array([float(b.get("close") or 0.0) for b in c1h_closed], dtype=np.float64) if c1h_closed else np.zeros(0, dtype=np.float64)
+        _h1_hi_arr = np.array([float(b.get("high") or 0.0) for b in c1h_closed], dtype=np.float64) if c1h_closed else np.zeros(0, dtype=np.float64)
+
+        if r2_a1_s05_enabled and len(c1h_closed) >= 13 and len(_c4_closed_r2) >= 23:
+            _hi7d = float(np.max(_h1_hi_arr[-168:]))
+            _dd7d_cl = ((px / _hi7d) - 1.0) * 100.0 if _hi7d > _EPS else None
+            _c4_arr = np.array([float(b.get("close") or 0.0) for b in _c4_closed_r2], dtype=np.float64)
+            _e20_4 = _ema_sma_seed(_c4_arr, 20)
+            _e20_4_slp3 = (
+                (float(_e20_4[-1]) / float(_e20_4[-4]) - 1.0) * 100.0
+                if (len(_e20_4) >= 4 and np.isfinite(_e20_4[-1]) and np.isfinite(_e20_4[-4]) and _e20_4[-4] > _EPS)
+                else None
+            )
+            r2_metrics["dd_7d_cl"] = round(_dd7d_cl, 3) if _dd7d_cl is not None else None
+            r2_metrics["e20_4h_slope3"] = round(_e20_4_slp3, 3) if _e20_4_slp3 is not None else None
+            c_r2_a1_s05 = bool(_dd7d_cl is not None and _e20_4_slp3 is not None and _dd7d_cl < -8.0 and _e20_4_slp3 < 2.5)
+
+        if r2_a1_s14_enabled and len(c1d_closed) >= 32 and len(_h1_cl_arr) >= 20:
+            _d1_h = np.array([float(b.get("high") or 0.0) for b in c1d_closed], dtype=np.float64)
+            _d1_l = np.array([float(b.get("low") or 0.0) for b in c1d_closed], dtype=np.float64)
+            _d1_c = np.array([float(b.get("close") or 0.0) for b in c1d_closed], dtype=np.float64)
+            _adx1d, _, _ = wilder_adx_atr_rvol_1h_closed(_d1_h, _d1_l, _d1_c, np.zeros_like(_d1_c), period=14)
+            _adx1d_slp3 = (
+                float(_adx1d[-1] - _adx1d[-4])
+                if (len(_adx1d) >= 4 and np.isfinite(_adx1d[-1]) and np.isfinite(_adx1d[-4]))
+                else None
+            )
+            _e20_1 = _ema_sma_seed(_h1_cl_arr, 20)
+            _dist_e20_1h = (
+                ((px / float(_e20_1[-1])) - 1.0) * 100.0
+                if (len(_e20_1) > 0 and np.isfinite(_e20_1[-1]) and _e20_1[-1] > _EPS)
+                else None
+            )
+            r2_metrics["adx1d_slp3"] = round(_adx1d_slp3, 3) if _adx1d_slp3 is not None else None
+            r2_metrics["dist_e20_1h"] = round(_dist_e20_1h, 3) if _dist_e20_1h is not None else None
+            c_r2_a1_s14 = bool(_adx1d_slp3 is not None and _dist_e20_1h is not None and _adx1d_slp3 < -2.5 and _dist_e20_1h < 4.0)
+
+        if r2_a2_c6_enabled and len(_h1_cl_arr) >= 20 and c1m:
+            _bb_seg = _h1_cl_arr[-20:]
+            _bb_m = float(np.mean(_bb_seg))
+            _bb_bw_1h = (4.0 * float(np.std(_bb_seg, ddof=0)) / _bb_m * 100.0) if _bb_m > _EPS else None
+            _hi_360_list = [float(b.get("high") or 0.0) for b in c1m[-360:] if float(b.get("high") or 0.0) > _EPS]
+            _max_h6 = max(max(_hi_360_list), px) if _hi_360_list else px
+            _dd6h = ((px / _max_h6) - 1.0) * 100.0 if _max_h6 > _EPS else 0.0
+            r2_metrics["bb_bw_1h"] = round(_bb_bw_1h, 3) if _bb_bw_1h is not None else None
+            r2_metrics["dd6h"] = round(_dd6h, 3)
+            c_r2_a2_c6 = bool(_bb_bw_1h is not None and _bb_bw_1h <= 7.20 and _dd6h <= -0.75)
+
+        if r2_a4_r2_enabled and len(c1d_closed) >= 2 and c1m:
+            _ld = c1d_closed[-1]
+            _d_o = float(_ld.get("open") or 0.0)
+            _d_h = float(_ld.get("high") or 0.0)
+            _d_l = float(_ld.get("low") or 0.0)
+            _d_c = float(_ld.get("close") or 0.0)
+            _wick1d = ((_d_h - max(_d_o, _d_c)) / (_d_h - _d_l)) if (_d_h - _d_l) > _EPS else None
+            _lo_720_list = [float(b.get("low") or 0.0) for b in c1m[-720:] if float(b.get("low") or 0.0) > _EPS]
+            _min_l12 = min(min(_lo_720_list), px) if _lo_720_list else px
+            _ru12h = ((px / _min_l12) - 1.0) * 100.0 if _min_l12 > _EPS else 0.0
+            r2_metrics["btc_ret_72h"] = round(btc_ret_72h, 3) if btc_ret_72h is not None else None
+            r2_metrics["wick1d_up"] = round(_wick1d, 3) if _wick1d is not None else None
+            r2_metrics["ru12h"] = round(_ru12h, 3)
+            c_r2_a4_r2 = bool(
+                btc_ret_72h is not None and btc_ret_72h < 1.0
+                and _wick1d is not None and _wick1d > 0.20
+                and _ru12h < 7.0
+            )
+
+        if r2_a2_v5_enabled and len(c1h_closed) >= 21 and c1m:
+            _qv_last = _candle_qv(c1h_closed[-1])
+            _qv_prev20 = float(np.mean([_candle_qv(b) for b in c1h_closed[-21:-1]]))
+            _qv_rvol = (_qv_last / _qv_prev20) if _qv_prev20 > _EPS else None
+            _lo_60_list = [float(b.get("low") or 0.0) for b in c1m[-60:] if float(b.get("low") or 0.0) > _EPS]
+            _min_l1 = min(min(_lo_60_list), px) if _lo_60_list else px
+            _ru1h = ((px / _min_l1) - 1.0) * 100.0 if _min_l1 > _EPS else 0.0
+            r2_metrics["qv_rvol1h"] = round(_qv_rvol, 3) if _qv_rvol is not None else None
+            r2_metrics["ru1h"] = round(_ru1h, 3)
+            c_r2_a2_v5 = bool(_qv_rvol is not None and _qv_rvol <= 0.90 and _ru1h <= 1.00)
+
     # تحديث قفل التباطؤ BAR_B (48h لـ H_A3 و 6h لـ H_VOL — مشترك لبيانات السوق) + قفل SIG_CD 12h FIXED (مستقل تماماً لكل استراتيجية!)
     sk_u = str(strategy_key or "titan_omega4_v1").strip() or "titan_omega4_v1"
     is_primary_o4 = (sk_u == "titan_omega4_v1")
@@ -1036,7 +1366,11 @@ def evaluate_live_omega4_entry(
         else (
             "TITAN-OMEGA-RSI3D"
             if sk_u == "titan_omega_rsi3d_v1"
-            else ("RM1-OMEGA" if sk_u == "rm1_omega_v1" else sk_u)
+            else (
+                "RM1-OMEGA"
+                if sk_u == "rm1_omega_v1"
+                else ("RM1-OMEGA V2" if sk_u == "rm1_omega_v2" else sk_u)
+            )
         )
     )
     cd_ms = int(round(cd_hours * 3_600_000.0))
@@ -1045,11 +1379,13 @@ def evaluate_live_omega4_entry(
         by_strat = dict(st.get("by_strategy") or {})
         st_sk = dict(by_strat.get(sk_u) or {})
         a3_latched_at = int(st.get("a3_latched_at_ms") or 0)
+        a3_gt0_latched_at = int(st.get("a3_gt0_latched_at_ms") or 0)
         vol_latched_at = int(st.get("vol_latched_at_ms") or 0)
         if is_primary_o4:
             cd_until_ms = int(st.get("cd_until_ms") or st_sk.get("cd_until_ms") or 0)
         else:
             cd_until_ms = int(st_sk.get("cd_until_ms") or 0)
+        post_exit_cd_until_ms = int(st_sk.get("post_exit_cd_until_ms") or 0)
         state_dirty = False
 
         # BAR_B #1: H_A3_1D12_RSI (48h)
@@ -1061,7 +1397,21 @@ def evaluate_live_omega4_entry(
             if (post_rsi1h_chg >= 8.0) or (not ppdd_on) or (not ppdd_has_lvl) or ((now_ms - a3_latched_at) > 48 * 3_600_000):
                 a3_latched_at = 0
                 state_dirty = True
-        h_a3 = bool(c_a3_raw or (a3_latched_at > 0 and (now_ms - a3_latched_at) <= 48 * 3_600_000))
+        h_a3_std = bool(c_a3_raw or (a3_latched_at > 0 and (now_ms - a3_latched_at) <= 48 * 3_600_000))
+
+        # BAR_B #1ب (معزول لـ RM1-OMEGA V2 RESCUE): H_A3_GT0 (يفك تماماً مع ~h_a3_std أو 48س دون لمس a3_latched_at!)
+        if a3_rescue_gt0_enabled:
+            if c_a3_gt0_raw:
+                if a3_gt0_latched_at != now_ms:
+                    a3_gt0_latched_at = now_ms
+                    state_dirty = True
+            elif a3_gt0_latched_at > 0:
+                if (not h_a3_std) or ((now_ms - a3_gt0_latched_at) > 48 * 3_600_000):
+                    a3_gt0_latched_at = 0
+                    state_dirty = True
+            h_a3 = bool(c_a3_gt0_raw or (a3_gt0_latched_at > 0 and (now_ms - a3_gt0_latched_at) <= 48 * 3_600_000))
+        else:
+            h_a3 = h_a3_std
 
         # BAR_B #2: H_VOL_R3D55 (6h)
         if c_vol_raw:
@@ -1074,13 +1424,16 @@ def evaluate_live_omega4_entry(
                 state_dirty = True
         h_vol = bool(c_vol_raw or (vol_latched_at > 0 and (now_ms - vol_latched_at) <= 6 * 3_600_000))
 
-        # ✅ OMEGA_5A_M104 + RM1-OMEGA: ربط تبريد SIG_CD 12س بـ H_A3 و RM1_A1 (مع بقاء RM1_S2 بـ 0h CD بلا تبريد!)
-        raw_nonbtc_blk = bool(c_a1_r3 or h_a3 or c_vol_raw or c_vol_slope or c_rm1_a1)
-        bar_blk = bool(c_a1_r2 or c_a1_r3 or h_a3 or h_vol or c_vol_slope or c_btc_v2 or c_rm1_a1 or c_rm1_s2)
+        # ✅ OMEGA_5A_M104 + RM1-OMEGA V1/V2: ربط تبريد SIG_CD 12س بـ H_A3 و RM1_A1 و R2 الـ 4 (وإبقاء RM1_S2 و A2_V5 بـ 0h CD!)
+        r2_cd_blk = bool(c_r2_a1_s05 or c_r2_a1_s14 or c_r2_a2_c6 or c_r2_a4_r2)
+        r2_bar_blk = bool(r2_cd_blk or c_r2_a2_v5)
+        post_exit_cd_active = bool(post_exit_cd_until_ms > 0 and now_ms <= post_exit_cd_until_ms)
+        raw_nonbtc_blk = bool(c_a1_r3 or h_a3 or c_vol_raw or c_vol_slope or c_rm1_a1 or r2_cd_blk)
+        bar_blk = bool(c_a1_r2 or c_a1_r3 or h_a3 or h_vol or c_vol_slope or c_btc_v2 or c_rm1_a1 or c_rm1_s2 or r2_bar_blk or post_exit_cd_active)
 
-        # تحديد القرار النهائي بدقة مطابقاً 100% لـ OmegaSignalCooldownEntryWrapper!
+        # تحديد القرار النهائي بدقة مطابقاً 100% للباك-تست!
         passed = bool(base_titan_ok)
-        reason_code = "PASS" if passed else ("BASE_RM1_WAIT" if sk_u == "rm1_omega_v1" else "BASE_TITAN_WAIT")
+        reason_code = "PASS" if passed else ("BASE_RM1_WAIT" if sk_u in ("rm1_omega_v1", "rm1_omega_v2") else "BASE_TITAN_WAIT")
         cd_armed_now = False
         if base_titan_ok and is_flat:
             if raw_nonbtc_blk:
@@ -1093,26 +1446,38 @@ def evaluate_live_omega4_entry(
                     reason_code = "RM1_A1_ADX_RU6H"
                 elif c_a1_r3:
                     reason_code = "A1_R3"
-                elif c_a3_raw:
-                    reason_code = "A3_1D12_RSI"
+                elif (c_a3_gt0_raw if a3_rescue_gt0_enabled else c_a3_raw):
+                    reason_code = "A3_1D12_RSI_GT0" if a3_rescue_gt0_enabled else "A3_1D12_RSI"
                 elif h_a3:
-                    reason_code = "H_A3_RSI_BAR_B"
+                    reason_code = "H_A3_GT0_BAR_B" if a3_rescue_gt0_enabled else "H_A3_RSI_BAR_B"
                 elif c_vol_raw:
                     reason_code = "VOL_R3D55"
-                else:
+                elif c_vol_slope:
                     reason_code = "A5_VOL_SLOPE"
+                elif c_r2_a1_s05:
+                    reason_code = "R2_A1_S05"
+                elif c_r2_a1_s14:
+                    reason_code = "R2_A1_S14"
+                elif c_r2_a2_c6:
+                    reason_code = "R2_A2_C6"
+                else:
+                    reason_code = "R2_A4_R2"
             elif bar_blk:
                 passed = False
                 if h_a3:
-                    reason_code = "H_A3_RSI_BAR_B"
+                    reason_code = "H_A3_GT0_BAR_B" if a3_rescue_gt0_enabled else "H_A3_RSI_BAR_B"
                 elif h_vol:
                     reason_code = "H_VOL_BAR_B"
                 elif c_rm1_s2:
                     reason_code = "RM1_S2_VOL_ATR"
+                elif c_r2_a2_v5:
+                    reason_code = "R2_A2_V5"
                 elif c_a1_r2:
                     reason_code = "A1_R2"
-                else:
+                elif c_btc_v2:
                     reason_code = "BTC_BLEED_V2"
+                else:
+                    reason_code = "POST_EXIT_CD12H"
             elif now_ms <= cd_until_ms:
                 passed = False
                 reason_code = "SIG_CD_12H"
@@ -1132,6 +1497,8 @@ def evaluate_live_omega4_entry(
         prev_rsn_sk = st.get("last_reason") if is_primary_o4 else st_sk.get("last_reason")
         is_new_or_changed = (sym_u not in _LIVE_STATE) or (sk_u not in by_strat) or (prev_rsn_sk != reason_code) or is_real_block
         st["a3_latched_at_ms"] = a3_latched_at
+        if a3_rescue_gt0_enabled:
+            st["a3_gt0_latched_at_ms"] = a3_gt0_latched_at
         st["vol_latched_at_ms"] = vol_latched_at
         st_sk.update({
             "cd_until_ms": cd_until_ms,
@@ -1184,21 +1551,25 @@ def evaluate_live_omega4_entry(
         )
 
     cd_rem_min = round(max(0.0, (cd_until_ms - now_ms) / 60_000.0), 1) if cd_until_ms > now_ms else 0.0
+    post_cd_rem_min = round(max(0.0, (post_exit_cd_until_ms - now_ms) / 60_000.0), 1) if post_exit_cd_until_ms > now_ms else 0.0
     detail = {
         "strategy_key": sk_u,
         "passed": passed,
         "reason_code": reason_code,
         "ex4_exempt": ex4_exempt,
-        "bar_b_a3_latched": bool(a3_latched_at > 0 and (now_ms - a3_latched_at) <= 48 * 3_600_000),
+        "bar_b_a3_latched": bool((a3_gt0_latched_at if a3_rescue_gt0_enabled else a3_latched_at) > 0 and (now_ms - (a3_gt0_latched_at if a3_rescue_gt0_enabled else a3_latched_at)) <= 48 * 3_600_000),
         "bar_b_vol_latched": bool(vol_latched_at > 0 and (now_ms - vol_latched_at) <= 6 * 3_600_000),
         "sig_cd_active": bool(now_ms <= cd_until_ms),
         "sig_cd_until_ms": cd_until_ms if cd_until_ms > now_ms else None,
         "sig_cd_remaining_min": cd_rem_min,
         "sig_cd_armed_now": cd_armed_now,
+        "post_exit_cd_active": post_exit_cd_active,
+        "post_exit_cd_until_ms": post_exit_cd_until_ms if post_exit_cd_until_ms > now_ms else None,
+        "post_exit_cd_remaining_min": post_cd_rem_min,
         "clauses": {
             "A1_R2": c_a1_r2,
             "A1_R3": c_a1_r3,
-            "A3_1D12_RSI_RAW": c_a3_raw,
+            "A3_1D12_RSI_RAW": c_a3_gt0_raw if a3_rescue_gt0_enabled else c_a3_raw,
             "H_A3_RSI": h_a3,
             "VOL_R3D55_RAW": c_vol_raw,
             "H_VOL_R3D55": h_vol,
@@ -1208,6 +1579,12 @@ def evaluate_live_omega4_entry(
             "EX4_EXEMPT": ex4_exempt,
             "RM1_A1_ADX_RU6H": c_rm1_a1,
             "RM1_S2_VOL_ATR": c_rm1_s2,
+            "R2_A1_S05": c_r2_a1_s05,
+            "R2_A1_S14": c_r2_a1_s14,
+            "R2_A2_C6": c_r2_a2_c6,
+            "R2_A4_R2": c_r2_a4_r2,
+            "R2_A2_V5": c_r2_a2_v5,
+            "POST_EXIT_CD12H": post_exit_cd_active,
         },
         "metrics": {
             "ppdd_level": ppdd_lvl,
@@ -1226,6 +1603,7 @@ def evaluate_live_omega4_entry(
             "adx_1h_closed": round(adx_1h_closed_val, 2) if adx_1h_closed_val is not None else None,
             "atr1h_closed_pct": round(atr1h_closed_pct, 3) if atr1h_closed_pct is not None else None,
             "ru6h_pct": round(ru6h_pct_val, 2) if ru6h_pct_val is not None else None,
+            **r2_metrics,
         },
     }
     return passed, detail
@@ -1247,12 +1625,14 @@ def _build_strategy_snapshot_from_state(
         if sub is not None:
             tracked_sk += 1
             cd_u = int(sub.get("cd_until_ms") or (st.get("cd_until_ms") if is_primary else 0) or 0)
-            if cd_u > now_ms:
+            pe_cd_u = int(sub.get("post_exit_cd_until_ms") or 0)
+            eff_cd_u = max(cd_u, pe_cd_u)
+            if eff_cd_u > now_ms:
                 active_cds.append({
                     "symbol": sym,
-                    "cd_until_ms": cd_u,
-                    "remaining_min": round((cd_u - now_ms) / 60_000.0, 1),
-                    "last_reason": sub.get("last_reason"),
+                    "cd_until_ms": eff_cd_u,
+                    "remaining_min": round((eff_cd_u - now_ms) / 60_000.0, 1),
+                    "last_reason": (sub.get("post_exit_cd_reason") or "POST_EXIT_CD12H") if pe_cd_u >= cd_u and pe_cd_u > now_ms else sub.get("last_reason"),
                 })
             blk_rsn = str(sub.get("last_block_reason") or (st.get("last_block_reason") if is_primary else "") or "")
             blk_ms = int(sub.get("last_block_ms") or (st.get("last_block_ms") if is_primary else 0) or 0)
@@ -1315,5 +1695,6 @@ def get_omega4_live_status_snapshot(strategy_key: Optional[str] = None) -> Dict[
             "titan_omega4_v1": _build_strategy_snapshot_from_state(snapshot_copy, "titan_omega4_v1", now_ms),
             "titan_omega_rsi3d_v1": _build_strategy_snapshot_from_state(snapshot_copy, "titan_omega_rsi3d_v1", now_ms),
             "rm1_omega_v1": _build_strategy_snapshot_from_state(snapshot_copy, "rm1_omega_v1", now_ms),
+            "rm1_omega_v2": _build_strategy_snapshot_from_state(snapshot_copy, "rm1_omega_v2", now_ms),
         }
     return main

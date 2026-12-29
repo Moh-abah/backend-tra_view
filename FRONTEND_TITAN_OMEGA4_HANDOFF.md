@@ -275,3 +275,58 @@
 | `omega4_rm1_s2_rvol_max` / `omega4_rm1_s2_atr1h_min` | `number` | `1.30` / `2.80` | `1.30` / `2.80` | عتبتا درع `S2` |
 | `omega4_e2_tier1_arm_mfe_pct` / `omega4_e2_tier1_lock_sl_pct` | `number \| null` | `null` / `null` | `14.0` / `6.0` | الطبقة الأولى الاختيارية لقاع الربح `E2` (`+14% → +6%`) قبل الطبقة الثانية (`+18% → +10%`) |
 
+---
+
+## 8️⃣ الإضافة الجديدة المعتمدة حيّاً (2026-12-29): `🏆 RM1-OMEGA V2` (`rm1_omega_v2`) — مع إيقاف وأرشفة `rm1_omega_v1` دون أي تعديل عليها
+
+> **النتيجة المُثبَتة على `BacktestEngine` المتسلسل الحقيقي (`65/65` عملة × `403.6` يوم · مركز واحد `1.0×`):**
+> **`+1,496.01%` صافي** (`+323.95%` فوق `rm1_omega_v1` و`+810.66%` فوق `RM1-p25 V2`!) · **`637` صفقة** (`WR 59.50%`!) · **`PF 2.694 / 2.481`** · **`57 / 38` صاروخ (`+2/+3` مُنقَذة!)** · **`54 / 65` عملة رابحة (`47W/17L`)** · **`147.5` يوم بالسوق (`-24.7` يوم)** · **محفظة `S20c`: `+83.01%` / `1h-MTM MDD 7.13%` / `Calmar 11.64 (2.42×!)` / `Sharpe 3.00`**.
+> *(إيقاف `rm1_omega_v1` ينطبق على الدخولات الجديدة فقط؛ تبقى معادلاتها وقالب الباك-تست الخاص بها كما هما `100%` بلا أي تعديل، وتستمر مراكزها المفتوحة في تلقي كامل إشارات الخروج وإدارة المخاطرة تلقائياً حتى إغلاقها الطبيعي! كما تبقى `🏆 TITAN-OMEGA_5A` و`🔥 TITAN-OMEGA-RSI3D` و`RM1-p25 V2` و`⚡ TITAN-SCALP 3/4` عاملة ومعزولة بلا مساس.)*
+
+### أ) بطاقة الاستراتيجية الحية الجديدة (`GET /api/v1/exec/strategies`):
+| الحقل | القيمة الرسمية |
+| :--- | :--- |
+| `strategy_key` | `rm1_omega_v2` |
+| `radar_label` | `RADAR-RM1-OMEGA-V2` |
+| `display_name` | `🏆 RM1-OMEGA V2 (+1,496.01% · WR 59.5% · PF 2.69 · Calmar 11.64)` |
+| `short_name` | `🏆 RM1-OMEGA V2` |
+| `engine` | `macd_matrix_v3` |
+| `entry_variant` | `rm1_omega_v2` |
+| `max_open_positions` / `quote_per_order` | `null` (ترث الإعدادات العامة تلقائياً، وقابلة للتخصيص عبر `PATCH /api/v1/exec/strategies/rm1_omega_v2`) |
+| `risk_profile.e2_profit_floor_enabled` | `true` · **3 طبقات تصاعدية:** `+14% → +6%` ثم `+18% → +10%` ثم **الطبقة الثالثة الجديدة `+20% → +12%`** (`e2_tier3_arm_mfe_pct: 20.0`, `e2_tier3_lock_sl_pct: 12.0`) |
+| `risk_profile.e1_zombie_exit_enabled` | `true` · `e1_min_hours: 18.0`, `e1_max_mfe_pct: 3.5`, `e1_max_pnl_pct: -2.0` |
+| `risk_profile.csl_btc_enabled` | `true` · `csl_btc4h_min: 0.5`, `csl_max_mfe_pct: 5.0`, `csl_max_pnl_pct: -5.0` (وقف خسارة مشروط قبل `TP1`) |
+| `risk_profile.post_exit_cd_hours` | `12.0` (تهدئة 12 ساعة للعملة بعد خروج `E1` أو `CSL_BTC05_50` مستقلة لهذه الاستراتيجية) |
+
+### ب) حالة `RM1-OMEGA V2` الحية في `GET /api/v1/exec/omega4-status` و`risk_state`:
+- يُرجع `GET /api/v1/exec/omega4-status` الآن **`data.strategies.rm1_omega_v2`** إلى جانب `titan_omega4_v1` و`titan_omega_rsi3d_v1` و`rm1_omega_v1` (كما يدعم `?strategy_key=rm1_omega_v2` مباشرةً).
+- داخل `risk_state` للمراكز المفتوحة:
+  - **`e2_tier_active`** يدعم الآن المستوى `3` (`0` غير مسلّح · `1` قاع `+6%` · `2` قاع `+10%` · **`3` قاع `+12%` بعد `+20%`**).
+  - **`entry_btc_ret_4h`** (`number | null`): لقطة عائد البيتكوين `4h` لحظة فتح الصفقة (تُستخدم لدرع `CSL_BTC05_50`).
+  - **`csl_btc_triggered_at`** (`ISO string | undefined`): ختم تنفيذ خروج `CSL_BTC05_50`.
+- أكواد الحجب والخروج الجديدة الخاصة بـ `RM1-OMEGA V2` (لشارات التتبع وجدول الصفقات المرفوضة):
+
+| الكود (`reason_code` / `exit_reason`) | التسمية العربية المقترحة في الواجهة | اللون المقترح |
+| :--- | :--- | :---: |
+| `A3_1D12_RSI_GT0` / `H_A3_GT0_BAR_B` | حارس موجة يومية مع إنقاذ كسر PPDD الفوري (`RESCUE`) | `#F59E0B` |
+| `R2_A1_S05` | تراجع أسبوعي `<-8%` مع ميل `EMA20 4h < +2.5%` (`12س CD`) | `#EF4444` |
+| `R2_A1_S14` | هبوط زخم `ADX 1d` مع قرب `EMA20 1h` (`12س CD`) | `#DC2626` |
+| `R2_A2_C6` | ضغط بولينجر `1h <= 7.2%` مع تراجع `6س <= -0.75%` (`12س CD`) | `#EA580C` |
+| `R2_A4_R2` | بيتكوين `72س < +1%` + ذيل علوي يومي `> 20%` (`12س CD`) | `#8B5CF6` |
+| `R2_A2_V5` | سيولة `1h <= 0.90×` مع صعود `1س <= 1%` (حجب لحظي `0h CD`) | `#EC4899` |
+| `POST_EXIT_CD12H` | تهدئة ما بعد الخروج (`12س` بعد `E1` أو `CSL`) | `#6366F1` |
+| `CSL_BTC05_50` / `csl_btc_exit` | وقف خسارة مشروط قبل `TP1` (`BTC4h > +0.5%` و`PnL <= -5%`) | `#E11D48` |
+| `OMEGA E2 Profit Floor (+12%)` | قاع حماية الأرباح `E2` — الطبقة الثالثة (`+12%` بعد `+20%`) | `#059669` |
+
+### ج) قالب الباك-تست وحقول الكونفيق الإضافية (`GET /api/v1/strategies/presets` → `id: "rm1_omega_v2"`):
+| المفتاح في `BacktestConfig` | النوع | الافتراضي | القيمة في `rm1_omega_v2` | الوصف |
+| :--- | :---: | :---: | :---: | :--- |
+| `omega4_rm1_v2_rescue_a3_gt0` | `boolean` | `false` | `true` | وضع إنقاذ الصواريخ `RESCUE` لـ `H_A3` (`age_ppdd > 0` + إلغاء `A1_R2/A1_R3`) |
+| `omega4_rm1_v2_r2_enabled` | `boolean` | `false` | `true` | المفتاح الرئيسي لدروع الجولة الثانية الخمسة |
+| `omega4_r2_a1_s05_enabled` / `omega4_r2_a1_s14_enabled` / `omega4_r2_a2_c6_enabled` / `omega4_r2_a4_r2_enabled` / `omega4_r2_a2_v5_enabled` | `boolean` | `true` | `true` | مفاتيح تحكم مستقلة لكل درع من الدروع الخمسة عند تفعيل `r2_enabled` |
+| `omega4_e2_tier3_arm_mfe_pct` / `omega4_e2_tier3_lock_sl_pct` | `number \| null` | `null` / `null` | `20.0` / `12.0` | الطبقة الثالثة لقاع الربح `E2` (`+20% → +12%`) |
+| `omega4_csl_btc_enabled` | `boolean` | `false` | `true` | وقف الخسارة المشروط قبل `TP1` (`CSL_BTC05_50`) |
+| `omega4_csl_btc4h_min` / `omega4_csl_max_mfe_pct` / `omega4_csl_max_pnl_pct` | `number` | `0.5` / `5.0` / `-5.0` | `0.5` / `5.0` / `-5.0` | عتبات `CSL_BTC05_50` |
+| `omega4_post_exit_cd_hours` | `number` | `0.0` | `12.0` | مدة التهدئة بعد خروج `E1` أو `CSL` بالساعات |
+
+

@@ -683,12 +683,26 @@ class ExecSupervisor:
                 )).scalar_one_or_none()
             if t["side"] == "BUY":
                 if position is None:
+                    _entry_b4_val = None
+                    try:
+                        from app.services.indicators.omega4_guards import get_live_btc_ret_4h_pct
+                        _b4_now = get_live_btc_ret_4h_pct()
+                        if _b4_now is not None:
+                            _entry_b4_val = round(float(_b4_now), 4)
+                    except Exception:
+                        _entry_b4_val = None
                     position = ExecPosition(
                         account_id=t["account_id"], mode=t["mode"],
                         symbol=t["symbol"], strategy_key=strat_key,
                         strategy_name=strat_name, status="open",
                         qty=t["qty"], avg_price=t["price"],
                         opened_at=_utcnow(),
+                        risk_state={
+                            "strategy_key": strat_key,
+                            "initial_qty": float(t["qty"]),
+                            "peak_price": float(t["price"]),
+                            "entry_btc_ret_4h": _entry_b4_val,
+                        },
                     )
                     session.add(position)
                     await session.flush()
@@ -1426,10 +1440,20 @@ class ExecSupervisor:
             pos_e2_t1_on = bool(pos_e2_on and _e2_t1_arm_raw is not None and _e2_t1_lock_raw is not None)
             pos_e2_t1_arm_pct = float(_e2_t1_arm_raw) if pos_e2_t1_on else 1e9
             pos_e2_t1_lock_pct = float(_e2_t1_lock_raw) if pos_e2_t1_on else 0.0
+            _e2_t3_arm_raw = rp.get("e2_tier3_arm_mfe_pct")
+            _e2_t3_lock_raw = rp.get("e2_tier3_lock_sl_pct")
+            pos_e2_t3_on = bool(pos_e2_on and _e2_t3_arm_raw is not None and _e2_t3_lock_raw is not None)
+            pos_e2_t3_arm_pct = float(_e2_t3_arm_raw) if pos_e2_t3_on else 1e9
+            pos_e2_t3_lock_pct = float(_e2_t3_lock_raw) if pos_e2_t3_on else 0.0
             pos_e1_on = bool(rp.get("e1_zombie_exit_enabled", False))
             pos_e1_min_h = float(rp.get("e1_min_hours", 24.0) or 24.0)
             pos_e1_max_mfe = float(rp.get("e1_max_mfe_pct", 2.0) or 2.0)
             pos_e1_max_pnl = float(rp.get("e1_max_pnl_pct", -2.5) or -2.5)
+            pos_csl_on = bool(rp.get("csl_btc_enabled", False))
+            pos_csl_btc4h_min = float(rp.get("csl_btc4h_min", 0.5) if rp.get("csl_btc4h_min") is not None else 0.5)
+            pos_csl_max_mfe = float(rp.get("csl_max_mfe_pct", 5.0) or 5.0)
+            pos_csl_max_pnl = float(rp.get("csl_max_pnl_pct", -5.0) if rp.get("csl_max_pnl_pct") is not None else -5.0)
+            pos_post_exit_cd_h = float(rp.get("post_exit_cd_hours", 0.0) or 0.0)
             pos_sn = pos_sn or rp.get("display_name") or pos_sk
 
             client = self.client_for(acc)
@@ -1472,21 +1496,31 @@ class ExecSupervisor:
             pnl_pct = ((float(live_price) / avg_price) - 1.0) * 100.0
             be_locked = bool(rs.get("be_locked") or (pos_be_enabled and len(tp_hits) > 0))
             be_stop_price = round(avg_price * (1.0 + pos_be_offset / 100.0), 10) if be_locked else None
-            # ✅ TITAN-OMEGA_4 / RM1-OMEGA: تسليح قاع الربح E2 (طبقة واحدة 18→9 أو طبقتان 14→6 و 18→10) بالقمة السابقة حصراً!
+            # ✅ TITAN-OMEGA_4 / RM1-OMEGA V1/V2: تسليح قاع الربح E2 (طبقة أو طبقتان أو 3 طبقات +20→+12%) بالقمة السابقة حصراً!
             _prev_e2_tier = int(rs.get("e2_tier_active") or (2 if rs.get("e2_floor_armed") else 0))
+            _e2_t3_prior = bool(pos_e2_t3_on and (_prev_e2_tier >= 3 or prev_peak_price >= avg_price * (1.0 + pos_e2_t3_arm_pct / 100.0)))
             _e2_t2_prior = bool(_prev_e2_tier >= 2 or (pos_e2_on and prev_peak_price >= avg_price * (1.0 + pos_e2_arm_pct / 100.0)))
             _e2_t1_prior = bool(pos_e2_t1_on and (_prev_e2_tier >= 1 or prev_peak_price >= avg_price * (1.0 + pos_e2_t1_arm_pct / 100.0)))
-            e2_armed_prior = bool(_e2_t2_prior or _e2_t1_prior)
+            e2_armed_prior = bool(_e2_t3_prior or _e2_t2_prior or _e2_t1_prior)
+            _e2_t3_now = bool(pos_e2_t3_on and (_e2_t3_prior or peak_price >= avg_price * (1.0 + pos_e2_t3_arm_pct / 100.0)))
             _e2_t2_now = bool(_e2_t2_prior or (pos_e2_on and peak_price >= avg_price * (1.0 + pos_e2_arm_pct / 100.0)))
             _e2_t1_now = bool(pos_e2_t1_on and (_e2_t1_prior or peak_price >= avg_price * (1.0 + pos_e2_t1_arm_pct / 100.0)))
-            e2_armed_now = bool(_e2_t2_now or _e2_t1_now)
-            e2_tier_now = 2 if _e2_t2_now else (1 if _e2_t1_now else 0)
+            e2_armed_now = bool(_e2_t3_now or _e2_t2_now or _e2_t1_now)
+            e2_tier_now = 3 if _e2_t3_now else (2 if _e2_t2_now else (1 if _e2_t1_now else 0))
             # سعر الحماية الفعّال للفحص على النبضة الحالية يستخدم الطبقة المُسلَّحة سابقاً حصراً (صفر استشراف!)
-            _e2_eff_lock_pct = pos_e2_lock_pct if _e2_t2_prior else (pos_e2_t1_lock_pct if _e2_t1_prior else None)
-            _e2_eff_arm_pct = pos_e2_arm_pct if _e2_t2_prior else (pos_e2_t1_arm_pct if _e2_t1_prior else None)
+            _e2_eff_lock_pct = (
+                pos_e2_t3_lock_pct if _e2_t3_prior else (pos_e2_lock_pct if _e2_t2_prior else (pos_e2_t1_lock_pct if _e2_t1_prior else None))
+            )
+            _e2_eff_arm_pct = (
+                pos_e2_t3_arm_pct if _e2_t3_prior else (pos_e2_arm_pct if _e2_t2_prior else (pos_e2_t1_arm_pct if _e2_t1_prior else None))
+            )
             e2_floor_price_check = round(avg_price * (1.0 + _e2_eff_lock_pct / 100.0), 10) if _e2_eff_lock_pct is not None else None
-            _e2_disp_lock = pos_e2_lock_pct if _e2_t2_now else (pos_e2_t1_lock_pct if _e2_t1_now else None)
+            _e2_disp_lock = (
+                pos_e2_t3_lock_pct if _e2_t3_now else (pos_e2_lock_pct if _e2_t2_now else (pos_e2_t1_lock_pct if _e2_t1_now else None))
+            )
             e2_floor_price = round(avg_price * (1.0 + _e2_disp_lock / 100.0), 10) if _e2_disp_lock is not None else None
+            _entry_btc_r4_raw = rs.get("entry_btc_ret_4h")
+            _entry_btc_r4 = float(_entry_btc_r4_raw) if _entry_btc_r4_raw is not None else None
             _elapsed_h = 0.0
             if getattr(pos, "opened_at", None) is not None:
                 try:
@@ -1648,6 +1682,21 @@ class ExecSupervisor:
                     float(live_price),
                     "e1_zombie_triggered_at",
                 )
+            elif (
+                pos_csl_on
+                and not be_locked
+                and _entry_btc_r4 is not None
+                and _entry_btc_r4 > pos_csl_btc4h_min
+                and _peak_mfe_pct < (pos_csl_max_mfe - 1e-6)
+                and pnl_pct <= pos_csl_max_pnl
+                and not rs.get("csl_btc_triggered_at")
+            ):
+                _protective_exit = (
+                    "csl_btc_exit",
+                    f"وقف خسارة مشروط CSL_BTC05_50 (BTC4h={_entry_btc_r4:+.2f}% · PnL<={pos_csl_max_pnl:g}%) [{pos_sn}]",
+                    float(live_price),
+                    "csl_btc_triggered_at",
+                )
 
             if _protective_exit is not None:
                 _src_kind, _lbl_ar, _ref_px, _flag_key = _protective_exit
@@ -1671,6 +1720,15 @@ class ExecSupervisor:
                             "position_id": int(pos.id),
                         })
                         logger.info("🛡️ %s: %s @ %.6g → أمر %s (%s)", _lbl_ar, pos.symbol, live_price, order.id, order.status)
+                        if _src_kind in ("e1_zombie_exit", "csl_btc_exit") and pos_post_exit_cd_h > 0.0:
+                            try:
+                                from app.services.indicators.omega4_guards import arm_live_omega4_post_exit_cd
+                                arm_live_omega4_post_exit_cd(
+                                    pos.symbol, pos_sk, hours=pos_post_exit_cd_h,
+                                    reason=f"POST_EXIT_{_src_kind.upper()}",
+                                )
+                            except Exception:
+                                logger.debug("post-exit CD arm skipped", exc_info=True)
                         await notify(
                             "exec", _src_kind, "warn",
                             f"🛡️ إغلاق {_lbl_ar}: {pos.symbol}",

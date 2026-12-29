@@ -3008,7 +3008,8 @@ class BacktestEngine:
         _omega4_cd_ms: int = int(round(float(getattr(config, "omega4_sig_cd_hours", 12.0) or 12.0) * 3_600_000.0))
         _omega4_cd_until_ms: int = -10**18
         _omega4_e1_on: bool = bool(getattr(config, "omega4_e1_zombie_enabled", False))
-        _omega4_e1_min_min: float = float(getattr(config, "omega4_e1_min_hours", 24.0) or 24.0) * 60.0
+        _omega4_e1_min_h_val: float = float(getattr(config, "omega4_e1_min_hours", 24.0) or 24.0)
+        _omega4_e1_min_min: float = _omega4_e1_min_h_val * 60.0
         _omega4_e1_max_mfe: float = float(getattr(config, "omega4_e1_max_mfe_pct", 2.0) or 2.0)
         _omega4_e1_max_pnl: float = float(getattr(config, "omega4_e1_max_pnl_pct", -2.5) or -2.5)
         _omega4_e2_on: bool = bool(getattr(config, "omega4_e2_profit_floor_enabled", False))
@@ -3021,6 +3022,20 @@ class BacktestEngine:
         _omega4_e2_t1_arm_mult: float = (1.0 + float(_o4_e2_t1_arm_raw) / 100.0) if _omega4_e2_t1_on else 1e9
         _omega4_e2_t1_lock_mult: float = (1.0 + float(_o4_e2_t1_lock_raw) / 100.0) if _omega4_e2_t1_on else 0.0
         _omega4_e2_t1_lock_pct_lbl: float = float(_o4_e2_t1_lock_raw) if _omega4_e2_t1_on else 0.0
+        _o4_e2_t3_arm_raw = getattr(config, "omega4_e2_tier3_arm_mfe_pct", None)
+        _o4_e2_t3_lock_raw = getattr(config, "omega4_e2_tier3_lock_sl_pct", None)
+        _omega4_e2_t3_on: bool = bool(_omega4_e2_on and _o4_e2_t3_arm_raw is not None and _o4_e2_t3_lock_raw is not None)
+        _omega4_e2_t3_arm_mult: float = (1.0 + float(_o4_e2_t3_arm_raw) / 100.0) if _omega4_e2_t3_on else 1e9
+        _omega4_e2_t3_lock_mult: float = (1.0 + float(_o4_e2_t3_lock_raw) / 100.0) if _omega4_e2_t3_on else 0.0
+        _omega4_e2_t3_lock_pct_lbl: float = float(_o4_e2_t3_lock_raw) if _omega4_e2_t3_on else 0.0
+        _omega4_csl_on: bool = bool(getattr(config, "omega4_csl_btc_enabled", False))
+        _omega4_csl_btc4h_min: float = float(getattr(config, "omega4_csl_btc4h_min", 0.5) if getattr(config, "omega4_csl_btc4h_min", None) is not None else 0.5)
+        _omega4_csl_max_mfe: float = float(getattr(config, "omega4_csl_max_mfe_pct", 5.0) or 5.0)
+        _omega4_csl_max_pnl: float = float(getattr(config, "omega4_csl_max_pnl_pct", -5.0) if getattr(config, "omega4_csl_max_pnl_pct", None) is not None else -5.0)
+        _omega4_post_exit_cd_ms: int = int(round(float(getattr(config, "omega4_post_exit_cd_hours", 0.0) or 0.0) * 3_600_000.0))
+        _omega4_post_exit_cd_until_ms: int = -10**18
+        _omega4_entry_btc_r4: float = float("nan")
+        _o4_r2_on: bool = bool(getattr(config, "omega4_rm1_v2_r2_enabled", False))
         if _omega4_guards_on and len(data) > 0:
             try:
                 from app.services.indicators.omega4_guards import build_backtest_omega4_bundle
@@ -3029,10 +3044,11 @@ class BacktestEngine:
                 _o4_btc_open_ms = None
                 _o4_btc_c = None
                 try:
+                    _btc_warm_days = 5 if (_o4_r2_on or _omega4_csl_on) else 3
                     _o4_btc_df = await self.data_service.get_historical_data(
                         symbol="BTCUSDT",
                         timeframe="15m",
-                        start_date=data.index[0] - timedelta(days=3),
+                        start_date=data.index[0] - timedelta(days=_btc_warm_days),
                         end_date=data.index[-1] + timedelta(hours=1),
                         market="crypto",
                     )
@@ -3051,14 +3067,31 @@ class BacktestEngine:
                     except Exception:
                         _o4_3d_rows = None
                 _o4_1h_rows = None
-                if bool(getattr(config, "omega4_rm1_a1_enabled", False)) or bool(getattr(config, "omega4_rm1_s2_enabled", False)):
+                _o4_4h_rows = None
+                _o4_1d_rows = None
+                _need_o4_tfs: List[str] = []
+                if bool(getattr(config, "omega4_rm1_a1_enabled", False)) or bool(getattr(config, "omega4_rm1_s2_enabled", False)) or _o4_r2_on:
                     _o4_1h_rows = (_mm_htf_ctx or {}).get("1h")
                     if not _o4_1h_rows:
-                        try:
-                            _o4_1h_ctx = await self._fetch_macd_matrix_htf_candles(symbol, config, ["1h"])
-                            _o4_1h_rows = (_o4_1h_ctx or {}).get("1h")
-                        except Exception:
-                            _o4_1h_rows = None
+                        _need_o4_tfs.append("1h")
+                if _o4_r2_on:
+                    _o4_4h_rows = (_mm_htf_ctx or {}).get("4h")
+                    if not _o4_4h_rows:
+                        _need_o4_tfs.append("4h")
+                    _o4_1d_rows = (_mm_htf_ctx or {}).get("1d")
+                    if not _o4_1d_rows:
+                        _need_o4_tfs.append("1d")
+                if _need_o4_tfs:
+                    try:
+                        _o4_htf_extra = await self._fetch_macd_matrix_htf_candles(symbol, config, _need_o4_tfs)
+                        if not _o4_1h_rows:
+                            _o4_1h_rows = (_o4_htf_extra or {}).get("1h")
+                        if not _o4_4h_rows:
+                            _o4_4h_rows = (_o4_htf_extra or {}).get("4h")
+                        if not _o4_1d_rows:
+                            _o4_1d_rows = (_o4_htf_extra or {}).get("1d")
+                    except Exception:
+                        pass
                 _o4_df_ind = full_calculated_data if full_calculated_data is not None else data
                 _o4_ppdd_on = (
                     pd.to_numeric(_o4_df_ind["ind_ppdd_gate_on"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64) > 0.5
@@ -3100,12 +3133,21 @@ class BacktestEngine:
                     bar_b_hysteresis_enabled=bool(getattr(config, "omega4_bar_b_hysteresis_enabled", True)),
                     l_arr=np.asarray(low_prices, dtype=np.float64),
                     htf_1h_rows=_o4_1h_rows,
+                    htf_4h_rows=_o4_4h_rows,
+                    htf_1d_rows=_o4_1d_rows,
                     rm1_a1_enabled=bool(getattr(config, "omega4_rm1_a1_enabled", False)),
                     rm1_a1_adx_max=float(getattr(config, "omega4_rm1_a1_adx_max", 34.0) or 34.0),
                     rm1_a1_ru6h_min=float(getattr(config, "omega4_rm1_a1_ru6h_min", 12.0) or 12.0),
                     rm1_s2_enabled=bool(getattr(config, "omega4_rm1_s2_enabled", False)),
                     rm1_s2_rvol_max=float(getattr(config, "omega4_rm1_s2_rvol_max", 1.30) or 1.30),
                     rm1_s2_atr1h_min=float(getattr(config, "omega4_rm1_s2_atr1h_min", 2.80) or 2.80),
+                    a3_rescue_gt0_enabled=bool(getattr(config, "omega4_rm1_v2_rescue_a3_gt0", False)),
+                    r2_enabled=_o4_r2_on,
+                    r2_a1_s05_enabled=bool(getattr(config, "omega4_r2_a1_s05_enabled", True)),
+                    r2_a1_s14_enabled=bool(getattr(config, "omega4_r2_a1_s14_enabled", True)),
+                    r2_a2_c6_enabled=bool(getattr(config, "omega4_r2_a2_c6_enabled", True)),
+                    r2_a4_r2_enabled=bool(getattr(config, "omega4_r2_a4_r2_enabled", True)),
+                    r2_a2_v5_enabled=bool(getattr(config, "omega4_r2_a2_v5_enabled", True)),
                 )
                 _mm_export_series["ind_omega4_blocked"] = [1.0 if bool(x) else 0.0 for x in _omega4_bundle["bar_blocked"]]
                 _mm_export_series["ind_omega4_b1_vr"] = [round(float(x), 3) if np.isfinite(x) else None for x in _omega4_bundle["b1_vr"]]
@@ -4159,12 +4201,27 @@ class BacktestEngine:
                     _e1_c_prev = float(close_prices[i - 1])
                     if _e1_mfe_pct < _omega4_e1_max_mfe and ((_e1_c_prev / entry_price) - 1.0) * 100.0 <= _omega4_e1_max_pnl:
                         _e1_zombie_exit_trig = True
+            _csl_btc_exit_trig = False
+            if (
+                _omega4_csl_on
+                and not (exit_signal_triggered or _mm_exit_trig or _pdd_exit_trig or _e1_zombie_exit_trig)
+                and current_state == 'LONG'
+                and i > 0
+                and entry_price > 0.0
+                and np.isfinite(_omega4_entry_btc_r4)
+                and _omega4_entry_btc_r4 > _omega4_csl_btc4h_min
+            ):
+                _csl_mfe_pct = ((trail_peak / entry_price) - 1.0) * 100.0 if trail_peak > 0.0 else 0.0
+                _csl_c_prev = float(close_prices[i - 1])
+                if _csl_mfe_pct < (_omega4_csl_max_mfe - 1e-6) and ((_csl_c_prev / entry_price) - 1.0) * 100.0 <= _omega4_csl_max_pnl:
+                    _csl_btc_exit_trig = True
             should_close_position = (
                 (target_state != 'NEUTRAL' and current_state != 'NEUTRAL' and current_state != target_state)
                 or exit_signal_triggered
                 or _mm_exit_trig
                 or _pdd_exit_trig
                 or _e1_zombie_exit_trig
+                or _csl_btc_exit_trig
             )
             # ✅ SMART-EXIT1 — الرئيسي الرابح لا يُغلق بإشارة «الخاسر فقط»
             # (الانعكاس يحتفظ بدلالته الكاملة). الإضافية الخاسرة تُغلق في
@@ -4204,9 +4261,13 @@ class BacktestEngine:
                             "PDD MACD Exit"
                             if _pdd_exit_trig
                             else (
-                                "OMEGA4 E1 Zombie Exit (24h)"
+                                (f"OMEGA4 E1 Zombie Exit ({_omega4_e1_min_h_val:g}h)")
                                 if _e1_zombie_exit_trig
-                                else f"Signal Reversal: {target_state}"
+                                else (
+                                    "CSL_BTC05_50"
+                                    if _csl_btc_exit_trig
+                                    else f"Signal Reversal: {target_state}"
+                                )
                             )
                         )
                     )
@@ -4239,6 +4300,21 @@ class BacktestEngine:
                     pnl_gross = _sp_tot_ex[0]
                     pnl_percentage = _sp_tot_ex[1]
                 
+                # ✅ RM1-OMEGA V2: تسليح تهدئة ما بعد الخروج (12س) عند الإغلاق بـ E1 أو CSL_BTC05_50
+                if (
+                    _omega4_post_exit_cd_ms > 0
+                    and _omega4_ts_ms is not None
+                    and not (exit_signal_triggered or _mm_exit_trig or _pdd_exit_trig)
+                    and (_e1_zombie_exit_trig or _csl_btc_exit_trig)
+                ):
+                    _pe_ci = max(0, i - 1)
+                    if _pe_ci < len(_omega4_ts_ms):
+                        _omega4_post_exit_cd_until_ms = max(
+                            _omega4_post_exit_cd_until_ms,
+                            int(_omega4_ts_ms[_pe_ci]) + _omega4_post_exit_cd_ms,
+                        )
+                _omega4_entry_btc_r4 = float("nan")
+
                 # تصفير الحالة
                 current_state = 'NEUTRAL'
                 trade_id = None
@@ -4720,6 +4796,8 @@ class BacktestEngine:
                         _o4_block_code = _omega4_bundle["reason_code"][_o4_sig_idx] or "RAW_NONBTC"
                     elif bool(_omega4_bundle["bar_blocked"][_o4_sig_idx]):
                         _o4_block_code = _omega4_bundle["reason_code"][_o4_sig_idx] or "BAR_BLOCKED"
+                    elif _omega4_post_exit_cd_ms > 0 and _o4_now_ms <= _omega4_post_exit_cd_until_ms:
+                        _o4_block_code = "POST_EXIT_CD12H"
                     elif _omega4_sig_cd_on and _o4_now_ms <= _omega4_cd_until_ms:
                         _o4_block_code = "SIG_CD_12H"
                     if _o4_block_code is not None:
@@ -4783,6 +4861,15 @@ class BacktestEngine:
 
                 # ✅ R55 — قمة التريلينق تبدأ من سعر تنفيذ الدخول
                 trail_peak = entry_price
+                # ✅ RM1-OMEGA V2: حفظ عائد BTC 4h عند شمعة إشارة الدخول (i-1) لـ CSL_BTC05_50
+                _omega4_entry_btc_r4 = float("nan")
+                if _omega4_csl_on and _omega4_bundle is not None:
+                    _en_b4_arr = _omega4_bundle.get("btc_ret_4h_r2")
+                    if _en_b4_arr is None:
+                        _en_b4_arr = _omega4_bundle.get("btc_ret_4h")
+                    _en_b4_idx = max(0, i - 1)
+                    if _en_b4_arr is not None and _en_b4_idx < len(_en_b4_arr):
+                        _omega4_entry_btc_r4 = float(_en_b4_arr[_en_b4_idx])
 
                 current_state = target_state
                 trade_id = str(uuid.uuid4())
@@ -5027,10 +5114,16 @@ class BacktestEngine:
                     if _main_step_sl is not None and (_eff_sl is None or _main_step_sl > _eff_sl):
                         _eff_sl = _main_step_sl
                         _is_step_sl = True
-                    # ✅ TITAN-OMEGA_4 / RM1-OMEGA: قاع حماية الأرباح E2 (طبقة واحدة أو طبقتان 14→+6% و 18→+10%) بالقمة السابقة حصراً!
+                    # ✅ TITAN-OMEGA_4 / RM1-OMEGA V1/V2: قاع حماية الأرباح E2 (طبقة، طبقتان 14→6 و 18→10، أو 3 طبقات +20→12%) بالقمة السابقة حصراً!
                     _e2_hit_lbl = _omega4_e2_lock_pct_lbl
                     if _omega4_e2_on and entry_price > 0.0:
-                        if trail_peak >= entry_price * _omega4_e2_arm_mult:
+                        if _omega4_e2_t3_on and trail_peak >= entry_price * _omega4_e2_t3_arm_mult:
+                            _e2_floor_sl = entry_price * _omega4_e2_t3_lock_mult
+                            if _eff_sl is None or _e2_floor_sl > _eff_sl:
+                                _eff_sl = _e2_floor_sl
+                                _is_e2_floor_sl = True
+                                _e2_hit_lbl = _omega4_e2_t3_lock_pct_lbl
+                        elif trail_peak >= entry_price * _omega4_e2_arm_mult:
                             _e2_floor_sl = entry_price * _omega4_e2_lock_mult
                             if _eff_sl is None or _e2_floor_sl > _eff_sl:
                                 _eff_sl = _e2_floor_sl

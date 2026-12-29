@@ -496,6 +496,14 @@ async def _execute_steps_5_to_8(
         trade.sl_pct = _trail_pct
         trade.tp_price = _tp1_px
         trade.sl_price = _init_trail_px
+        _entry_b4_val = None
+        try:
+            from app.services.indicators.omega4_guards import get_live_btc_ret_4h_pct
+            _b4_now = get_live_btc_ret_4h_pct()
+            if _b4_now is not None:
+                _entry_b4_val = round(float(_b4_now), 4)
+        except Exception:
+            _entry_b4_val = None
         trade.risk_state = {
             "strategy_key": _tsk,
             "strategy_name": _rp.get("display_name") or _tsk,
@@ -503,6 +511,7 @@ async def _execute_steps_5_to_8(
             "initial_qty": float(executed_qty),
             "remaining_qty": float(executed_qty),
             "peak_price": float(fill_price),
+            "entry_btc_ret_4h": _entry_b4_val,
             "tp_hits": [],
             "partial_tp_levels": _levels,
             "tp_step_sl_enabled": bool(_rp.get("tp_step_sl_enabled", False)),
