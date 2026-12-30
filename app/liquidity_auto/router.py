@@ -32,7 +32,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Query, Request
 from sqlalchemy import func, select
@@ -868,6 +868,7 @@ async def positions_live():
             snap_age_s = None
 
     exchange_positions: Dict[str, Dict[str, Any]] = {}
+    exchange_upnl_direct_sum: Optional[float] = None
     balance_info: Optional[Dict[str, Any]] = None
     served_from: str
     if snap_age_s is not None and snap_age_s <= POSITIONS_SNAPSHOT_MAX_AGE_SEC:
@@ -887,9 +888,15 @@ async def positions_live():
         client = BinanceFuturesClient(api_key, api_secret,
                                       "testnet" if account.is_testnet else "live")
         try:
+            _direct_upnl = 0.0
+            _saw_pos_risk = False
             for p in await client.position_risk():
+                _saw_pos_risk = True
                 if abs(float(p.get("positionAmt", 0.0) or 0.0)) > 0:
                     exchange_positions[str(p.get("symbol"))] = p
+                    _direct_upnl += float(p.get("unRealizedProfit", 0.0) or 0.0)
+            if _saw_pos_risk:
+                exchange_upnl_direct_sum = round(_direct_upnl, 6)
             balance_info = await client.get_balance()
         except Exception as exc:  # noqa: BLE001
             logger.warning("liquidity_auto: جلب المراكز الحية فشل: %s — إرجاع بيانات القاعدة", exc)
@@ -897,11 +904,42 @@ async def positions_live():
             await client.close()
         served_from = "exchange_direct"
 
+    # ✅ MULTI-STRAT-UPNL-FIX1: عدّ الاستراتيجيات المفتوحة لكل (رمز، اتجاه) لمنع
+    # تكرار وإسناد ربح المركز المُجمّع كاملاً على كل صف استراتيجية منفصل.
+    sym_side_counts: Dict[Tuple[str, str], int] = {}
+    for _ot in open_trades:
+        _k = (str(_ot.symbol), str(_ot.side or "LONG").upper())
+        sym_side_counts[_k] = sym_side_counts.get(_k, 0) + 1
+
     positions: List[Dict[str, Any]] = []
     for t in open_trades:
+        side_u = str(t.side or "LONG").upper()
         pos = exchange_positions.get(t.symbol, {})
         mark = float(pos.get("markPrice", 0.0) or 0.0) or t.mark_price
-        u_pnl = float(pos.get("unRealizedProfit", 0.0) or 0.0) or (t.unrealized_pnl_usd or 0.0)
+        ex_upnl = float(pos.get("unRealizedProfit", 0.0) or 0.0)
+        ex_amt = float(pos.get("positionAmt", 0.0) or 0.0)
+        qty = float(t.quantity or 0.0)
+        fill_px = float(t.fill_price or 0.0)
+        multi_on_sym = sym_side_counts.get((str(t.symbol), side_u), 1) > 1
+        qty_differs_from_ex = (
+            abs(ex_amt) > 0.0
+            and qty > 0.0
+            and (abs(abs(ex_amt) - qty) / abs(ex_amt)) > 0.05
+        )
+        if multi_on_sym or qty_differs_from_ex:
+            if mark and fill_px > 0.0 and qty > 0.0:
+                _dir_sign = 1.0 if side_u == "LONG" else -1.0
+                u_pnl = (float(mark) - fill_px) * qty * _dir_sign
+            elif abs(ex_amt) > 0.0 and qty > 0.0 and pos.get("unRealizedProfit") is not None:
+                u_pnl = ex_upnl * (qty / abs(ex_amt))
+            else:
+                u_pnl = float(t.unrealized_pnl_usd or 0.0)
+        else:
+            if pos and pos.get("unRealizedProfit") is not None:
+                u_pnl = ex_upnl
+            else:
+                u_pnl = float(t.unrealized_pnl_usd or 0.0)
+
         positions.append({
             "trade_id": int(t.id),
             "symbol": t.symbol,
@@ -932,16 +970,47 @@ async def positions_live():
             "mfe_pct": t.mfe_pct,
             "mae_pct": t.mae_pct,
             "entry_time_iso": st.ms_to_iso(t.entry_time_ms),
-            "exchange_position_amt": float(pos.get("positionAmt", 0.0) or 0.0),
+            "exchange_position_amt": ex_amt,
             "strategy_key": getattr(t, "strategy_key", None) or "rm1_v2",
             "strategy_name": getattr(t, "strategy_name", None) or "RM1-V2",
             "risk_state": getattr(t, "risk_state", None),
         })
 
+    # ✅ MULTI-STRAT-UPNL-FIX1: إجمالي الربح العائم الحقيقي للمحفظة بدون تكرار الرمز
+    # الأولوية: (1) مجموع positionRisk المباشر في المسار البارد، (2) القيمة المحسوبة في
+    # لقطة المطابقة (تغطي Hedge + Isolated + Cross بدقة)، (3) مجموع المراكز الفريدة
+    # في exchange_positions، (4) مجموع صفقات الاستراتيجيات غير المكررة.
+    if exchange_upnl_direct_sum is not None:
+        portfolio_upnl = exchange_upnl_direct_sum
+    elif isinstance(balance_info, dict) and balance_info.get("unrealized_pnl_usd") is not None:
+        portfolio_upnl = round(float(balance_info.get("unrealized_pnl_usd") or 0.0), 6)
+    elif exchange_positions:
+        portfolio_upnl = round(
+            sum(
+                float(p.get("unRealizedProfit", 0.0) or 0.0)
+                for p in exchange_positions.values()
+                if abs(float(p.get("positionAmt", 0.0) or 0.0)) > 0.0
+            ),
+            6,
+        )
+    else:
+        portfolio_upnl = round(sum(float(p["unrealized_pnl_usd"] or 0.0) for p in positions), 6)
+
+    if isinstance(balance_info, dict):
+        balance_info = dict(balance_info)
+        balance_info["unrealized_pnl_usd"] = portfolio_upnl
+    else:
+        balance_info = {
+            "wallet_usdt": account.last_balance_usdt,
+            "available_usdt": account.last_available_usdt,
+            "unrealized_pnl_usd": portfolio_upnl,
+        }
+
     return ok_data({
         "positions": positions,
         "count": len(positions),
         "balance": balance_info,
+        "total_unrealized_pnl_usd": portfolio_upnl,
         "account_id": int(account.id),
         "account_name": account.name,
         "is_testnet": bool(account.is_testnet),

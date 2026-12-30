@@ -438,6 +438,14 @@ async def reconcile(
                 positions[(str(p.get("symbol")), row_side)] = p
                 snapshot_positions[str(p.get("symbol"))] = p
         out["exchange_positions"] = snapshot_positions  # ✅ QUIET-POLL-V5.1
+        # ✅ MULTI-STRAT-UPNL-FIX1: إرفاق إجمالي الربح العائم الحقيقي للمحفظة (مجموع
+        # المراكز الفريدة المفتوحة بالاتجاهين بلا أي تكرار للرمز) داخل لقطة الرصيد.
+        if isinstance(out.get("balance"), dict):
+            out["balance"] = dict(out["balance"])
+            out["balance"]["unrealized_pnl_usd"] = round(
+                sum(float(p.get("unRealizedProfit", 0.0) or 0.0) for p in positions.values()),
+                6,
+            )
     except Exception as exc:  # noqa: BLE001
         out["errors"].append({"stage": "position_risk", "error": str(exc)})
         await session.commit()
@@ -522,9 +530,21 @@ async def reconcile(
                 mark = float(pos.get("markPrice", 0.0) or 0.0)
                 entry_from_exchange = float(pos.get("entryPrice", 0.0) or 0.0) or trade.fill_price
                 _multi_on_sym = _sym_side_counts.get((trade.symbol, trade.side), 1) > 1
-                if _multi_on_sym and trade.fill_price and trade.quantity:
-                    _dir_sign = 1.0 if trade.side == "LONG" else -1.0
-                    u_pnl = (mark - float(trade.fill_price)) * float(trade.quantity) * _dir_sign
+                _ex_amt_abs = abs(float(pos.get("positionAmt", 0.0) or 0.0))
+                _qty_val = float(trade.quantity or 0.0)
+                _qty_differs = (
+                    _ex_amt_abs > 0.0
+                    and _qty_val > 0.0
+                    and (abs(_ex_amt_abs - _qty_val) / _ex_amt_abs) > 0.05
+                )
+                if _multi_on_sym or _qty_differs:
+                    if mark and trade.fill_price and _qty_val > 0.0:
+                        _dir_sign = 1.0 if trade.side == "LONG" else -1.0
+                        u_pnl = (mark - float(trade.fill_price)) * _qty_val * _dir_sign
+                    elif _ex_amt_abs > 0.0 and _qty_val > 0.0:
+                        u_pnl = float(pos.get("unRealizedProfit", 0.0) or 0.0) * (_qty_val / _ex_amt_abs)
+                    else:
+                        u_pnl = float(pos.get("unRealizedProfit", 0.0) or 0.0)
                 else:
                     u_pnl = float(pos.get("unRealizedProfit", 0.0) or 0.0)
                 pnl_pct = _pnl_pct(trade.side, trade.fill_price or entry_from_exchange, mark)
