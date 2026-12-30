@@ -664,74 +664,79 @@ class ExecSupervisor:
                 return
             pnl = None
             from app.services.strategy.live_registry import strategy_display_name
+            _src_l = str(t.get("source") or "executed").strip().lower()
+            _is_imported_untracked = (_src_l == "imported" or t.get("order_id") is None)
             strat_key = str(t.get("strategy_key") or "rm1_v2")
             strat_name = t.get("strategy_name") or strategy_display_name(strat_key)
-            # ✅ MULTI-STRATEGY-V1: المركز المفتوح يُطابق بالمعرّف الدقيق position_id أو (account_id, symbol, strategy_key)
+            # ✅ WALLET-READONLY-FIX1 (حماية عميقة): أي تعبئة مستوردة/خارجية بلا order_id
+            # ممنوع منعاً باتاً أن تفتح أو تعدّل مركز ExecPosition حي (تمنع نشوء مراكز rm1_v2 وهمية)!
             position = None
-            if t.get("position_id"):
-                position = await session.get(ExecPosition, int(t["position_id"]))
-                if position is not None and position.status != "open":
-                    position = None
-            if position is None:
-                position = (await session.execute(
-                    select(ExecPosition).where(
-                        ExecPosition.account_id == t["account_id"],
-                        ExecPosition.symbol == t["symbol"],
-                        ExecPosition.strategy_key == strat_key,
-                        ExecPosition.status == "open",
-                    ).order_by(ExecPosition.id.desc()).limit(1)
-                )).scalar_one_or_none()
-            if t["side"] == "BUY":
+            if not _is_imported_untracked:
+                # ✅ MULTI-STRATEGY-V1: المركز المفتوح يُطابق بالمعرّف الدقيق position_id أو (account_id, symbol, strategy_key)
+                if t.get("position_id"):
+                    position = await session.get(ExecPosition, int(t["position_id"]))
+                    if position is not None and position.status != "open":
+                        position = None
                 if position is None:
-                    _entry_b4_val = None
-                    try:
-                        from app.services.indicators.omega4_guards import get_live_btc_ret_4h_pct
-                        _b4_now = get_live_btc_ret_4h_pct()
-                        if _b4_now is not None:
-                            _entry_b4_val = round(float(_b4_now), 4)
-                    except Exception:
+                    position = (await session.execute(
+                        select(ExecPosition).where(
+                            ExecPosition.account_id == t["account_id"],
+                            ExecPosition.symbol == t["symbol"],
+                            ExecPosition.strategy_key == strat_key,
+                            ExecPosition.status == "open",
+                        ).order_by(ExecPosition.id.desc()).limit(1)
+                    )).scalar_one_or_none()
+                if t["side"] == "BUY":
+                    if position is None:
                         _entry_b4_val = None
-                    position = ExecPosition(
-                        account_id=t["account_id"], mode=t["mode"],
-                        symbol=t["symbol"], strategy_key=strat_key,
-                        strategy_name=strat_name, status="open",
-                        qty=t["qty"], avg_price=t["price"],
-                        opened_at=_utcnow(),
-                        risk_state={
-                            "strategy_key": strat_key,
-                            "initial_qty": float(t["qty"]),
-                            "peak_price": float(t["price"]),
-                            "entry_btc_ret_4h": _entry_b4_val,
-                        },
-                    )
-                    session.add(position)
-                    await session.flush()
-                    await _event(session, "position_opened",
-                                 account_id=t["account_id"],
-                                 payload={"symbol": t["symbol"], "strategy_key": strat_key,
-                                          "strategy_name": strat_name})
-                else:
-                    total_qty = position.qty + t["qty"]
-                    position.avg_price = (
-                        (position.avg_price * position.qty + t["price"] * t["qty"])
-                        / total_qty if total_qty > 0 else position.avg_price
-                    )
-                    position.qty = total_qty
-            else:  # SELL — يخفض/يغلق المركز (سبوت بلا مكشوف §13.4)
-                if position is not None and position.qty > 0:
-                    sell_qty = min(t["qty"], position.qty)
-                    pnl = round(sell_qty * (t["price"] - position.avg_price), 10)
-                    position.qty = position.qty - sell_qty
-                    if position.qty <= 1e-12:
-                        position.qty = 0.0
-                        position.status = "closed"
-                        position.closed_at = _utcnow()
-                    position.realized_pnl = (position.realized_pnl or 0.0) + (pnl or 0.0)
-                    await _event(session, "position_closed"
-                                 if position.status == "closed" else "position_reduced",
-                                 account_id=t["account_id"],
-                                 payload={"symbol": t["symbol"], "pnl": pnl,
-                                          "strategy_key": strat_key})
+                        try:
+                            from app.services.indicators.omega4_guards import get_live_btc_ret_4h_pct
+                            _b4_now = get_live_btc_ret_4h_pct()
+                            if _b4_now is not None:
+                                _entry_b4_val = round(float(_b4_now), 4)
+                        except Exception:
+                            _entry_b4_val = None
+                        position = ExecPosition(
+                            account_id=t["account_id"], mode=t["mode"],
+                            symbol=t["symbol"], strategy_key=strat_key,
+                            strategy_name=strat_name, status="open",
+                            qty=t["qty"], avg_price=t["price"],
+                            opened_at=_utcnow(),
+                            risk_state={
+                                "strategy_key": strat_key,
+                                "initial_qty": float(t["qty"]),
+                                "peak_price": float(t["price"]),
+                                "entry_btc_ret_4h": _entry_b4_val,
+                            },
+                        )
+                        session.add(position)
+                        await session.flush()
+                        await _event(session, "position_opened",
+                                     account_id=t["account_id"],
+                                     payload={"symbol": t["symbol"], "strategy_key": strat_key,
+                                              "strategy_name": strat_name})
+                    else:
+                        total_qty = position.qty + t["qty"]
+                        position.avg_price = (
+                            (position.avg_price * position.qty + t["price"] * t["qty"])
+                            / total_qty if total_qty > 0 else position.avg_price
+                        )
+                        position.qty = total_qty
+                else:  # SELL — يخفض/يغلق المركز (سبوت بلا مكشوف §13.4)
+                    if position is not None and position.qty > 0:
+                        sell_qty = min(t["qty"], position.qty)
+                        pnl = round(sell_qty * (t["price"] - position.avg_price), 10)
+                        position.qty = position.qty - sell_qty
+                        if position.qty <= 1e-12:
+                            position.qty = 0.0
+                            position.status = "closed"
+                            position.closed_at = _utcnow()
+                        position.realized_pnl = (position.realized_pnl or 0.0) + (pnl or 0.0)
+                        await _event(session, "position_closed"
+                                     if position.status == "closed" else "position_reduced",
+                                     account_id=t["account_id"],
+                                     payload={"symbol": t["symbol"], "pnl": pnl,
+                                              "strategy_key": strat_key})
             session.add(ExecTrade(
                 account_id=t["account_id"], mode=t["mode"],
                 binance_trade_id=t["binance_trade_id"],

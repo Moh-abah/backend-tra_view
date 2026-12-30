@@ -574,25 +574,9 @@ async def account_wallet(account_id: int, limit: int = Query(100, ge=1, le=1000)
         recent_trades.sort(key=lambda t: int(t.get("time") or 0), reverse=True)
     finally:
         await client.close()
-    # دمج الصفقات في exec_trades (ON CONFLICT DO NOTHING — §14.3)
-    from app.engines.exec_supervisor import exec_engine
-
-    for t in recent_trades[:limit]:
-        await exec_engine._record_trade({
-            "account_id": int(account_id), "mode": acc.mode,
-            "binance_trade_id": int(t.get("id") or 0),
-            "order_id": None,
-            "symbol": t.get("symbol", ""),
-            "side": "BUY" if t.get("isBuyer") else "SELL",
-            "price": float(t.get("price") or 0.0),
-            "qty": float(t.get("qty") or 0.0),
-            "quote_qty": float(t.get("quoteQty") or 0.0),
-            "commission": float(t.get("commission") or 0.0),
-            "commission_asset": t.get("commissionAsset"),
-            "is_maker": bool(t.get("isMaker")),
-            "traded_at": int(t.get("time") or 0),
-            "source": "imported",
-        })
+    # ✅ WALLET-READONLY-FIX1: استعراض المحفظة قراءة فقط — ممنوع إعادة استيراد صفقات
+    # بايننس التاريخية إلى _record_trade لأن ترتيبها العكسي وغياب strategy_key كانا
+    # يولّدان مراكز rm1_v2 (RM1-p200) وهمية مفتوحة ويُطلقان أوامر بيع TP/Trailing حقيقية!
     maker = r70_session_maker()
     async with maker() as session:
         a = await session.get(TradingAccount, int(account_id))
