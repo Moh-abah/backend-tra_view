@@ -115,7 +115,7 @@ class LiquidityRadarSettings(Base):
     # المسح
     scan_timeframes = Column(JSON, nullable=False,
                              default=lambda: ["15m"])       # ["5m","15m","1h"]
-    interval_seconds = Column(Integer, nullable=False, default=60)
+    interval_seconds = Column(Integer, nullable=False, default=180)
     signal_types = Column(JSON, nullable=False, default=lambda: ["S1"])
     age_minutes = Column(Integer, nullable=False, default=240)
     min_vol_ratio = Column(Float, nullable=False, default=0.0)

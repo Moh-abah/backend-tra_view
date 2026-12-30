@@ -68,8 +68,8 @@ class RadarSettings(Base):
     id = Column(Integer, primary_key=True, default=1)
     engine_enabled = Column(Boolean, nullable=False, default=True)
     quote_asset = Column(String(8), nullable=False, default="USDT")
-    cold_interval_minutes = Column(Integer, nullable=False, default=60)
-    hot_scan_interval_minutes = Column(Integer, nullable=False, default=5)
+    cold_interval_minutes = Column(Integer, nullable=False, default=5)
+    hot_scan_interval_minutes = Column(Integer, nullable=False, default=1)
     # ✅ RADAR-RM1-2545 — مفتاح وضع الماسح:
     #   rm1_2545 (الافتراضي الجديد): القمع السداسي (LL 15m + EMA 60m +
     #     RSI-Hold + MACD 3D/1D + MACD 4h/1h + p200 1m + تريلينق + خروج 4h/1h)

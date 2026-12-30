@@ -82,12 +82,12 @@ class ExecSettings(Base):
 
     id = Column(Integer, primary_key=True, default=1)
     engine_enabled = Column(Boolean, nullable=False, default=True)
-    execution_mode = Column(String(32), nullable=False, default="manual_confirm")
+    execution_mode = Column(String(32), nullable=False, default="auto")
     kill_switch_active = Column(Boolean, nullable=False, default=False)
     kill_switch_at = Column(DateTime, nullable=True)
     freeze_reason = Column(Text, nullable=True)
     daily_loss_limit_pct = Column(Float, nullable=False, default=5.0)
-    max_open_positions = Column(Integer, nullable=False, default=10)
+    max_open_positions = Column(Integer, nullable=False, default=100)
     max_quote_per_order = Column(Float, nullable=False, default=100.0)
     # ✅ R70FIX8 — سقف المراكز لكل رمز واحد (أمر المالك): مركز واحد لكل
     # عملة افتراضياً — إشارة ثانية على نفس العملة لا تفتح مركزاً جديداً

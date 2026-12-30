@@ -120,7 +120,7 @@ class LiqAutoAccount(LABase):
     custom_leverage = Column(Integer)                                  # NULL = MAX
     margin_usd_per_trade = Column(Float, nullable=False, default=1.0)  # $1
     max_slippage_pct = Column(Float, nullable=False, default=2.0)      # ±2%
-    max_open_positions = Column(Integer, nullable=False, default=15)
+    max_open_positions = Column(Integer, nullable=False, default=50)
     auto_bump_min_notional = Column(Boolean, nullable=False, default=True)
     max_notional_per_trade_usd = Column(Float, nullable=False, default=0.0)  # 0 = بلا سقف
 
@@ -157,7 +157,7 @@ class LiqAutoConfig(LABase):
 
     id = Column(Integer, primary_key=True, default=1)
     account_id = Column(Integer)  # الحساب النشط (NULL = أول حساب مفعّل)
-    sim_side_mode = Column(String(8), nullable=False, default="long")  # long|short|both
+    sim_side_mode = Column(String(8), nullable=False, default="both")  # long|short|both
 
     # --- إعدادات الغربال المشدّد LONG (sieve_long) ---
     long_enabled = Column(Boolean, nullable=False, default=True)
@@ -203,7 +203,7 @@ class LiqAutoConfig(LABase):
     retest_tp_roe_pct = Column(Float)  # ✅ TP-ROE1 — NULL = معطل (سعري)
 
     # --- حالة محرك التنفيذ الآلي 24/7 (عابر للعمال عبر القاعدة) ---
-    engine_enabled = Column(Boolean, nullable=False, default=False)
+    engine_enabled = Column(Boolean, nullable=False, default=True)
     engine_started_at = Column(DateTime)
     engine_last_beat_at = Column(DateTime)
     engine_last_error = Column(String(500))
@@ -218,7 +218,7 @@ class LiqAutoConfig(LABase):
 
     # ✅ RM1-FUTURES-V1 — مصدر التنفيذ الرابع المعزول (RADAR-RM1-2545 على الفيوتشر)
     # مع نفس منظومة الجني الجزئي (25% @ +5%/+10%/+15%) والتريلينق (-10% من القمة).
-    rm1_2545_enabled = Column(Boolean, nullable=True, default=False)
+    rm1_2545_enabled = Column(Boolean, nullable=True, default=True)
     rm1_partial_tp_levels = Column(JSON, nullable=True, default=_default_rm1_tp_levels)
     rm1_trailing_stop_pct = Column(Float, nullable=True, default=RM1_DEFAULT_TRAILING_STOP_PCT)
 

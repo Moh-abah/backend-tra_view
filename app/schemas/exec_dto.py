@@ -293,7 +293,7 @@ class ExecStatus(BaseModel):
     orders_today: Dict[str, int] = Field(default_factory=dict)
     open_positions: int = 0
     binance_latency_ms: Optional[int] = None
-    execution_mode: str = "manual_confirm"
+    execution_mode: str = "auto"
     auto_enabled_accounts: int = 0
     kill_switch_active: bool = False
 
@@ -304,7 +304,7 @@ class ExecEngineActionRequest(BaseModel):
 
 class ExecRiskConfig(BaseModel):
     max_quote_per_order: float = 100.0
-    max_open_positions: int = 10
+    max_open_positions: int = 100
     # ✅ R70FIX8 — سقف المراكز لكل رمز واحد (default 1 — مركز واحد لكل عملة)
     max_positions_per_symbol: int = 1
     daily_loss_limit_pct: float = 5.0
@@ -312,7 +312,7 @@ class ExecRiskConfig(BaseModel):
 
 class ExecConfig(BaseModel):
     engine_enabled: bool = True
-    execution_mode: str = "manual_confirm"
+    execution_mode: str = "auto"
     quote_asset: str = "USDT"
     duplicate_protection: bool = True
     track_interval_seconds: int = 5

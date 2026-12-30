@@ -53,18 +53,17 @@ services:
       retries: 5
       start_period: 5s
 
-  # --- ✅ AUTOHEAL-V5.4 — حارس الإصلاح الذاتي -----------------------------------
-  # حادثة 2026-12-09: حاوية الـbackend تجمّدت (TCP يقبل وصفر استجابة حتى
-  # /health) لأكثر من 40 دقيقة — restart: unless-stopped لا يعيد تشغيل
-  # حاوية تعمل لكنها غير صحية. autoheal يراقب الحاويات الموسومة
-  # autoheal=true ويعيد تشغيلها تلقائياً بعد فشل فحص الصحة 3 مرات.
-  # (يسحب صورة willfarrell/docker-autoheal عند up --build — يحتاج إنترنت).
+
+  # ✅ HOTFIX-V5.4 — حارس الانتعاش التلقائي: يراقب كل حاوية معلّمة
+  # autoheal=true ويعيد تشغيل غير الصحية خلال ~2-3 دقائق (المثال الحي:
+  # تجمّد API كامل 09/12 لأكثر من 40 دقيقة — TCP يقبل وصفر استجابة —
+  # وrestart:unless-stopped لم يحرك ساكناً لأن العملية لم "تنهر").
   autoheal:
     image: willfarrell/autoheal
     container_name: autoheal
     restart: unless-stopped
     environment:
-      - AUTOHEAL_CONTAINER_LABEL=1
+      - AUTOHEAL_CONTAINER_LABEL=autoheal
       - AUTOHEAL_INTERVAL=5
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -130,16 +129,14 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
-    # ✅ AUTOHEAL-V5.4 — الإعلان لحراس الإصلاح الذاتي: عند unhealthy
-    # متكرر يعيد autoheal إعادة تشغيل الحاوية تلقائياً (بدل التجميد ساعات).
+    # ✅ HOTFIX-V5.4 — علامة autoheal: الحاوية المتجمدة (unhealthy) يُعاد
+    # تشغيلها تلقائياً خلال ~2-3 دقائق (restart:unless-stopped لا يفعل ذلك
+    # — يعيد المنهارة فقط. حادثة 09/12: API متجمد 40+ دقيقة بلا انتعاش).
     labels:
       - "autoheal=true"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
-      # ✅ R49: تحصين الصحة — timeout 10s و retries 5 (كان 5s/3: أي ذروة
-      # حساب فوق 90 ثانية تعلّم الحاوية unhealthy وتقتل طلبات معلقة)
-      # ✅ AUTOHEAL-V5.4: retries 5 ⇐ 3 — إعادة التشغيل الآلية صارت مسؤولية
-      # autoheal بعد 3 فحوص فاشلة (~90 ثانية) لا بعد ساعات من التجميد.
+      # ✅ HOTFIX-V5.4: retries 5→3 — كشف أسرع للتجمّد (90s+30s بدل 150s+30s)
       interval: 30s
       timeout: 10s
       retries: 3
@@ -172,7 +169,7 @@ services:
     command: >
       sh -c "exec celery -A app.celery_app worker --loglevel=info
       --concurrency=${CELERY_WORKER_CONCURRENCY:-2}
-      --max-tasks-per-child=8"
+      --max-tasks-per-child=1"
     env_file:
       - .env
     environment:
@@ -204,8 +201,7 @@ services:
       timeout: 15s
       retries: 3
       start_period: 60s
-    # ✅ AUTOHEAL-V5.4 — نفس حراسة الإصلاح الذاتي لعامل الباك-تست:
-    # عامل عالق (inspect ping فاشل 3 مرات) ⇐ إعادة تشغيل تلقائية.
+    # ✅ HOTFIX-V5.4 — نفس حماية autoheal لعامل الباك-تست
     labels:
       - "autoheal=true"
     # ✅ QUIET-POLL-V5.1 — نفس تدوير السجلات لعامل الباك-تست.
