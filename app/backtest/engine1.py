@@ -2735,13 +2735,18 @@ class BacktestEngine:
                 )
                 _btc_start = data.index[0] - timedelta(days=3)
                 _btc_end = data.index[-1] + timedelta(hours=1)
-                _btc_df = await self.data_service.get_historical_data(
+                _btc_fetch_fn = (
+                    getattr(self.data_service, "get_historical_last_version", None)
+                    or getattr(self.data_service, "get_historicallastvirsion", None)
+                    or getattr(self.data_service, "get_historical_data", None)
+                )
+                _btc_df = await _btc_fetch_fn(
                     symbol="BTCUSDT",
                     timeframe="15m",
                     start_date=_btc_start,
                     end_date=_btc_end,
                     market="crypto",
-                )
+                ) if _btc_fetch_fn is not None else None
                 if _btc_df is not None and len(_btc_df) > 50:
                     _btc_open_ms = np.array([
                         int(t.timestamp() * 1000) if hasattr(t, "timestamp") else int(t)
@@ -3051,13 +3056,18 @@ class BacktestEngine:
                 _o4_btc_l = None
                 try:
                     _btc_warm_days = 5 if (_o4_r2_on or _omega4_csl_on or _o4_scalp_sniper_on) else 3
-                    _o4_btc_df = await self.data_service.get_historical_data(
+                    _o4_btc_fetch_fn = (
+                        getattr(self.data_service, "get_historical_last_version", None)
+                        or getattr(self.data_service, "get_historicallastvirsion", None)
+                        or getattr(self.data_service, "get_historical_data", None)
+                    )
+                    _o4_btc_df = await _o4_btc_fetch_fn(
                         symbol="BTCUSDT",
                         timeframe="15m",
                         start_date=data.index[0] - timedelta(days=_btc_warm_days),
                         end_date=data.index[-1] + timedelta(hours=1),
                         market="crypto",
-                    )
+                    ) if _o4_btc_fetch_fn is not None else None
                     if _o4_btc_df is not None and len(_o4_btc_df) > 50:
                         _b_idx = _o4_btc_df.index.tz_convert("UTC").tz_localize(None) if getattr(_o4_btc_df.index, "tz", None) is not None else _o4_btc_df.index
                         _o4_btc_open_ms = ((_b_idx - pd.Timestamp("1970-01-01")) // pd.Timedelta("1ms")).to_numpy(dtype=np.int64)
@@ -3065,7 +3075,8 @@ class BacktestEngine:
                         if "high" in _o4_btc_df.columns and "low" in _o4_btc_df.columns:
                             _o4_btc_h = np.asarray(_o4_btc_df["high"].values, dtype=np.float64)
                             _o4_btc_l = np.asarray(_o4_btc_df["low"].values, dtype=np.float64)
-                except Exception:
+                except Exception as _o4_btc_exc:
+                    logger.warning(f"OMEGA4 BTC 15m backtest fetch failed (fallback): {_o4_btc_exc}")
                     _o4_btc_open_ms = _btc_open_ms
                     _o4_btc_c = _btc_c
                 _o4_3d_rows = (_mm_htf_ctx or {}).get("3d")
